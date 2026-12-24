@@ -46,7 +46,7 @@ pub fn engine_descriptor(kind: SearchEngineKind, active_ep: &str) -> ModelDescri
         },
         SearchEngineKind::ClipVitB32 => ModelDescriptor {
             id: ModelId("clip-vit-b32".into()),
-            revision_tag: RevisionTag("clip-vit-b32-v1".into()),
+            revision_tag: RevisionTag("clip-vit-b32-v2".into()),
             engine_kind: kind,
             stored_dim: 512,
             supports_video: false,
@@ -107,8 +107,8 @@ impl ClipEngine {
         need_vision: bool,
     ) -> Result<Self, MlError> {
         let group = "clip-vit-b32";
-        let text_path = models.file_path(group, "textual_quant.onnx");
-        let vision_path = models.file_path(group, "visual_quant.onnx");
+        let text_path = models.file_path(group, "text_model_quantized.onnx");
+        let vision_path = models.file_path(group, "vision_model_quantized.onnx");
         let vocab_path = models.file_path(group, "vocab.json");
         let merges_path = models.file_path(group, "merges.txt");
 
@@ -166,7 +166,10 @@ impl EmbeddingEngine for ClipEngine {
         let outputs = session
             .run(ort::inputs!["pixel_values" => tensor])
             .map_err(|e| MlError::Runtime(e.to_string()))?;
-        let (_, slice) = outputs[0]
+        let out = outputs
+            .get("image_embeds")
+            .unwrap_or(&outputs[0]);
+        let (_, slice) = out
             .try_extract_tensor::<f32>()
             .map_err(|e| MlError::Runtime(e.to_string()))?;
         Ok(l2_normalize(&slice[..slice.len().min(512)]))
@@ -181,20 +184,20 @@ impl EmbeddingEngine for ClipEngine {
 
     fn embed_text(&self, query: &str) -> Result<Vec<f32>, MlError> {
         let encoded = self.tokenizer.encode(query);
-        let ids_tensor = Tensor::from_array(([1usize, CLIP_MAX_LEN], encoded.input_ids.to_vec()))
+        // Xenova/clip-vit-base-patch32 text_model_quantized.onnx takes int64 `input_ids`
+        // (no `attention_mask` input) and outputs `text_embeds` [1, 512].
+        let ids_i64: Vec<i64> = encoded.input_ids.iter().map(|&id| id as i64).collect();
+        let ids_tensor = Tensor::from_array(([1usize, CLIP_MAX_LEN], ids_i64))
             .map_err(|e| MlError::Runtime(e.to_string()))?;
-        let mask_tensor =
-            Tensor::from_array(([1usize, CLIP_MAX_LEN], encoded.attention_mask.to_vec()))
-                .map_err(|e| MlError::Runtime(e.to_string()))?;
 
         let mut session = self.text.lock();
         let outputs = session
-            .run(ort::inputs![
-                "input_ids" => ids_tensor,
-                "attention_mask" => mask_tensor
-            ])
+            .run(ort::inputs!["input_ids" => ids_tensor])
             .map_err(|e| MlError::Runtime(e.to_string()))?;
-        let (_, slice) = outputs[0]
+        let out = outputs
+            .get("text_embeds")
+            .unwrap_or(&outputs[0]);
+        let (_, slice) = out
             .try_extract_tensor::<f32>()
             .map_err(|e| MlError::Runtime(e.to_string()))?;
         Ok(l2_normalize(&slice[..slice.len().min(512)]))

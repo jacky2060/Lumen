@@ -92,33 +92,33 @@
       "id": "clip-vit-b32",
       "display_name": "CLIP ViT-B/32 (INT8, 512-d)",
       "category": "search",
-      "revision_tag": "clip-vit-b32-v1",
-      "license": "Apache-2.0",
-      "description": "Lightweight fallback engine (~150 MB). Import offline via `lumen models import clip-vit-b32 reference/ReFra-6.0.0/ml-models/src/main/assets`.",
+      "revision_tag": "clip-vit-b32-v2",
+      "license": "MIT",
+      "description": "Lightweight OpenAI CLIP ViT-B/32 quantized INT8 from Hugging Face (Xenova/clip-vit-base-patch32, ~155 MB).",
       "artifacts": [
         {
-          "file_name": "visual_quant.onnx",
-          "url": null,
-          "sha256": "a2fbb26b5f6ab5c79dd9bf99ab2dbac4711abc88dc2e20afc02a0827aa3d59c2",
-          "size_bytes": null
+          "file_name": "vision_model_quantized.onnx",
+          "url": "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/6b7c523703ae26e39be4b03774966f8571c7f523/onnx/vision_model_quantized.onnx",
+          "sha256": "583fd1110a514667812fee7d684952aaf82a99b959760c8d7dca7e0ab9839299",
+          "size_bytes": 89117001
         },
         {
-          "file_name": "textual_quant.onnx",
-          "url": null,
-          "sha256": "1ebb71a5ea1897823a829af8fc8168c5cfff761969bb62aee1fafdf5a2788aba",
-          "size_bytes": null
+          "file_name": "text_model_quantized.onnx",
+          "url": "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/6b7c523703ae26e39be4b03774966f8571c7f523/onnx/text_model_quantized.onnx",
+          "sha256": "73baab855d406190da9faa498cfedf65f15cf309f4cc7385b7b032e6d08e5c3a",
+          "size_bytes": 64504507
         },
         {
           "file_name": "vocab.json",
-          "url": null,
-          "sha256": "e089ad92ba36837a0d31433e555c8f45fe601ab5c221d4f607ded32d9f7a4349",
-          "size_bytes": null
+          "url": "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/6b7c523703ae26e39be4b03774966f8571c7f523/vocab.json",
+          "sha256": "5047b556ce86ccaf6aa22b3ffccfc52d391ea4accdab9c2f2407da5b742d4363",
+          "size_bytes": 862328
         },
         {
           "file_name": "merges.txt",
-          "url": null,
+          "url": "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/6b7c523703ae26e39be4b03774966f8571c7f523/merges.txt",
           "sha256": "9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a",
-          "size_bytes": null
+          "size_bytes": 524619
         }
       ]
     },

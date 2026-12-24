@@ -229,8 +229,8 @@ mod tests {
 
         // Write bogus files matching CLIP artifact names.
         for name in [
-            "visual_quant.onnx",
-            "textual_quant.onnx",
+            "vision_model_quantized.onnx",
+            "text_model_quantized.onnx",
             "vocab.json",
             "merges.txt",
         ] {
@@ -242,7 +242,11 @@ mod tests {
         assert!(matches!(err, MlError::ChecksumMismatch { .. }));
         // No partial .tmp or final files may remain after checksum failure.
         assert!(!mgr.is_group_ready("clip-vit-b32"));
-        assert!(!mgr.file_path("clip-vit-b32", "visual_quant.onnx").exists());
-        assert!(!mgr.file_path("clip-vit-b32", "visual_quant.onnx.tmp").exists());
+        assert!(!mgr
+            .file_path("clip-vit-b32", "vision_model_quantized.onnx")
+            .exists());
+        assert!(!mgr
+            .file_path("clip-vit-b32", "vision_model_quantized.onnx.tmp")
+            .exists());
     }
 }
