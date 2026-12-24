@@ -203,6 +203,8 @@ export component MainWindow inherits Window {
     in-out property <bool> viewer-has-fallback-thumb: false;
     in-out property <image> viewer-fallback-thumb;
     in-out property <[BarcodeChip]> viewer-barcodes: [];
+    in-out property <string> viewer-feedback: "";
+    in-out property <bool> viewer-feedback-error: false;
     in-out property <float> viewer-scale: 1.0;
     in-out property <angle> viewer-rotation: 0deg;
 
@@ -227,6 +229,8 @@ export component MainWindow inherits Window {
     callback close-viewer();
     callback viewer-prev();
     callback viewer-next();
+    callback viewer-copy-image(int);
+    callback viewer-share-file(string);
     callback toggle-favorite(int);
     callback trash-asset(int);
     callback open-external(string);
@@ -755,12 +759,16 @@ export component MainWindow inherits Window {
         has-fallback-thumb: root.viewer-has-fallback-thumb;
         fallback-thumb: root.viewer-fallback-thumb;
         barcodes: root.viewer-barcodes;
+        feedback-text: root.viewer-feedback;
+        feedback-is-error: root.viewer-feedback-error;
         scale <=> root.viewer-scale;
         rotation <=> root.viewer-rotation;
         close => { root.close-viewer(); }
         prev => { root.viewer-prev(); }
         next => { root.viewer-next(); }
         toggle-favorite(id) => { root.toggle-favorite(id); }
+        copy-image(id) => { root.viewer-copy-image(id); }
+        share-file(p) => { root.viewer-share-file(p); }
         request-trash(id, name) => {
             root.confirm-kind = 0;
             root.confirm-title = "Move to Trash?";

@@ -91,6 +91,8 @@ slint = { version = "1.19", default-features = false, features = [
 ] }
 slint-build = "1.19"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+arboard = { version = "3.7", features = ["image-data", "wayland-data-control"] }
+zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 
 # Dev / testing
 tempfile = "3"

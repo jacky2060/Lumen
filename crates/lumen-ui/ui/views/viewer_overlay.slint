@@ -23,6 +23,8 @@ export component ViewerOverlay inherits Rectangle {
     in property <bool> has-fallback-thumb: false;
     in property <image> fallback-thumb;
     in property <[BarcodeChip]> barcodes;
+    in property <string> feedback-text: "";
+    in property <bool> feedback-is-error: false;
     in-out property <float> scale: 1.0;
     in-out property <angle> rotation: 0deg;
     in-out property <length> pan-x: 0px;
@@ -38,6 +40,8 @@ export component ViewerOverlay inherits Rectangle {
     callback prev();
     callback next();
     callback toggle-favorite(int);
+    callback copy-image(int);
+    callback share-file(string);
     callback request-trash(int, string);
     callback open-external(string);
     callback exclude-from-category(int);
@@ -75,6 +79,12 @@ export component ViewerOverlay inherits Rectangle {
             }
             if event.text == Key.RightArrow && root.can-next {
                 root.next();
+                return accept;
+            }
+            if event.modifiers.control && (event.text == "c" || event.text == "C") {
+                if root.has-image && !root.is-video && !root.is-corrupt {
+                    root.copy-image(root.asset-id);
+                }
                 return accept;
             }
             if event.text == "f" || event.text == "F" {
@@ -338,11 +348,36 @@ export component ViewerOverlay inherits Rectangle {
                     }
                 }
             }
+
+            if feedback-text != "": HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    height: feedback-row.preferred-height;
+                    width: Math.min(parent.width, feedback-row.preferred-width);
+                    border-radius: Theme.radius-pill;
+                    background: Theme.viewer-pill;
+                    border-width: 1px;
+                    border-color: feedback-is-error ? Theme.error : #ffffff29;
+                    feedback-row := HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        padding-top: 7px;
+                        padding-bottom: 7px;
+                        Text {
+                            text: root.feedback-text;
+                            color: feedback-is-error ? Theme.error : Theme.viewer-ink;
+                            font-size: 12px;
+                            font-weight: 500;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
         }
 
         // Floating rounded bottom action pill (ReFra 2.png style)
         Rectangle {
-            width: Math.min(parent.width - 24px, 288px);
+            width: Math.min(parent.width - 24px, 348px);
             height: 54px;
             x: (parent.width - self.width) / 2;
             y: parent.height - self.height - 16px;
@@ -363,25 +398,53 @@ export component ViewerOverlay inherits Rectangle {
                     opacity: can-prev ? 1.0 : 0.35;
                     icon: Icons.chevron-left;
                     tint: Theme.viewer-ink;
+                    tooltip: "Previous";
                     clicked => { if root.can-prev { root.prev(); } }
                 }
                 M3IconButton {
                     size: 42px;
                     icon: favorite ? Icons.heart-filled : Icons.heart;
                     tint: favorite ? #ff8a9a : Theme.viewer-ink;
+                    tooltip: favorite ? "Unfavorite (F)" : "Favorite (F)";
                     clicked => { root.toggle-favorite(asset-id); }
+                }
+                M3IconButton {
+                    size: 42px;
+                    opacity: (has-image && !is-video && !is-corrupt) ? 1.0 : 0.35;
+                    icon: Icons.copy;
+                    tint: Theme.viewer-ink;
+                    tooltip: "Copy image (Ctrl+C)";
+                    clicked => {
+                        if has-image && !is-video && !is-corrupt {
+                            root.copy-image(asset-id);
+                        }
+                    }
+                }
+                M3IconButton {
+                    size: 42px;
+                    opacity: path != "" ? 1.0 : 0.35;
+                    icon: Icons.share;
+                    tint: Theme.viewer-ink;
+                    tooltip: "Share / Open with…";
+                    clicked => {
+                        if path != "" {
+                            root.share-file(path);
+                        }
+                    }
                 }
                 M3IconButton {
                     size: 42px;
                     opacity: can-next ? 1.0 : 0.35;
                     icon: Icons.chevron-right;
                     tint: Theme.viewer-ink;
+                    tooltip: "Next";
                     clicked => { if root.can-next { root.next(); } }
                 }
                 M3IconButton {
                     size: 42px;
                     icon: Icons.delete;
                     tint: Theme.error;
+                    tooltip: "Move to Trash (Del)";
                     clicked => { root.request-trash(asset-id, filename); }
                 }
             }

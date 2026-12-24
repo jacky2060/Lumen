@@ -1,5 +1,7 @@
 slint::include_modules!();
 
+mod platform;
+
 use chrono::{Datelike, Local, NaiveDate, TimeZone};
 use lru::LruCache;
 use lumen_core::{
@@ -61,6 +63,7 @@ pub struct UiContext {
     pub config: Mutex<LumenConfig>,
     pub search_gen: GenerationGate,
     pub viewer_gen: GenerationGate,
+    pub viewer_feedback_gen: GenerationGate,
     pub timeline_gen: GenerationGate,
     pub visible_asset_ids: Mutex<Vec<i64>>,
     pub grid_cols: AtomicUsize,
@@ -81,6 +84,10 @@ pub struct UiContext {
     pub scan_cancel: Mutex<Arc<AtomicBool>>,
     pub watcher_stop: Mutex<Option<Arc<AtomicBool>>>,
     pub thumb_cache: Mutex<LruCache<String, Arc<DecodedThumb>>>,
+    #[cfg(not(target_os = "android"))]
+    pub clipboard: Mutex<Option<arboard::Clipboard>>,
+    #[cfg(target_os = "android")]
+    pub clipboard: Mutex<Option<()>>,
 }
 
 /// Represents a display row in the date-grouped timeline grid.
@@ -454,6 +461,7 @@ pub fn run_desktop_ui(
         config: Mutex::new(config.clone()),
         search_gen: GenerationGate::default(),
         viewer_gen: GenerationGate::default(),
+        viewer_feedback_gen: GenerationGate::default(),
         timeline_gen: GenerationGate::default(),
         visible_asset_ids: Mutex::new(Vec::new()),
         grid_cols: AtomicUsize::new(5),
@@ -474,6 +482,7 @@ pub fn run_desktop_ui(
         scan_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
         watcher_stop: Mutex::new(None),
         thumb_cache: Mutex::new(LruCache::new(NonZeroUsize::new(600).unwrap())),
+        clipboard: Mutex::new(None),
     });
 
     // Populate initial settings fields.
@@ -755,11 +764,65 @@ pub fn run_desktop_ui(
         let c = ctx.clone();
         window.on_close_viewer(move || {
             let _ = c.viewer_gen.next();
+            let _ = c.viewer_feedback_gen.next();
             if let Some(w) = weak.upgrade() {
                 w.set_viewer_open(false);
                 w.set_viewer_has_image(false);
+                w.set_viewer_feedback("".into());
+                w.set_viewer_feedback_error(false);
                 w.set_viewer_barcodes(ModelRc::default());
             }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let c = ctx.clone();
+        window.on_viewer_copy_image(move |id| {
+            let c2 = c.clone();
+            let weak2 = weak.clone();
+            thread::spawn(move || {
+                let res = (|| -> Result<(), String> {
+                    let store = LumenStore::open(&c2.db_path)
+                        .map_err(|e| format!("Could not open database: {e}"))?;
+                    let asset = store
+                        .get_asset(AssetId(id as i64))
+                        .map_err(|e| format!("Could not load asset: {e}"))?
+                        .ok_or_else(|| "Image no longer exists in library.".to_string())?;
+                    if asset.kind != AssetKind::Image || asset.is_corrupt {
+                        return Err("Only readable images can be copied to clipboard.".into());
+                    }
+                    let decoded = decode_image(&asset.path, asset.orientation)
+                        .map_err(|e| format!("Could not decode image: {e}"))?;
+                    let rgba = decoded.image.to_rgba8();
+                    let (w, h) = rgba.dimensions();
+                    platform::copy_rgba_to_clipboard(&c2.clipboard, w, h, rgba.into_raw())
+                })();
+                match res {
+                    Ok(()) => {
+                        set_viewer_feedback(&weak2, &c2, "Copied image to clipboard".into(), false);
+                    }
+                    Err(err) => {
+                        set_viewer_feedback(&weak2, &c2, err, true);
+                    }
+                }
+            });
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let c = ctx.clone();
+        window.on_viewer_share_file(move |path| {
+            let p = path.to_string();
+            if p.is_empty() {
+                return;
+            }
+            let c2 = c.clone();
+            let weak2 = weak.clone();
+            thread::spawn(move || {
+                if let Err(err) = platform::share_file_via_portal(Path::new(&p)) {
+                    set_viewer_feedback(&weak2, &c2, err, true);
+                }
+            });
         });
     }
     {
@@ -2026,6 +2089,9 @@ fn open_viewer_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>, id: i64
                 w.set_viewer_can_next(can_next);
                 w.set_viewer_scale(1.0);
                 w.set_viewer_rotation(0.0);
+                let _ = ctx.viewer_feedback_gen.next();
+                w.set_viewer_feedback("".into());
+                w.set_viewer_feedback_error(false);
                 let ts = asset.captured_at.unwrap_or(asset.mtime_ms / 1000);
                 let date_label = Local
                     .timestamp_opt(ts, 0)
@@ -3246,6 +3312,36 @@ fn set_toast(weak: &slint::Weak<MainWindow>, msg: String) {
             w.set_toast_text(msg.clone().into());
             w.set_status_text(msg.into());
         }
+    });
+}
+
+fn set_viewer_feedback(
+    weak: &slint::Weak<MainWindow>,
+    ctx: &Arc<UiContext>,
+    msg: String,
+    is_error: bool,
+) {
+    let token = ctx.viewer_feedback_gen.next();
+    let weak_show = weak.clone();
+    let weak_clear = weak.clone();
+    let ctx_clear = ctx.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if !ctx_clear.viewer_feedback_gen.is_current(token) {
+            return;
+        }
+        if let Some(w) = weak_show.upgrade() {
+            w.set_viewer_feedback(msg.into());
+            w.set_viewer_feedback_error(is_error);
+        }
+        slint::Timer::single_shot(Duration::from_millis(2500), move || {
+            if !ctx_clear.viewer_feedback_gen.is_current(token) {
+                return;
+            }
+            if let Some(w) = weak_clear.upgrade() {
+                w.set_viewer_feedback("".into());
+                w.set_viewer_feedback_error(false);
+            }
+        });
     });
 }
 
