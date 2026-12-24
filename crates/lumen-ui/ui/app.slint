@@ -6,6 +6,7 @@ import {
     SearchGridRow,
     PersonRow,
     CategoryRow,
+    CategoryGridRow,
     AlbumRow,
     DuplicateItem,
     ModelRow,
@@ -29,6 +30,7 @@ export {
     SearchGridRow,
     PersonRow,
     CategoryRow,
+    CategoryGridRow,
     AlbumRow,
     DuplicateItem,
     ModelRow,
@@ -61,6 +63,7 @@ export component MainWindow inherits Window {
     in-out property <string> status-text: "Ready";
     in-out property <bool> status-is-error: false;
     in-out property <string> error-banner: "";
+    in-out property <string> toast-text: "";
     in-out property <string> stats-summary: "0 items";
     in-out property <int> total-assets: 0;
     in-out property <int> favorite-count: 0;
@@ -80,12 +83,15 @@ export component MainWindow inherits Window {
     in-out property <bool> has-active-embeddings: false;
     in-out property <bool> active-engine-installed: false;
 
-    // Live background progress
+    // Live background progress (scan/index and download isolated)
     in-out property <bool> scan-active: false;
     in-out property <float> scan-progress: 0.0;
     in-out property <string> scan-phase: "";
     in-out property <string> scan-counts: "";
     in-out property <string> scan-current-file: "";
+    in-out property <bool> download-active: false;
+    in-out property <float> download-progress: 0.0;
+    in-out property <string> download-label: "";
     in-out property <string> watcher-status: "Watcher idle";
 
     // Data models (immutable VecModel snapshots from Rust)
@@ -95,18 +101,25 @@ export component MainWindow inherits Window {
     in-out property <[SearchGridRow]> search-rows: [];
     in-out property <[PersonRow]> people: [];
     in-out property <[CategoryRow]> categories: [];
+    in-out property <[CategoryGridRow]> category-grid-rows: [];
     in-out property <[AlbumRow]> albums: [];
     in-out property <[DuplicateItem]> duplicates: [];
     in-out property <[ModelRow]> models: [];
+    in-out property <[ModelRow]> search-models: [];
+    in-out property <[ModelRow]> face-models: [];
+    in-out property <[ModelRow]> ocr-models: [];
+    in-out property <[ModelRow]> cutout-models: [];
     in-out property <[string]> watched-dirs: [];
 
     // Categories / Albums collection viewer state
     in-out property <int> categories-view-mode: 0; // 0=All grid, 1=Detail grid, 2=Settings
+    in-out property <bool> collection-is-album: false;
     in-out property <string> active-collection-name: "";
     in-out property <int> active-collection-count: 0;
     in-out property <[AssetTile]> collection-assets: [];
     in-out property <[AssetGridRow]> collection-rows: [];
     in-out property <int> collection-grid-cols: 5;
+    in-out property <int> category-cards-per-row: 4;
 
     // Search state
     in-out property <string> search-query: "";
@@ -115,11 +128,15 @@ export component MainWindow inherits Window {
     in-out property <bool> search-videos-only: false;
     in-out property <bool> search-grid-mode: true;
     in-out property <int> search-grid-cols: 5;
+    in-out property <bool> search-loading: false;
+    in-out property <bool> search-has-run: false;
 
     // Custom category editor state
+    in-out property <string> cat-edit-id: "";
     in-out property <string> cat-edit-name: "";
     in-out property <string> cat-edit-terms: "";
     in-out property <float> cat-edit-sensitivity: 0.5;
+    in-out property <bool> cat-edit-is-custom: true;
 
     // Duplicates state
     in-out property <bool> dupes-near-mode: false;
@@ -154,6 +171,7 @@ export component MainWindow inherits Window {
     callback timeline-layout-changed(int);
     callback search-layout-changed(int);
     callback run-search(string, bool, bool, bool);
+    callback clear-search();
     callback open-viewer(int);
     callback close-viewer();
     callback viewer-prev();
@@ -169,7 +187,7 @@ export component MainWindow inherits Window {
     callback toggle-person-hidden(string, bool);
     callback delete-person(string);
     callback recluster-people();
-    callback save-custom-category(string, string, float);
+    callback save-custom-category(string, string, string, float, bool);
     callback delete-category(string);
     callback rescore-categories();
     callback open-category(string, string);
@@ -177,6 +195,7 @@ export component MainWindow inherits Window {
     callback create-album(string);
     callback close-collection();
     callback collection-layout-changed(int);
+    callback category-grid-layout-changed(int);
     callback toggle-dupes-mode(bool);
     callback set-engine-config(int, int, int);
     callback set-theme-mode(int);
@@ -198,16 +217,26 @@ export component MainWindow inherits Window {
         if !is-compact: NavRail {
             expanded: is-expanded;
             active-tab: root.active-tab;
+            collection-is-album: root.collection-is-album;
             stats-summary: root.stats-summary;
             scan-active: root.scan-active;
             scan-progress: root.scan-progress;
             scan-phase: root.scan-phase;
             scan-counts: root.scan-counts;
             scan-current-file: root.scan-current-file;
+            download-active: root.download-active;
+            download-progress: root.download-progress;
+            download-label: root.download-label;
             watcher-status: root.watcher-status;
             status-text: root.status-text;
             status-is-error: root.status-is-error;
-            navigate(tab) => { root.active-tab = tab; }
+            navigate(tab) => {
+                if tab == 3 {
+                    root.collection-is-album = false;
+                    root.categories-view-mode = 0;
+                }
+                root.active-tab = tab;
+            }
             rescan => { root.run-scan-now(); }
             cancel-scan => { root.cancel-scan(); }
         }
@@ -234,6 +263,23 @@ export component MainWindow inherits Window {
             }
 
             // Compact/Medium top progress strip (since rail is collapsed/hidden)
+            if !is-expanded && download-active: Rectangle {
+                vertical-stretch: 0;
+                HorizontalLayout {
+                    padding-left: is-compact ? 8px : 16px;
+                    padding-right: is-compact ? 8px : 16px;
+                    padding-top: 8px;
+                    ProgressPill {
+                        horizontal-stretch: 1;
+                        phase: "Downloading";
+                        counts: "";
+                        progress: root.download-progress;
+                        current-file: root.download-label;
+                        show-cancel: false;
+                    }
+                }
+            }
+
             if !is-expanded && scan-active: Rectangle {
                 vertical-stretch: 0;
                 HorizontalLayout {
@@ -246,9 +292,51 @@ export component MainWindow inherits Window {
                         counts: root.scan-counts;
                         progress: root.scan-progress;
                         current-file: root.scan-current-file;
-                        show-cancel: root.scan-phase != "Downloading";
+                        show-cancel: true;
                         cancel-label: root.scan-phase == "Indexing" ? "Stop" : "Cancel";
                         cancel => { root.cancel-scan(); }
+                    }
+                }
+            }
+
+            if !is-expanded && toast-text != "" && error-banner == "": Rectangle {
+                vertical-stretch: 0;
+                HorizontalLayout {
+                    padding-left: is-compact ? 8px : 16px;
+                    padding-right: is-compact ? 8px : 16px;
+                    padding-top: 6px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: Theme.radius-md;
+                        background: Theme.surface-container-high;
+                        border-width: 1px;
+                        border-color: Theme.outline-variant;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 8px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            spacing: 8px;
+                            Text {
+                                text: root.toast-text;
+                                color: Theme.on-surface;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: "Dismiss";
+                                color: Theme.primary;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.toast-text = ""; }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -298,11 +386,14 @@ export component MainWindow inherits Window {
                     search-grid-cols <=> root.search-grid-cols;
                     search-hits: root.search-hits;
                     search-rows: root.search-rows;
+                    search-loading: root.search-loading;
+                    search-has-run: root.search-has-run;
                     has-active-embeddings: root.has-active-embeddings;
                     active-engine-installed: root.active-engine-installed;
                     index-coverage-text: root.index-coverage-text;
                     scan-active: root.scan-active;
                     run-search(q, f, t, v) => { root.run-search(q, f, t, v); }
+                    clear-search => { root.clear-search(); }
                     search-layout-changed(c) => { root.search-layout-changed(c); }
                     open-viewer(id) => { root.open-viewer(id); }
                     run-index-now => { root.run-index-now(); }
@@ -329,22 +420,38 @@ export component MainWindow inherits Window {
                     available-width: root.content-width;
                     bottom-clearance: root.bottom-clearance;
                     view-mode <=> root.categories-view-mode;
+                    collection-is-album: root.collection-is-album;
                     categories: root.categories;
+                    category-grid-rows: root.category-grid-rows;
+                    category-cards-per-row <=> root.category-cards-per-row;
                     active-collection-name: root.active-collection-name;
                     active-collection-count: root.active-collection-count;
                     collection-rows: root.collection-rows;
                     collection-grid-cols <=> root.collection-grid-cols;
+                    cat-edit-id <=> root.cat-edit-id;
                     cat-edit-name <=> root.cat-edit-name;
                     cat-edit-terms <=> root.cat-edit-terms;
                     cat-edit-sensitivity <=> root.cat-edit-sensitivity;
+                    cat-edit-is-custom <=> root.cat-edit-is-custom;
                     active-engine-installed: root.active-engine-installed;
                     has-active-embeddings: root.has-active-embeddings;
                     scan-active: root.scan-active;
-                    open-category(id, name) => { root.open-category(id, name); }
-                    close-collection => { root.close-collection(); }
+                    open-category(id, name) => {
+                        root.collection-is-album = false;
+                        root.open-category(id, name);
+                    }
+                    close-collection => {
+                        let was-album = root.collection-is-album;
+                        root.collection-is-album = false;
+                        root.close-collection();
+                        if was-album {
+                            root.active-tab = 6;
+                        }
+                    }
                     collection-layout-changed(c) => { root.collection-layout-changed(c); }
+                    category-grid-layout-changed(c) => { root.category-grid-layout-changed(c); }
                     open-viewer(id) => { root.open-viewer(id); }
-                    save-custom-category(n, t, s) => { root.save-custom-category(n, t, s); }
+                    save-custom-category(id, n, t, s, custom) => { root.save-custom-category(id, n, t, s, custom); }
                     delete-category(n) => { root.delete-category(n); }
                     rescore-categories => { root.rescore-categories(); }
                     run-index-now => { root.run-index-now(); }
@@ -385,7 +492,10 @@ export component MainWindow inherits Window {
                     active-engine-installed: root.active-engine-installed;
                     scan-active: root.scan-active;
                     scan-phase: root.scan-phase;
-                    models: root.models;
+                    search-models: root.search-models;
+                    face-models: root.face-models;
+                    ocr-models: root.ocr-models;
+                    cutout-models: root.cutout-models;
                     handover-url <=> root.handover-url;
                     handover-secret <=> root.handover-secret;
                     handover-hmac <=> root.handover-hmac;
@@ -427,15 +537,18 @@ export component MainWindow inherits Window {
                         root.active-tab = 0;
                     }
                     open-all-categories => {
+                        root.collection-is-album = false;
                         root.categories-view-mode = 0;
                         root.active-tab = 3;
                     }
                     open-category(id, name) => {
+                        root.collection-is-album = false;
                         root.categories-view-mode = 1;
                         root.active-tab = 3;
                         root.open-category(id, name);
                     }
                     open-album(id, name) => {
+                        root.collection-is-album = true;
                         root.categories-view-mode = 1;
                         root.active-tab = 3;
                         root.open-album(id, name);

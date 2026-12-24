@@ -133,7 +133,10 @@ export component SettingsView inherits Rectangle {
     in property <bool> active-engine-installed: false;
     in property <bool> scan-active: false;
     in property <string> scan-phase: "";
-    in property <[ModelRow]> models;
+    in property <[ModelRow]> search-models;
+    in property <[ModelRow]> face-models;
+    in property <[ModelRow]> ocr-models;
+    in property <[ModelRow]> cutout-models;
     in-out property <string> handover-url: "";
     in-out property <string> handover-secret: "";
     in-out property <bool> handover-hmac: false;
@@ -290,22 +293,19 @@ export component SettingsView inherits Rectangle {
                     }
                     Rectangle { height: 4px; }
 
-                    for m[idx] in models: VerticalLayout {
-                        spacing: 0px;
-                        if m.category == "search": TaskModelRow {
-                            model: m;
-                            is-compact: root.is-compact;
-                            show-radio: true;
-                            selected: m.engine-index == root.active-engine-index;
-                            show-divider: idx > 0;
-                            select => {
-                                root.active-engine-index = m.engine-index;
-                                root.set-engine-config(m.engine-index, root.eg2-mrl-index, root.ep-pref-index);
-                            }
-                            download(id) => { root.download-model(id); }
-                            import-local(id) => { root.import-model(id); }
-                            remove(id) => { root.remove-model(id); }
+                    for m[idx] in search-models: TaskModelRow {
+                        model: m;
+                        is-compact: root.is-compact;
+                        show-radio: true;
+                        selected: m.engine-index == root.active-engine-index;
+                        show-divider: idx > 0;
+                        select => {
+                            root.active-engine-index = m.engine-index;
+                            root.set-engine-config(m.engine-index, root.eg2-mrl-index, root.ep-pref-index);
                         }
+                        download(id) => { root.download-model(id); }
+                        import-local(id) => { root.import-model(id); }
+                        remove(id) => { root.remove-model(id); }
                     }
 
                     Rectangle { height: 6px; }
@@ -382,19 +382,16 @@ export component SettingsView inherits Rectangle {
                         Text { text: "YuNet detection + SFace recognition"; color: Theme.on-surface-dim; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                     }
                     Rectangle { height: 4px; }
-                    for m[idx] in models: VerticalLayout {
-                        spacing: 0px;
-                        if m.category == "face": TaskModelRow {
-                            model: m;
-                            is-compact: root.is-compact;
-                            show-radio: true;
-                            selected: m.id == root.selected-face-id;
-                            show-divider: idx > 0;
-                            select => { root.selected-face-id = m.id; }
-                            download(id) => { root.download-model(id); }
-                            import-local(id) => { root.import-model(id); }
-                            remove(id) => { root.remove-model(id); }
-                        }
+                    for m[idx] in face-models: TaskModelRow {
+                        model: m;
+                        is-compact: root.is-compact;
+                        show-radio: true;
+                        selected: m.id == root.selected-face-id;
+                        show-divider: idx > 0;
+                        select => { root.selected-face-id = m.id; }
+                        download(id) => { root.download-model(id); }
+                        import-local(id) => { root.import-model(id); }
+                        remove(id) => { root.remove-model(id); }
                     }
                 }
             }
@@ -410,16 +407,14 @@ export component SettingsView inherits Rectangle {
                         Text { text: "Extract searchable text from images"; color: Theme.on-surface-dim; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                     }
                     Rectangle { height: 4px; }
-                    for m in models: VerticalLayout {
-                        spacing: 0px;
-                        if m.category == "ocr": TaskModelRow {
-                            model: m;
-                            is-compact: root.is-compact;
-                            show-radio: false;
-                            download(id) => { root.download-model(id); }
-                            import-local(id) => { root.import-model(id); }
-                            remove(id) => { root.remove-model(id); }
-                        }
+                    for m[idx] in ocr-models: TaskModelRow {
+                        model: m;
+                        is-compact: root.is-compact;
+                        show-radio: false;
+                        show-divider: idx > 0;
+                        download(id) => { root.download-model(id); }
+                        import-local(id) => { root.import-model(id); }
+                        remove(id) => { root.remove-model(id); }
                     }
                 }
             }
@@ -435,16 +430,14 @@ export component SettingsView inherits Rectangle {
                         Text { text: "Interactive object masking"; color: Theme.on-surface-dim; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                     }
                     Rectangle { height: 4px; }
-                    for m in models: VerticalLayout {
-                        spacing: 0px;
-                        if m.category == "cutout": TaskModelRow {
-                            model: m;
-                            is-compact: root.is-compact;
-                            show-radio: false;
-                            download(id) => { root.download-model(id); }
-                            import-local(id) => { root.import-model(id); }
-                            remove(id) => { root.remove-model(id); }
-                        }
+                    for m[idx] in cutout-models: TaskModelRow {
+                        model: m;
+                        is-compact: root.is-compact;
+                        show-radio: false;
+                        show-divider: idx > 0;
+                        download(id) => { root.download-model(id); }
+                        import-local(id) => { root.import-model(id); }
+                        remove(id) => { root.remove-model(id); }
                     }
                 }
             }

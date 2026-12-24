@@ -62,11 +62,14 @@ pub struct UiContext {
     pub grid_cols: AtomicUsize,
     pub search_grid_cols: AtomicUsize,
     pub collection_grid_cols: AtomicUsize,
+    pub category_cards_per_row: AtomicUsize,
     pub group_mode: AtomicUsize,
     pub timeline_limit: AtomicUsize,
     pub active_timeline_filter: Mutex<i32>,
     pub active_dupes_near: Mutex<bool>,
+    pub active_collection: Mutex<Option<(String, String, bool)>>,
     pub scan_running: AtomicBool,
+    pub download_running: AtomicBool,
     pub scan_cancel: Mutex<Arc<AtomicBool>>,
     pub watcher_stop: Mutex<Option<Arc<AtomicBool>>>,
     pub thumb_cache: Mutex<LruCache<String, Arc<DecodedThumb>>>,
@@ -280,6 +283,16 @@ pub fn compute_grid_cols(content_width_px: f32, density: usize, is_compact: bool
     raw.max(min_cols)
 }
 
+fn build_category_grid_model(cats: &[CategoryRow], cols: usize) -> ModelRc<CategoryGridRow> {
+    let rows: Vec<CategoryGridRow> = chunk_into_grid_rows(cats, cols)
+        .into_iter()
+        .map(|items| CategoryGridRow {
+            items: ModelRc::from(Rc::new(VecModel::from(items))),
+        })
+        .collect();
+    ModelRc::from(Rc::new(VecModel::from(rows)))
+}
+
 fn build_search_grid_model(hits: &[SearchHitRow], cols: usize) -> ModelRc<SearchGridRow> {
     let rows: Vec<SearchGridRow> = chunk_into_grid_rows(hits, cols)
         .into_iter()
@@ -309,11 +322,14 @@ pub fn run_desktop_ui(
         grid_cols: AtomicUsize::new(5),
         search_grid_cols: AtomicUsize::new(5),
         collection_grid_cols: AtomicUsize::new(5),
+        category_cards_per_row: AtomicUsize::new(4),
         group_mode: AtomicUsize::new(0),
         timeline_limit: AtomicUsize::new(500),
         active_timeline_filter: Mutex::new(0),
         active_dupes_near: Mutex::new(false),
+        active_collection: Mutex::new(None),
         scan_running: AtomicBool::new(false),
+        download_running: AtomicBool::new(false),
         scan_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
         watcher_stop: Mutex::new(None),
         thumb_cache: Mutex::new(LruCache::new(NonZeroUsize::new(600).unwrap())),
@@ -408,15 +424,59 @@ pub fn run_desktop_ui(
     {
         let weak = window.as_weak();
         let c = ctx.clone();
+        window.on_clear_search(move || {
+            let _ = c.search_gen.next();
+            if let Some(w) = weak.upgrade() {
+                w.set_search_hits(ModelRc::default());
+                w.set_search_rows(ModelRc::default());
+                w.set_search_loading(false);
+                w.set_search_has_run(false);
+                w.set_status_text("Ready".into());
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let c = ctx.clone();
         window.on_run_search(move |q, fav, has_text, videos| {
             let token = c.search_gen.next();
-            let q_str = q.to_string();
+            let q_str = q.trim().to_string();
             let c2 = c.clone();
             let weak2 = weak.clone();
-            set_status(&weak, format!("Searching \"{q_str}\"..."));
+            if let Some(w) = weak.upgrade() {
+                w.set_search_loading(true);
+                w.set_search_has_run(true);
+                w.set_status_text(if q_str.is_empty() {
+                    "Filtering library...".into()
+                } else {
+                    format!("Searching \"{q_str}\"...").into()
+                });
+            }
             thread::spawn(move || {
-                let result = (|| -> Result<(Vec<(Asset, f32, String)>, bool), String> {
+                let result = (|| -> Result<(Vec<(Asset, Option<f32>, String)>, bool), String> {
                     let store = LumenStore::open(&c2.db_path).map_err(|e| e.to_string())?;
+                    let filters = SearchFilters {
+                        kind: if videos { Some(AssetKind::Video) } else { None },
+                        favorites_only: fav,
+                        has_text_only: has_text,
+                        ..Default::default()
+                    };
+
+                    // Filter-only browsing when query is empty (never embed "").
+                    if q_str.is_empty() {
+                        let (rows, _) = store
+                            .list_assets_filtered(filters.kind, filters.favorites_only, 100, 0)
+                            .map_err(|e| e.to_string())?;
+                        let mut out = Vec::new();
+                        for a in rows {
+                            if filters.has_text_only && !store.has_ocr_text(a.id).unwrap_or(false) {
+                                continue;
+                            }
+                            out.push((a, None, String::new()));
+                        }
+                        return Ok((out, false));
+                    }
+
                     let cfg = c2.config.lock().clone();
                     let mgr = ModelManager::new(c2.cache_dir.join("models")).map_err(|e| e.to_string())?;
                     let active_group = engine_group_id(cfg.active_search_engine);
@@ -445,12 +505,6 @@ pub fn run_desktop_ui(
                     } else {
                         (None, None, f32::NEG_INFINITY)
                     };
-                    let filters = SearchFilters {
-                        kind: if videos { Some(AssetKind::Video) } else { None },
-                        favorites_only: fav,
-                        has_text_only: has_text,
-                        ..Default::default()
-                    };
                     let hits = store
                         .hybrid_search_rrf(&q_str, idx_opt.as_ref(), qv_opt.as_deref(), min_sem, &filters, 100)
                         .map_err(|e| e.to_string())?;
@@ -466,7 +520,7 @@ pub fn run_desktop_ui(
                         if h.metadata_match {
                             tags.push("META");
                         }
-                        out.push((h.asset, h.rrf_score, tags.join(" ")));
+                        out.push((h.asset, h.semantic_score, tags.join(" ")));
                     }
                     Ok((out, search_model_missing))
                 })();
@@ -475,13 +529,13 @@ pub fn run_desktop_ui(
                     return; // Drop stale async completion.
                 }
                 let thumb_root = c2.cache_dir.join("thumbs");
-                let prepared: Result<(Vec<(Asset, f32, String, Option<Arc<DecodedThumb>>)>, bool), String> =
+                let prepared: Result<(Vec<(Asset, Option<f32>, String, Option<Arc<DecodedThumb>>)>, bool), String> =
                     result.map(|(rows, missing)| {
                         let prep = rows
                             .into_par_iter()
-                            .map(|(a, score, channels)| {
+                            .map(|(a, sem_score, channels)| {
                                 let thumb = load_cached_thumb_rgba(&c2, &thumb_root, &a.sha256, 512);
-                                (a, score, channels, thumb)
+                                (a, sem_score, channels, thumb)
                             })
                             .collect();
                         (prep, missing)
@@ -491,23 +545,27 @@ pub fn run_desktop_ui(
                         return;
                     }
                     if let Some(w) = weak2.upgrade() {
+                        w.set_search_loading(false);
                         match prepared {
                             Ok((rows, model_missing)) => {
                                 let count = rows.len();
                                 let model: Vec<SearchHitRow> = rows
                                     .into_iter()
-                                    .map(|(a, score, channels, thumb_opt)| {
+                                    .map(|(a, sem_score, channels, thumb_opt)| {
                                         let thumb = thumb_opt.map(|d| thumb_to_slint_image(&d));
                                         let filename = a
                                             .path
                                             .file_name()
                                             .map(|n| n.to_string_lossy().into_owned())
                                             .unwrap_or_default();
+                                        let score_label = sem_score
+                                            .map(|s| format!("{s:.3}"))
+                                            .unwrap_or_default();
                                         SearchHitRow {
                                             id: a.id.0 as i32,
                                             filename: filename.into(),
                                             path: a.path.to_string_lossy().into_owned().into(),
-                                            score_label: format!("{score:.4}").into(),
+                                            score_label: score_label.into(),
                                             channels: channels.into(),
                                             is_favorite: a.is_favorite,
                                             has_thumb: thumb.is_some(),
@@ -525,7 +583,12 @@ pub fn run_desktop_ui(
                                 };
                                 w.set_status_text(status.into());
                             }
-                            Err(err) => w.set_status_text(format!("Search error: {err}").into()),
+                            Err(err) => {
+                                let msg = format!("Search error: {err}");
+                                w.set_status_is_error(true);
+                                w.set_error_banner(msg.clone().into());
+                                w.set_status_text(msg.into());
+                            }
                         }
                     }
                 });
@@ -571,7 +634,10 @@ pub fn run_desktop_ui(
                 };
                 if let Ok(Some(asset)) = store.get_asset(AssetId(id as i64)) {
                     let next = !asset.is_favorite;
-                    let _ = store.set_favorite(asset.id, next);
+                    if let Err(err) = store.set_favorite(asset.id, next) {
+                        set_error(&weak2, format!("Favorite update failed: {err}"));
+                        return;
+                    }
                     let weak3 = weak2.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(w) = weak3.upgrade() {
@@ -580,7 +646,7 @@ pub fn run_desktop_ui(
                             }
                         }
                     });
-                    refresh_timeline_async(weak2, c2);
+                    refresh_all_async(weak2, c2);
                 }
             });
         });
@@ -609,12 +675,22 @@ pub fn run_desktop_ui(
                                 if w.get_viewer_asset_id() == id {
                                     w.set_viewer_open(false);
                                 }
-                                w.set_status_text(m.into());
+                                w.set_status_text(m.clone().into());
+                                w.set_toast_text(m.into());
                             }
-                            Err(e) => w.set_status_text(format!("Trash error: {e}").into()),
+                            Err(e) => {
+                                let err = format!("Trash error: {e}");
+                                w.set_status_is_error(true);
+                                w.set_error_banner(err.clone().into());
+                                w.set_status_text(err.into());
+                            }
                         }
                     }
                 });
+                let active_col = c2.active_collection.lock().clone();
+                if let Some((cid, cname, is_album)) = active_col {
+                    open_collection_async(weak2.clone(), c2.clone(), cid, cname, is_album);
+                }
                 refresh_all_async(weak2, c2);
             });
         });
@@ -669,8 +745,13 @@ pub fn run_desktop_ui(
             let weak2 = weak.clone();
             let pid = pid.to_string();
             thread::spawn(move || {
-                if let Ok(store) = LumenStore::open(&c2.db_path) {
-                    let _ = store.set_person_hidden(&pid, hidden);
+                match LumenStore::open(&c2.db_path) {
+                    Ok(store) => {
+                        if let Err(e) = store.set_person_hidden(&pid, hidden) {
+                            set_error(&weak2, format!("Failed to update person: {e}"));
+                        }
+                    }
+                    Err(e) => set_error(&weak2, format!("DB error: {e}")),
                 }
                 refresh_all_async(weak2, c2);
             });
@@ -684,8 +765,12 @@ pub fn run_desktop_ui(
             let weak2 = weak.clone();
             let pid = pid.to_string();
             thread::spawn(move || {
-                if let Ok(store) = LumenStore::open(&c2.db_path) {
-                    let _ = store.delete_person_with_suppressions(&pid);
+                match LumenStore::open(&c2.db_path) {
+                    Ok(store) => match store.delete_person_with_suppressions(&pid) {
+                        Ok(_) => set_status(&weak2, "Deleted person".into()),
+                        Err(e) => set_error(&weak2, format!("Failed to delete person: {e}")),
+                    },
+                    Err(e) => set_error(&weak2, format!("DB error: {e}")),
                 }
                 refresh_all_async(weak2, c2);
             });
@@ -700,8 +785,13 @@ pub fn run_desktop_ui(
             let pid = pid.to_string();
             let name = name.to_string();
             thread::spawn(move || {
-                if let Ok(store) = LumenStore::open(&c2.db_path) {
-                    let _ = store.rename_person(&pid, Some(&name));
+                match LumenStore::open(&c2.db_path) {
+                    Ok(store) => {
+                        if let Err(e) = store.rename_person(&pid, Some(&name)) {
+                            set_error(&weak2, format!("Failed to rename person: {e}"));
+                        }
+                    }
+                    Err(e) => set_error(&weak2, format!("DB error: {e}")),
                 }
                 refresh_all_async(weak2, c2);
             });
@@ -749,11 +839,27 @@ pub fn run_desktop_ui(
         let c = ctx.clone();
         window.on_close_collection(move || {
             let _ = c.timeline_gen.next();
+            *c.active_collection.lock() = None;
             if let Some(w) = weak.upgrade() {
                 w.set_collection_assets(ModelRc::default());
                 w.set_collection_rows(ModelRc::default());
                 w.set_active_collection_name("".into());
                 w.set_active_collection_count(0);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let c = ctx.clone();
+        window.on_category_grid_layout_changed(move |cols| {
+            let cols = cols.max(1) as usize;
+            c.category_cards_per_row.store(cols, Ordering::Relaxed);
+            if let Some(w) = weak.upgrade() {
+                let current = w.get_categories();
+                let cats: Vec<CategoryRow> = (0..current.row_count())
+                    .filter_map(|i| current.row_data(i))
+                    .collect();
+                w.set_category_grid_rows(build_category_grid_model(&cats, cols));
             }
         });
     }
@@ -775,24 +881,34 @@ pub fn run_desktop_ui(
     {
         let weak = window.as_weak();
         let c = ctx.clone();
-        window.on_save_custom_category(move |name, terms, sens| {
+        window.on_save_custom_category(move |id, name, terms, sens, is_custom| {
+            let id_opt = {
+                let t = id.trim();
+                if t.is_empty() { None } else { Some(t.to_string()) }
+            };
             let name = name.trim().to_string();
             let terms = terms.trim().to_string();
             if name.is_empty() || terms.is_empty() {
-                set_status(&weak, "Category name and prompt terms are required".into());
+                set_error(&weak, "Category name and prompt terms are required.".into());
                 return;
             }
             let c2 = c.clone();
             let weak2 = weak.clone();
             thread::spawn(move || {
-                let msg = match LumenStore::open(&c2.db_path) {
-                    Ok(store) => match store.upsert_category(None, &name, &terms, sens, true) {
-                        Ok(_) => format!("Saved custom category '{name}'"),
-                        Err(e) => format!("Save failed: {e}"),
-                    },
-                    Err(e) => format!("DB error: {e}"),
+                let res = match LumenStore::open(&c2.db_path) {
+                    Ok(store) => store
+                        .upsert_category(id_opt.as_deref(), &name, &terms, sens, is_custom)
+                        .map(|_| format!("Saved category '{name}'"))
+                        .map_err(|e| format!("Save failed: {e}")),
+                    Err(e) => Err(format!("DB error: {e}")),
                 };
-                set_status(&weak2, msg);
+                match res {
+                    Ok(msg) => {
+                        clear_error(&weak2);
+                        set_toast(&weak2, msg);
+                    }
+                    Err(err) => set_error(&weak2, err),
+                }
                 refresh_all_async(weak2, c2);
             });
         });
@@ -805,8 +921,12 @@ pub fn run_desktop_ui(
             let c2 = c.clone();
             let weak2 = weak.clone();
             thread::spawn(move || {
-                if let Ok(store) = LumenStore::open(&c2.db_path) {
-                    let _ = store.delete_category(&name);
+                match LumenStore::open(&c2.db_path) {
+                    Ok(store) => match store.delete_category(&name) {
+                        Ok(_) => set_toast(&weak2, format!("Deleted category '{name}'")),
+                        Err(e) => set_error(&weak2, format!("Delete failed: {e}")),
+                    },
+                    Err(e) => set_error(&weak2, format!("DB error: {e}")),
                 }
                 refresh_all_async(weak2, c2);
             });
@@ -905,12 +1025,16 @@ pub fn run_desktop_ui(
             let target = PathBuf::from(raw.to_string());
             let mut cfg = c.config.lock();
             cfg.watched_dirs.retain(|d| d != &target);
-            let _ = cfg.save(&c.config_path);
+            let save_err = cfg.save(&c.config_path).err().map(|e| e.to_string());
             let dirs = cfg.watched_dirs.clone();
             drop(cfg);
             if let Some(w) = weak.upgrade() {
                 w.set_watched_dirs(dirs_model(&dirs));
-                w.set_status_text(format!("Removed watched folder {}", target.display()).into());
+            }
+            if let Some(err) = save_err {
+                set_error(&weak, format!("Config save error: {err}"));
+            } else {
+                set_toast(&weak, format!("Removed watched folder {}", target.display()));
             }
             restart_watcher(weak.clone(), c.clone());
         });
@@ -944,38 +1068,54 @@ pub fn run_desktop_ui(
         let weak = window.as_weak();
         let c = ctx.clone();
         window.on_download_model(move |group_id| {
+            if c.download_running
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                set_toast(&weak, "Another model download is already in progress.".into());
+                return;
+            }
             let group_id = group_id.to_string();
             let c2 = c.clone();
             let weak2 = weak.clone();
+            clear_error(&weak);
             set_status(&weak, format!("Downloading '{group_id}'..."));
-            update_scan_progress(&weak, true, "Downloading", 0, 100, &group_id);
+            update_download_progress(&weak, true, 0.0, &group_id);
             thread::spawn(move || {
                 let mut last_emit = Instant::now() - Duration::from_secs(1);
-                let msg = match ModelManager::new(c2.cache_dir.join("models")) {
-                    Ok(mgr) => match mgr.download_group(&group_id, |file, done, total| {
-                        if last_emit.elapsed() >= Duration::from_millis(120)
-                            || total.is_some_and(|t| done >= t)
-                        {
-                            let (cur_mb, tot_mb) = match total {
-                                Some(t) if t > 0 => ((done / (1024 * 1024)) as usize, (t / (1024 * 1024)).max(1) as usize),
-                                _ => ((done / (1024 * 1024)) as usize, 0),
-                            };
-                            let label = if tot_mb > 0 {
-                                format!("{file} ({cur_mb}/{tot_mb} MB)")
-                            } else {
-                                format!("{file} ({cur_mb} MB)")
-                            };
-                            update_scan_progress(&weak2, true, "Downloading", cur_mb, tot_mb.max(1), &label);
-                            last_emit = Instant::now();
-                        }
-                    }) {
-                        Ok(files) => format!("Installed {} file(s) for '{group_id}'", files.len()),
-                        Err(e) => format!("Download error: {e}"),
-                    },
-                    Err(e) => format!("ModelManager error: {e}"),
+                let result = match ModelManager::new(c2.cache_dir.join("models")) {
+                    Ok(mgr) => mgr
+                        .download_group(&group_id, |file, done, total| {
+                            if last_emit.elapsed() >= Duration::from_millis(120)
+                                || total.is_some_and(|t| done >= t)
+                            {
+                                let (cur_mb, tot_mb) = match total {
+                                    Some(t) if t > 0 => (
+                                        (done / (1024 * 1024)) as usize,
+                                        (t / (1024 * 1024)).max(1) as usize,
+                                    ),
+                                    _ => ((done / (1024 * 1024)) as usize, 0),
+                                };
+                                let label = if tot_mb > 0 {
+                                    format!("{file} ({cur_mb}/{tot_mb} MB)")
+                                } else {
+                                    format!("{file} ({cur_mb} MB)")
+                                };
+                                let frac = scan_progress_fraction(cur_mb, tot_mb.max(1));
+                                update_download_progress(&weak2, true, frac, &label);
+                                last_emit = Instant::now();
+                            }
+                        })
+                        .map(|files| format!("Installed {} file(s) for '{group_id}'", files.len()))
+                        .map_err(|e| format!("Download error: {e}")),
+                    Err(e) => Err(format!("ModelManager error: {e}")),
                 };
-                update_scan_progress(&weak2, false, "", 0, 0, "");
-                set_status(&weak2, msg);
+                c2.download_running.store(false, Ordering::Release);
+                update_download_progress(&weak2, false, 0.0, "");
+                match result {
+                    Ok(msg) => set_toast(&weak2, msg),
+                    Err(err) => set_error(&weak2, err),
+                }
                 refresh_all_async(weak2, c2);
             });
         });
@@ -1027,10 +1167,17 @@ pub fn run_desktop_ui(
             let c2 = c.clone();
             let weak2 = weak.clone();
             thread::spawn(move || {
-                if let Ok(mgr) = ModelManager::new(c2.cache_dir.join("models")) {
-                    let _ = mgr.remove_group(&group_id);
+                let res = match ModelManager::new(c2.cache_dir.join("models")) {
+                    Ok(mgr) => mgr
+                        .remove_group(&group_id)
+                        .map(|_| format!("Removed '{group_id}'"))
+                        .map_err(|e| format!("Failed to remove '{group_id}': {e}")),
+                    Err(e) => Err(format!("ModelManager error: {e}")),
+                };
+                match res {
+                    Ok(msg) => set_toast(&weak2, msg),
+                    Err(err) => set_error(&weak2, err),
                 }
-                set_status(&weak2, format!("Removed '{group_id}'"));
                 refresh_all_async(weak2, c2);
             });
         });
@@ -1050,13 +1197,17 @@ pub fn run_desktop_ui(
             };
             cfg.handover.remote_search = remote_search;
             cfg.handover.enabled = !url_s.is_empty();
+            let save_res = cfg.save(&c.config_path);
+            drop(cfg);
+            if let Err(e) = save_res {
+                set_error(&weak, format!("Handover config save error: {e}"));
+                return;
+            }
             let warn = if url_s.starts_with("http://") {
                 "Saved (warning: plain http:// is unencrypted)"
             } else {
                 "Handover configuration saved"
             };
-            let _ = cfg.save(&c.config_path);
-            drop(cfg);
             if let Some(w) = weak.upgrade() {
                 w.set_handover_status(warn.into());
             }
@@ -1252,6 +1403,8 @@ fn refresh_all_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
                         }
                     })
                     .collect();
+                let cat_cols = ctx.category_cards_per_row.load(Ordering::Relaxed).max(1);
+                w.set_category_grid_rows(build_category_grid_model(&c_rows, cat_cols));
                 w.set_categories(ModelRc::from(Rc::new(VecModel::from(c_rows))));
 
                 let a_rows: Vec<AlbumRow> = albums_prepared
@@ -1270,6 +1423,14 @@ fn refresh_all_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
                 w.set_albums(ModelRc::from(Rc::new(VecModel::from(a_rows))));
 
                 if let Some(ms) = models_info {
+                    let search_ms: Vec<ModelRow> = ms.iter().filter(|m| m.category == "search").cloned().collect();
+                    let face_ms: Vec<ModelRow> = ms.iter().filter(|m| m.category == "face").cloned().collect();
+                    let ocr_ms: Vec<ModelRow> = ms.iter().filter(|m| m.category == "ocr").cloned().collect();
+                    let cutout_ms: Vec<ModelRow> = ms.iter().filter(|m| m.category == "cutout").cloned().collect();
+                    w.set_search_models(ModelRc::from(Rc::new(VecModel::from(search_ms))));
+                    w.set_face_models(ModelRc::from(Rc::new(VecModel::from(face_ms))));
+                    w.set_ocr_models(ModelRc::from(Rc::new(VecModel::from(ocr_ms))));
+                    w.set_cutout_models(ModelRc::from(Rc::new(VecModel::from(cutout_ms))));
                     w.set_models(ModelRc::from(Rc::new(VecModel::from(ms))));
                 }
             }
@@ -1285,21 +1446,18 @@ fn refresh_timeline_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
             return;
         };
         let limit = ctx.timeline_limit.load(Ordering::Acquire).max(100);
-        let stats = store.stats().unwrap_or_default();
-        let all = store.list_assets(limit + 1, 0).unwrap_or_default();
-        let has_more_raw = all.len() > limit;
-        let filtered: Vec<Asset> = all
-            .into_iter()
-            .take(limit)
-            .filter(|a| match filter {
-                1 => a.is_favorite,
-                2 => a.kind == AssetKind::Image,
-                3 => a.kind == AssetKind::Video,
-                _ => true,
-            })
-            .collect();
+        let (kind_filter, fav_filter) = match filter {
+            1 => (None, true),
+            2 => (Some(AssetKind::Image), false),
+            3 => (Some(AssetKind::Video), false),
+            _ => (None, false),
+        };
+        let (filtered, total_matching) = store
+            .list_assets_filtered(kind_filter, fav_filter, limit, 0)
+            .unwrap_or_default();
         let shown_count = filtered.len();
-        let count_label = format!("Showing {shown_count} of {}", stats.total_assets);
+        let has_more_raw = total_matching > shown_count;
+        let count_label = format!("Showing {shown_count} of {total_matching}");
         let thumb_root = ctx.cache_dir.join("thumbs");
         let ids: Vec<i64> = filtered.iter().map(|a| a.id.0).collect();
 
@@ -2188,6 +2346,33 @@ fn pick_directory_native() -> Option<PathBuf> {
     None
 }
 
+fn set_toast(weak: &slint::Weak<MainWindow>, msg: String) {
+    let weak = weak.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(w) = weak.upgrade() {
+            w.set_toast_text(msg.clone().into());
+            w.set_status_text(msg.into());
+        }
+    });
+}
+
+fn update_download_progress(
+    weak: &slint::Weak<MainWindow>,
+    active: bool,
+    progress: f32,
+    label: &str,
+) {
+    let label = label.to_string();
+    let weak = weak.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(w) = weak.upgrade() {
+            w.set_download_active(active);
+            w.set_download_progress(progress.clamp(0.0, 1.0));
+            w.set_download_label(label.into());
+        }
+    });
+}
+
 fn set_status(weak: &slint::Weak<MainWindow>, msg: String) {
     let weak = weak.clone();
     let _ = slint::invoke_from_event_loop(move || {
@@ -2225,6 +2410,7 @@ fn open_collection_async(
     name: String,
     is_album: bool,
 ) {
+    *ctx.active_collection.lock() = Some((id.clone(), name.clone(), is_album));
     let token = ctx.timeline_gen.next();
     thread::spawn(move || {
         let Ok(store) = LumenStore::open(&ctx.db_path) else {

@@ -137,20 +137,25 @@ export component TimelineView inherits VerticalLayout {
                 colorize: Theme.on-surface-dim;
             }
             Text {
-                text: "No media indexed yet";
+                text: timeline-filter == 1 ? "No favorites yet"
+                    : (timeline-filter == 2 ? "No photos found"
+                    : (timeline-filter == 3 ? "No videos found"
+                    : "No media indexed yet"));
                 color: Theme.on-surface;
                 font-size: 16px;
                 font-weight: 600;
                 horizontal-alignment: center;
             }
             Text {
-                text: "Add a watched folder below or in Models & Setup, then refresh.";
+                text: timeline-filter == 0
+                    ? "Add a watched folder below or in Models & Setup, then refresh."
+                    : "Try switching back to All to view your library.";
                 color: Theme.on-surface-variant;
                 font-size: 12px;
                 wrap: word-wrap;
                 horizontal-alignment: center;
             }
-            if !is-compact: HorizontalLayout {
+            if timeline-filter == 0 && !is-compact: HorizontalLayout {
                 alignment: center;
                 spacing: 8px;
                 M3TextField {
@@ -162,7 +167,7 @@ export component TimelineView inherits VerticalLayout {
                 M3Button { btn-height: 38px; variant: 1; text: "Add Folder"; clicked => { root.add-watched-dir(root.new-watched-dir); } }
                 M3Button { btn-height: 38px; variant: 2; text: "Browse..."; clicked => { root.browse-watched-dir(); } }
             }
-            if is-compact: VerticalLayout {
+            if timeline-filter == 0 && is-compact: VerticalLayout {
                 spacing: 8px;
                 M3TextField {
                     placeholder-text: "/home/user/Pictures";

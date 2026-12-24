@@ -84,12 +84,16 @@ component RailItem inherits Rectangle {
 export component NavRail inherits Rectangle {
     in property <bool> expanded: true;
     in property <int> active-tab: 0;
+    in property <bool> collection-is-album: false;
     in property <string> stats-summary: "";
     in property <bool> scan-active: false;
     in property <float> scan-progress: 0.0;
     in property <string> scan-phase: "";
     in property <string> scan-counts: "";
     in property <string> scan-current-file: "";
+    in property <bool> download-active: false;
+    in property <float> download-progress: 0.0;
+    in property <string> download-label: "";
     in property <string> watcher-status: "";
     in property <string> status-text: "";
     in property <bool> status-is-error: false;
@@ -151,25 +155,33 @@ export component NavRail inherits Rectangle {
         // Core destinations (always reachable on Medium and Expanded)
         RailItem { icon: Icons.photo; label: "Photos"; active: active-tab == 0; expanded: expanded; clicked => { root.navigate(0); } }
         RailItem { icon: Icons.search; label: "Search"; active: active-tab == 1; expanded: expanded; clicked => { root.navigate(1); } }
-        RailItem { icon: Icons.library; label: "Library"; active: active-tab == 6; expanded: expanded; clicked => { root.navigate(6); } }
+        RailItem { icon: Icons.library; label: "Library"; active: active-tab == 6 || (active-tab == 3 && collection-is-album); expanded: expanded; clicked => { root.navigate(6); } }
 
         // Direct shortcuts on Expanded desktop rail for 1-click access
         if expanded: Rectangle {
             height: 12px;
         }
         if expanded: RailItem { icon: Icons.people; label: "People"; active: active-tab == 2; expanded: true; clicked => { root.navigate(2); } }
-        if expanded: RailItem { icon: Icons.tag; label: "Categories"; active: active-tab == 3; expanded: true; clicked => { root.navigate(3); } }
+        if expanded: RailItem { icon: Icons.tag; label: "Categories"; active: active-tab == 3 && !collection-is-album; expanded: true; clicked => { root.navigate(3); } }
         if expanded: RailItem { icon: Icons.copy; label: "Duplicates"; active: active-tab == 4; expanded: true; clicked => { root.navigate(4); } }
         RailItem { icon: Icons.settings; label: expanded ? "Models & Setup" : "Setup"; active: active-tab == 5; expanded: expanded; clicked => { root.navigate(5); } }
 
         Rectangle { vertical-stretch: 1; }
+
+        if expanded && download-active: ProgressPill {
+            phase: "Downloading";
+            counts: "";
+            progress: download-progress;
+            current-file: download-label;
+            show-cancel: false;
+        }
 
         if expanded && scan-active: ProgressPill {
             phase: scan-phase;
             counts: scan-counts;
             progress: scan-progress;
             current-file: scan-current-file;
-            show-cancel: scan-phase != "Downloading";
+            show-cancel: true;
             cancel-label: scan-phase == "Indexing" ? "Stop Indexing" : "Cancel Scan";
             cancel => { root.cancel-scan(); }
         }

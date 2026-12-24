@@ -191,6 +191,33 @@ impl LumenStore {
     }
 
     pub fn list_assets(&self, limit: usize, offset: usize) -> Result<Vec<Asset>> {
+        let (rows, _) = self.list_assets_filtered(None, false, limit, offset)?;
+        Ok(rows)
+    }
+
+    /// Queries assets with SQL filtering applied *before* `LIMIT`/`OFFSET`.
+    /// Returns `(page, total_matching_count)`.
+    pub fn list_assets_filtered(
+        &self,
+        kind: Option<AssetKind>,
+        favorites_only: bool,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<Asset>, usize)> {
+        let kind_str = kind.map(|k| k.as_str());
+        let fav_int = i64::from(favorites_only);
+
+        let total: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM assets
+                 WHERE (?1 IS NULL OR kind = ?1)
+                   AND (?2 = 0 OR is_favorite = 1)",
+                params![kind_str, fav_int],
+                |r| r.get(0),
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+
         let mut stmt = self
             .conn
             .prepare(
@@ -199,19 +226,21 @@ impl LumenStore {
                         camera_make, camera_model, gps_lat, gps_lon,
                         is_favorite, is_corrupt, last_error
                  FROM assets
+                 WHERE (?1 IS NULL OR kind = ?1)
+                   AND (?2 = 0 OR is_favorite = 1)
                  ORDER BY COALESCE(captured_at, mtime_ms / 1000) DESC, id DESC
-                 LIMIT ?1 OFFSET ?2",
+                 LIMIT ?3 OFFSET ?4",
             )
             .map_err(|e| LumenError::Database(e.to_string()))?;
 
         let rows = stmt
-            .query_map(params![limit as i64, offset as i64], row_to_asset)
+            .query_map(params![kind_str, fav_int, limit as i64, offset as i64], row_to_asset)
             .map_err(|e| LumenError::Database(e.to_string()))?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r.map_err(|e| LumenError::Database(e.to_string()))?);
         }
-        Ok(out)
+        Ok((out, total as usize))
     }
 
     /// Removes DB rows under any of `roots` whose files no longer exist on disk.
@@ -586,5 +615,41 @@ mod tests {
 
         assert!(!store.needs_source_sync(Path::new("/tmp/a.jpg"), 1234, 1_700_000_000_000).unwrap());
         assert!(store.needs_source_sync(Path::new("/tmp/a.jpg"), 1235, 1_700_000_000_000).unwrap());
+    }
+
+    #[test]
+    fn list_assets_filtered_applies_filters_before_limit() {
+        let store = LumenStore::open_in_memory().unwrap();
+        let mut fav_id = AssetId(0);
+        for i in 0..5 {
+            let mut u = sample_upsert(&format!("/tmp/img_{i}.jpg"), &format!("h{i}"), 100);
+            u.mtime_ms = 1_700_000_000_000 + i * 1000;
+            let id = store.upsert_asset(&u).unwrap();
+            if i == 0 {
+                fav_id = id;
+                store.set_favorite(id, true).unwrap();
+            }
+        }
+        let mut vid = sample_upsert("/tmp/clip.mp4", "hv", 200);
+        vid.kind = AssetKind::Video;
+        vid.mtime_ms = 1_700_000_000_000 - 1000;
+        let vid_id = store.upsert_asset(&vid).unwrap();
+
+        // Even with limit=1, the oldest favorite and video are still found.
+        let (favs, fav_total) = store.list_assets_filtered(None, true, 1, 0).unwrap();
+        assert_eq!(fav_total, 1);
+        assert_eq!(favs[0].id, fav_id);
+
+        let (vids, vid_total) = store
+            .list_assets_filtered(Some(AssetKind::Video), false, 1, 0)
+            .unwrap();
+        assert_eq!(vid_total, 1);
+        assert_eq!(vids[0].id, vid_id);
+
+        let (imgs, img_total) = store
+            .list_assets_filtered(Some(AssetKind::Image), false, 2, 0)
+            .unwrap();
+        assert_eq!(img_total, 5);
+        assert_eq!(imgs.len(), 2);
     }
 }

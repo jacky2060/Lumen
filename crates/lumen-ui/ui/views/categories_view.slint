@@ -1,7 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { Icons } from "../icons.slint";
-import { AssetGridRow, CategoryRow } from "../types.slint";
+import { AssetGridRow, CategoryGridRow, CategoryRow } from "../types.slint";
 import { M3Button, M3IconButton, M3Slider, M3TextField, SectionCard } from "../components/primitives.slint";
 import { AssetGrid } from "../components/asset_grid.slint";
 
@@ -60,14 +60,19 @@ export component CategoriesView inherits VerticalLayout {
     in property <length> available-width: 800px;
     in property <length> bottom-clearance: 12px;
     in-out property <int> view-mode: 0;
+    in property <bool> collection-is-album: false;
     in property <[CategoryRow]> categories;
+    in property <[CategoryGridRow]> category-grid-rows;
+    in-out property <int> category-cards-per-row: 4;
     in property <string> active-collection-name: "";
     in property <int> active-collection-count: 0;
     in property <[AssetGridRow]> collection-rows;
     in-out property <int> collection-grid-cols: 5;
+    in-out property <string> cat-edit-id: "";
     in-out property <string> cat-edit-name: "";
     in-out property <string> cat-edit-terms: "";
     in-out property <float> cat-edit-sensitivity: 0.5;
+    in-out property <bool> cat-edit-is-custom: true;
     in property <bool> active-engine-installed: false;
     in property <bool> has-active-embeddings: false;
     in property <bool> scan-active: false;
@@ -75,8 +80,9 @@ export component CategoriesView inherits VerticalLayout {
     callback open-category(string, string);
     callback close-collection();
     callback collection-layout-changed(int);
+    callback category-grid-layout-changed(int);
     callback open-viewer(int);
-    callback save-custom-category(string, string, float);
+    callback save-custom-category(string, string, string, float, bool);
     callback delete-category(string);
     callback rescore-categories();
     callback run-index-now();
@@ -88,9 +94,16 @@ export component CategoriesView inherits VerticalLayout {
     property <length> cell-target: is-compact ? 112px : 176px;
     property <int> computed-cols: Math.max(is-compact ? 3 : 2, Math.floor((grid-inner-width + gap) / (cell-target + gap)));
 
-    // Category cover card sizing (row layout on desktop, 2-up wrap-like via pairs)
-    property <int> cat-cols: Math.max(2, Math.floor((grid-inner-width + 12px) / ((is-compact ? 140px : 170px) + 12px)));
+    // Category cover card sizing (unlimited rows, chunked cleanly in Rust)
+    property <int> cat-cols: is-compact ? 2 : (grid-inner-width >= 900px ? 4 : 3);
     property <length> cat-card-w: Math.max(110px, (grid-inner-width - (cat-cols - 1) * 12px) / cat-cols);
+
+    changed cat-cols => {
+        if self.cat-cols != root.category-cards-per-row {
+            root.category-cards-per-row = self.cat-cols;
+            root.category-grid-layout-changed(self.cat-cols);
+        }
+    }
 
     changed computed-cols => {
         if self.computed-cols != root.collection-grid-cols {
@@ -122,7 +135,9 @@ export component CategoriesView inherits VerticalLayout {
             tint: Theme.on-surface;
             bg: Theme.surface-container;
             clicked => {
-                root.view-mode = 0;
+                if !root.collection-is-album {
+                    root.view-mode = 0;
+                }
                 root.close-collection();
             }
         }
@@ -187,35 +202,18 @@ export component CategoriesView inherits VerticalLayout {
                 spacing: 14px;
                 padding-bottom: bottom-clearance;
 
-                // Clean responsive multi-row layout (rows of 4 on desktop, 2 on phone, zero phantom gaps)
-                for row-start in [0, 1, 2, 3, 4, 5, 6, 7]: Rectangle {
-                    property <int> per-row: is-compact ? 2 : 4;
-                    property <int> base: row-start * per-row;
-                    property <length> card-w: Math.max(110px, (cat-scroll.visible-width - (per-row - 1) * 12px) / per-row);
+                // Chunked rows from Rust: unlimited categories, zero phantom vertical gaps
+                for grow in category-grid-rows: HorizontalLayout {
                     width: cat-scroll.visible-width;
-                    height: base < categories.length ? (card-w + 46px) : 0px;
-                    clip: true;
-
-                    if base < categories.length: HorizontalLayout {
-                        x: 0;
-                        y: 0;
-                        height: parent.height;
-                        spacing: 0px;
-                        alignment: start;
-                        for cat[idx] in categories: Rectangle {
-                            width: (idx >= base && idx < base + per-row) ? (card-w + (idx + 1 < base + per-row ? 12px : 0px)) : 0px;
-                            height: parent.height;
-                            clip: true;
-                            if idx >= base && idx < base + per-row: CategoryGridCard {
-                                x: 0;
-                                y: 0;
-                                card-width: card-w;
-                                cat: cat;
-                                clicked => {
-                                    root.view-mode = 1;
-                                    root.open-category(cat.id, cat.name);
-                                }
-                            }
+                    height: cat-card-w + 46px;
+                    spacing: 12px;
+                    alignment: start;
+                    for cat in grow.items: CategoryGridCard {
+                        card-width: cat-card-w;
+                        cat: cat;
+                        clicked => {
+                            root.view-mode = 1;
+                            root.open-category(cat.id, cat.name);
                         }
                     }
                 }
@@ -289,7 +287,14 @@ export component CategoriesView inherits VerticalLayout {
                         btn-height: 34px;
                         variant: 1;
                         text: "Save";
-                        clicked => { root.save-custom-category(root.cat-edit-name, root.cat-edit-terms, root.cat-edit-sensitivity); }
+                        clicked => {
+                            root.save-custom-category(root.cat-edit-id, root.cat-edit-name, root.cat-edit-terms, root.cat-edit-sensitivity, root.cat-edit-is-custom);
+                            root.cat-edit-id = "";
+                            root.cat-edit-name = "";
+                            root.cat-edit-terms = "";
+                            root.cat-edit-sensitivity = 0.5;
+                            root.cat-edit-is-custom = true;
+                        }
                     }
                 }
             }
@@ -352,9 +357,11 @@ export component CategoriesView inherits VerticalLayout {
                                     variant: 0;
                                     text: "Edit";
                                     clicked => {
+                                        root.cat-edit-id = cat.id;
                                         root.cat-edit-name = cat.name;
                                         root.cat-edit-terms = cat.prompt-terms;
                                         root.cat-edit-sensitivity = cat.sensitivity;
+                                        root.cat-edit-is-custom = cat.is-custom;
                                     }
                                 }
                             }
