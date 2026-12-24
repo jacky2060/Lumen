@@ -14,7 +14,7 @@ import {
     ModelRow,
     BarcodeChip,
 } from "types.slint";
-import { ErrorBanner, ProgressPill } from "components/primitives.slint";
+import { ErrorBanner, ProgressPill, TooltipState } from "components/primitives.slint";
 import { ConfirmDialog } from "components/confirm_dialog.slint";
 import { FloatingBottomNav, NavRail } from "components/navigation.slint";
 import { TimelineView } from "views/timeline_view.slint";
@@ -808,6 +808,36 @@ export component MainWindow inherits Window {
             } else if kind == 3 {
                 root.remove-model(tstr);
             }
+        }
+    }
+
+    changed active-tab => { TooltipState.visible = false; }
+    changed viewer-open => { TooltipState.visible = false; }
+    changed confirm-open => { TooltipState.visible = false; }
+
+    // Single window-level tooltip overlay (avoids PopupWindow hover/Exit flicker in Slint 1.19)
+    if TooltipState.visible && TooltipState.text != "": Rectangle {
+        property <length> tip-w: tip-lbl.preferred-width + 16px;
+        property <length> tip-h: 24px;
+        property <bool> place-above: TooltipState.prefer-above
+            || (TooltipState.anchor-y + TooltipState.anchor-h + 6px + tip-h > root.height - 8px);
+        x: Math.max(8px, Math.min(root.width - tip-w - 8px, TooltipState.anchor-x + (TooltipState.anchor-w - tip-w) / 2));
+        y: place-above
+            ? Math.max(8px, TooltipState.anchor-y - tip-h - 10px)
+            : Math.min(root.height - tip-h - 8px, TooltipState.anchor-y + TooltipState.anchor-h + 6px);
+        width: tip-w;
+        height: tip-h;
+        border-radius: 6px;
+        background: Theme.surface-container-highest;
+        border-width: 1px;
+        border-color: Theme.outline-variant;
+
+        tip-lbl := Text {
+            text: TooltipState.text;
+            color: Theme.on-surface;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
 }

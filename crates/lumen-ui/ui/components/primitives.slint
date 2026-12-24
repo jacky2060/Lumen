@@ -227,6 +227,16 @@ export component FilterChip inherits Rectangle {
     }
 }
 
+export global TooltipState {
+    in-out property <bool> visible: false;
+    in-out property <string> text: "";
+    in-out property <length> anchor-x: 0px;
+    in-out property <length> anchor-y: 0px;
+    in-out property <length> anchor-w: 0px;
+    in-out property <length> anchor-h: 0px;
+    in-out property <bool> prefer-above: false;
+}
+
 export component M3IconButton inherits Rectangle {
     in property <image> icon;
     in property <color> tint: Theme.on-surface;
@@ -253,43 +263,34 @@ export component M3IconButton inherits Rectangle {
         colorize: tint;
     }
 
-    tip := PopupWindow {
-        x: Math.max(-root.absolute-position.x + 8px, (root.width - self.width) / 2);
-        y: root.tooltip-above ? (-self.height - 10px) : (root.height + 4px);
-        width: tip-lbl.preferred-width + 14px;
-        height: 22px;
-        close-policy: PopupClosePolicy.no-auto-close;
-
-        Rectangle {
-            width: 100%;
-            height: 100%;
-            border-radius: 6px;
-            background: Theme.surface-container-highest;
-            border-width: 1px;
-            border-color: Theme.outline-variant;
-            tip-lbl := Text {
-                text: root.tooltip;
-                color: Theme.on-surface;
-                font-size: 10px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
+    changed tooltip => {
+        if ta.has-hover && TooltipState.visible
+            && TooltipState.anchor-x == root.absolute-position.x
+            && TooltipState.anchor-y == root.absolute-position.y
+        {
+            TooltipState.text = root.tooltip;
         }
     }
 
     ta := TouchArea {
         mouse-cursor: pointer;
         changed has-hover => {
-            if root.tooltip != "" {
-                if self.has-hover {
-                    tip.show();
-                } else {
-                    tip.close();
-                }
+            if self.has-hover && root.tooltip != "" {
+                TooltipState.text = root.tooltip;
+                TooltipState.anchor-x = root.absolute-position.x;
+                TooltipState.anchor-y = root.absolute-position.y;
+                TooltipState.anchor-w = root.width;
+                TooltipState.anchor-h = root.height;
+                TooltipState.prefer-above = root.tooltip-above;
+                TooltipState.visible = true;
+            } else if TooltipState.anchor-x == root.absolute-position.x
+                && TooltipState.anchor-y == root.absolute-position.y
+            {
+                TooltipState.visible = false;
             }
         }
         clicked => {
-            tip.close();
+            TooltipState.visible = false;
             root.clicked();
         }
     }
