@@ -16,6 +16,7 @@ export component TimelineView inherits VerticalLayout {
     in-out property <bool> timeline-grid-mode: true;
     in-out property <int> timeline-grid-density: 1;
     in-out property <int> timeline-grid-cols: 5;
+    in-out property <length> scroll-y: 0px;
     in property <bool> timeline-has-more: false;
     in property <string> timeline-count-label: "";
     in-out property <string> new-watched-dir: "";
@@ -191,6 +192,7 @@ export component TimelineView inherits VerticalLayout {
 
     // Grouped square grid (default)
     if assets.length > 0 && timeline-grid-mode: AssetGrid {
+        property <bool> scroll-restored: false;
         vertical-stretch: 1;
         rows: asset-rows;
         grid-width: grid-inner-width;
@@ -199,6 +201,19 @@ export component TimelineView inherits VerticalLayout {
         has-more: timeline-has-more;
         count-label: timeline-count-label;
         bottom-padding: bottom-clearance;
+        changed content-height => {
+            if !self.scroll-restored && self.content-height > self.visible-height {
+                self.scroll-restored = true;
+                if root.scroll-y < 0px {
+                    self.content-y = Math.max(self.visible-height - self.content-height, root.scroll-y);
+                }
+            }
+        }
+        changed content-y => {
+            if self.scroll-restored && self.content-height > self.visible-height {
+                root.scroll-y = self.content-y;
+            }
+        }
         open-viewer(id) => { root.open-viewer(id); }
         load-more => { root.load-more-timeline(); }
     }

@@ -130,6 +130,15 @@ export component MainWindow inherits Window {
     in-out property <[ModelRow]> cutout-models: [];
     in-out property <[string]> watched-dirs: [];
 
+    // Persistent scroll positions (avoids keeping hidden views mounted in Slint)
+    in-out property <length> timeline-scroll-y: 0px;
+    in-out property <length> library-scroll-y: 0px;
+    in-out property <length> people-scroll-y: 0px;
+    in-out property <length> cat-scroll-y: 0px;
+    in-out property <length> alb-scroll-y: 0px;
+    in-out property <length> cat-settings-scroll-y: 0px;
+    in-out property <length> settings-scroll-y: 0px;
+
     // Categories / Albums collection viewer state
     in-out property <int> categories-view-mode: 0; // 0=All grid, 1=Detail grid, 2=Settings
     in-out property <bool> collection-is-album: false;
@@ -396,10 +405,10 @@ export component MainWindow inherits Window {
                 vertical-stretch: 1;
                 background: Theme.surface;
 
-                TimelineView {
-                    visible: active-tab == 0;
+                if active-tab == 0: TimelineView {
                     width: parent.width;
                     height: parent.height;
+                    scroll-y <=> root.timeline-scroll-y;
                     is-compact: root.is-compact;
                     available-width: root.content-width;
                     bottom-clearance: root.bottom-clearance;
@@ -424,8 +433,7 @@ export component MainWindow inherits Window {
                     browse-watched-dir => { root.browse-watched-dir(); }
                 }
 
-                SearchView {
-                    visible: active-tab == 1;
+                if active-tab == 1: SearchView {
                     width: parent.width;
                     height: parent.height;
                     is-compact: root.is-compact;
@@ -454,10 +462,10 @@ export component MainWindow inherits Window {
                     open-models => { root.active-tab = 5; }
                 }
 
-                PeopleView {
-                    visible: active-tab == 2;
+                if active-tab == 2: PeopleView {
                     width: parent.width;
                     height: parent.height;
+                    list-scroll-y <=> root.people-scroll-y;
                     is-compact: root.is-compact;
                     available-width: root.content-width;
                     bottom-clearance: root.bottom-clearance;
@@ -494,10 +502,12 @@ export component MainWindow inherits Window {
                     go-back => { root.active-tab = 6; }
                 }
 
-                CategoriesView {
-                    visible: active-tab == 3;
+                if active-tab == 3: CategoriesView {
                     width: parent.width;
                     height: parent.height;
+                    cat-scroll-y <=> root.cat-scroll-y;
+                    alb-scroll-y <=> root.alb-scroll-y;
+                    settings-scroll-y <=> root.cat-settings-scroll-y;
                     is-compact: root.is-compact;
                     available-width: root.content-width;
                     bottom-clearance: root.bottom-clearance;
@@ -552,8 +562,7 @@ export component MainWindow inherits Window {
                     go-back => { root.active-tab = 6; }
                 }
 
-                DuplicatesView {
-                    visible: active-tab == 4;
+                if active-tab == 4: DuplicatesView {
                     width: parent.width;
                     height: parent.height;
                     is-compact: root.is-compact;
@@ -579,10 +588,10 @@ export component MainWindow inherits Window {
                     go-back => { root.active-tab = 6; }
                 }
 
-                SettingsView {
-                    visible: active-tab == 5;
+                if active-tab == 5: SettingsView {
                     width: parent.width;
                     height: parent.height;
+                    scroll-y <=> root.settings-scroll-y;
                     is-compact: root.is-compact;
                     is-expanded: root.is-expanded;
                     bottom-clearance: root.bottom-clearance;
@@ -636,10 +645,10 @@ export component MainWindow inherits Window {
                     go-back => { root.active-tab = 6; }
                 }
 
-                LibraryView {
-                    visible: active-tab == 6;
+                if active-tab == 6: LibraryView {
                     width: parent.width;
                     height: parent.height;
+                    scroll-y <=> root.library-scroll-y;
                     is-compact: root.is-compact;
                     bottom-clearance: root.bottom-clearance;
                     total-assets: root.total-assets;

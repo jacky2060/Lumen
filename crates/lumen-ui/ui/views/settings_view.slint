@@ -140,6 +140,7 @@ export component SettingsView inherits Rectangle {
     in property <bool> is-compact: false;
     in property <bool> is-expanded: true;
     in property <length> bottom-clearance: 12px;
+    in-out property <length> scroll-y: 0px;
     in property <string> watcher-status: "";
     in property <[string]> watched-dirs;
     in-out property <string> new-watched-dir: "";
@@ -184,9 +185,24 @@ export component SettingsView inherits Rectangle {
     callback go-back();
 
     scroll := ScrollView {
+        property <bool> scroll-restored: false;
         width: parent.width;
         height: parent.height;
         horizontal-scrollbar-policy: always-off;
+
+        changed content-height => {
+            if !self.scroll-restored && self.content-height > self.visible-height {
+                self.scroll-restored = true;
+                if root.scroll-y < 0px {
+                    self.content-y = Math.max(self.visible-height - self.content-height, root.scroll-y);
+                }
+            }
+        }
+        changed content-y => {
+            if self.scroll-restored && self.content-height > self.visible-height {
+                root.scroll-y = self.content-y;
+            }
+        }
 
         VerticalLayout {
             width: scroll.visible-width;

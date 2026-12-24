@@ -168,6 +168,7 @@ component SeeAllCard inherits VerticalLayout {
 export component LibraryView inherits Rectangle {
     in property <bool> is-compact: false;
     in property <length> bottom-clearance: 12px;
+    in-out property <length> scroll-y: 0px;
     in property <int> total-assets: 0;
     in property <int> favorite-count: 0;
     in property <int> people-count: 0;
@@ -202,9 +203,24 @@ export component LibraryView inherits Rectangle {
     property <length> cover-size: Math.max(96px, (inner-width - (strip-slots - 1) * 12px) / strip-slots);
 
     scroll := ScrollView {
+        property <bool> scroll-restored: false;
         width: parent.width;
         height: parent.height;
         horizontal-scrollbar-policy: always-off;
+
+        changed content-height => {
+            if !self.scroll-restored && self.content-height > self.visible-height {
+                self.scroll-restored = true;
+                if root.scroll-y < 0px {
+                    self.content-y = Math.max(self.visible-height - self.content-height, root.scroll-y);
+                }
+            }
+        }
+        changed content-y => {
+            if self.scroll-restored && self.content-height > self.visible-height {
+                root.scroll-y = self.content-y;
+            }
+        }
 
         VerticalLayout {
             width: scroll.visible-width;
