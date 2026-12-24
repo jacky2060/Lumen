@@ -145,7 +145,7 @@ export component SettingsView inherits Rectangle {
     in property <[string]> watched-dirs;
     in-out property <string> new-watched-dir: "";
     in-out property <int> theme-mode: 0; // 0=System, 1=Dark, 2=Light, 3=AMOLED
-    in-out property <int> active-engine-index: 0;
+    in-out property <int> active-engine-index: 2;
     in-out property <int> eg2-mrl-index: 0;
     in-out property <int> ep-pref-index: 0;
     in property <string> index-coverage-text: "";
@@ -383,6 +383,29 @@ export component SettingsView inherits Rectangle {
                         spacing: 6px;
                         alignment: start;
                         Text {
+                            text: "Tasks in Scan All & startup:";
+                            color: Theme.on-surface-variant;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                        FilterChip { label: "Embeddings"; compact: true; active: auto-embed-enabled; clicked => { auto-embed-enabled = !auto-embed-enabled; root.set-auto-scan-config(auto-run-on-startup, auto-embed-enabled, auto-face-enabled, auto-ocr-enabled, auto-max-pending); } }
+                        FilterChip { label: "Faces"; compact: true; active: auto-face-enabled; clicked => { auto-face-enabled = !auto-face-enabled; root.set-auto-scan-config(auto-run-on-startup, auto-embed-enabled, auto-face-enabled, auto-ocr-enabled, auto-max-pending); } }
+                        FilterChip { label: "OCR"; compact: true; active: auto-ocr-enabled; clicked => { auto-ocr-enabled = !auto-ocr-enabled; root.set-auto-scan-config(auto-run-on-startup, auto-embed-enabled, auto-face-enabled, auto-ocr-enabled, auto-max-pending); } }
+                    }
+                    if !is-expanded: VerticalLayout {
+                        spacing: 6px;
+                        Text { text: "Tasks in Scan All & startup:"; color: Theme.on-surface-variant; font-size: 12px; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            FilterChip { horizontal-stretch: 1; label: "Embeddings"; compact: true; active: auto-embed-enabled; clicked => { auto-embed-enabled = !auto-embed-enabled; root.set-auto-scan-config(auto-run-on-startup, auto-embed-enabled, auto-face-enabled, auto-ocr-enabled, auto-max-pending); } }
+                            FilterChip { horizontal-stretch: 1; label: "Faces"; compact: true; active: auto-face-enabled; clicked => { auto-face-enabled = !auto-face-enabled; root.set-auto-scan-config(auto-run-on-startup, auto-embed-enabled, auto-face-enabled, auto-ocr-enabled, auto-max-pending); } }
+                            FilterChip { horizontal-stretch: 1; label: "OCR"; compact: true; active: auto-ocr-enabled; clicked => { auto-ocr-enabled = !auto-ocr-enabled; root.set-auto-scan-config(auto-run-on-startup, auto-embed-enabled, auto-face-enabled, auto-ocr-enabled, auto-max-pending); } }
+                        }
+                    }
+                    if is-expanded: HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        Text {
                             text: "Max auto items per task:";
                             color: Theme.on-surface-variant;
                             font-size: 12px;
@@ -423,13 +446,6 @@ export component SettingsView inherits Rectangle {
                         spacing: 8px;
                         Text { text: "Smart Search"; color: Theme.primary; font-weight: 600; font-size: 13px; vertical-alignment: center; }
                         Text { text: "Choose one embedding engine"; color: Theme.on-surface-dim; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                        CheckBox {
-                            text: is-compact ? "Auto" : "Include";
-                            checked <=> root.auto-embed-enabled;
-                            toggled => {
-                                root.set-auto-scan-config(root.auto-run-on-startup, root.auto-embed-enabled, root.auto-face-enabled, root.auto-ocr-enabled, root.auto-max-pending);
-                            }
-                        }
                     }
                     Rectangle { height: 4px; }
 
@@ -520,13 +536,6 @@ export component SettingsView inherits Rectangle {
                         spacing: 8px;
                         Text { text: "Face Grouping"; color: Theme.primary; font-weight: 600; font-size: 13px; vertical-alignment: center; }
                         Text { text: "YuNet detection + SFace recognition"; color: Theme.on-surface-dim; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                        CheckBox {
-                            text: is-compact ? "Auto" : "Include";
-                            checked <=> root.auto-face-enabled;
-                            toggled => {
-                                root.set-auto-scan-config(root.auto-run-on-startup, root.auto-embed-enabled, root.auto-face-enabled, root.auto-ocr-enabled, root.auto-max-pending);
-                            }
-                        }
                     }
                     Rectangle { height: 4px; }
                     for m[idx] in face-models: TaskModelRow {
@@ -581,13 +590,6 @@ export component SettingsView inherits Rectangle {
                         spacing: 8px;
                         Text { text: "Text Recognition (OCR)"; color: Theme.primary; font-weight: 600; font-size: 13px; vertical-alignment: center; }
                         Text { text: "Extract searchable text from images"; color: Theme.on-surface-dim; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                        CheckBox {
-                            text: is-compact ? "Auto" : "Include";
-                            checked <=> root.auto-ocr-enabled;
-                            toggled => {
-                                root.set-auto-scan-config(root.auto-run-on-startup, root.auto-embed-enabled, root.auto-face-enabled, root.auto-ocr-enabled, root.auto-max-pending);
-                            }
-                        }
                     }
                     Rectangle { height: 4px; }
                     for m[idx] in ocr-models: TaskModelRow {
