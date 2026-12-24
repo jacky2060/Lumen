@@ -325,7 +325,7 @@ export component MainWindow inherits Window {
                         progress: root.scan-progress;
                         current-file: root.scan-current-file;
                         show-cancel: true;
-                        cancel-label: root.scan-phase == "Indexing" ? "Stop" : "Cancel";
+                        cancel-label: (root.scan-phase == "Indexing" || root.scan-phase == "Faces" || root.scan-phase == "OCR") ? "Stop" : "Cancel";
                         cancel => { root.cancel-scan(); }
                     }
                 }

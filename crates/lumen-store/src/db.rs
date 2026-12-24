@@ -532,6 +532,48 @@ impl LumenStore {
         Ok(())
     }
 
+    /// Returns non-corrupt assets that have not completed `(phase, revision_tag)`.
+    pub fn assets_needing_scan_phase(
+        &self,
+        phase: ScanPhase,
+        revision_tag: &str,
+        images_only: bool,
+    ) -> Result<Vec<Asset>> {
+        let sql = if images_only {
+            "SELECT a.id, a.path, a.sha256, a.kind, a.mime_type, a.size_bytes, a.mtime_ms,
+                    a.width, a.height, a.duration_ms, a.orientation, a.captured_at,
+                    a.camera_make, a.camera_model, a.gps_lat, a.gps_lon,
+                    a.is_favorite, a.is_corrupt, a.last_error
+             FROM assets a
+             LEFT JOIN scan_phases sp
+               ON sp.asset_id = a.id AND sp.phase = ?1 AND sp.revision_tag = ?2 AND sp.status = 'done'
+             WHERE a.is_corrupt = 0 AND a.kind = 'image' AND sp.asset_id IS NULL
+             ORDER BY a.id ASC"
+        } else {
+            "SELECT a.id, a.path, a.sha256, a.kind, a.mime_type, a.size_bytes, a.mtime_ms,
+                    a.width, a.height, a.duration_ms, a.orientation, a.captured_at,
+                    a.camera_make, a.camera_model, a.gps_lat, a.gps_lon,
+                    a.is_favorite, a.is_corrupt, a.last_error
+             FROM assets a
+             LEFT JOIN scan_phases sp
+               ON sp.asset_id = a.id AND sp.phase = ?1 AND sp.revision_tag = ?2 AND sp.status = 'done'
+             WHERE a.is_corrupt = 0 AND sp.asset_id IS NULL
+             ORDER BY a.id ASC"
+        };
+        let mut stmt = self
+            .conn
+            .prepare(sql)
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![phase.as_str(), revision_tag], row_to_asset)
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| LumenError::Database(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
     /// Returns exact duplicate groups based on identical SHA-256 hashes (ignoring 0-byte corrupt rows).
     pub fn find_exact_duplicates(&self) -> Result<Vec<DuplicateGroup>> {
         let mut hash_stmt = self
@@ -778,5 +820,37 @@ mod tests {
 
         assert_eq!(store.list_assets_in_dir("/home/u/A/Telegram").unwrap().len(), 2);
         assert_eq!(store.list_assets_in_dir("/home/u/A").unwrap().len(), 0);
+    }
+
+    #[test]
+    fn assets_needing_scan_phase_tracks_completion_and_revision() {
+        let store = LumenStore::open_in_memory().unwrap();
+        let img = sample_upsert("/home/u/a.jpg", "ha", 100);
+        let mut vid = sample_upsert("/home/u/b.mp4", "hb", 200);
+        vid.kind = AssetKind::Video;
+        let img_id = store.upsert_asset(&img).unwrap();
+        let _vid_id = store.upsert_asset(&vid).unwrap();
+
+        let pending_img = store
+            .assets_needing_scan_phase(ScanPhase::OcrIndex, "ocr-v1", true)
+            .unwrap();
+        assert_eq!(pending_img.len(), 1);
+        assert_eq!(pending_img[0].id, img_id);
+
+        store
+            .set_scan_phase(img_id, ScanPhase::OcrIndex, "ocr-v1", ScanStatus::Done, None)
+            .unwrap();
+        assert!(store
+            .assets_needing_scan_phase(ScanPhase::OcrIndex, "ocr-v1", true)
+            .unwrap()
+            .is_empty());
+        // Revision bump invalidates completed marker automatically.
+        assert_eq!(
+            store
+                .assets_needing_scan_phase(ScanPhase::OcrIndex, "ocr-v2", true)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }
