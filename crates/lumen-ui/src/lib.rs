@@ -1571,7 +1571,6 @@ fn refresh_all_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
                         .map(|g| {
                             let engine_index = match g.id.as_str() {
                                 "siglip2-naflex-base" => 0,
-                                "siglip2-naflex-so400m" => 1,
                                 "embeddinggemma-2" => 2,
                                 "clip-vit-b32" => 3,
                                 "siglip2-naflex-base-int8" => 4,
@@ -3227,7 +3226,6 @@ fn idx_to_theme(i: i32) -> ThemeMode {
 fn engine_to_idx(k: SearchEngineKind) -> i32 {
     match k {
         SearchEngineKind::Siglip2NaflexBase => 0,
-        SearchEngineKind::Siglip2NaflexSo400m => 1,
         SearchEngineKind::EmbeddingGemma2 => 2,
         SearchEngineKind::ClipVitB32 => 3,
         SearchEngineKind::Siglip2NaflexBaseInt8 => 4,
@@ -3235,7 +3233,6 @@ fn engine_to_idx(k: SearchEngineKind) -> i32 {
 }
 fn idx_to_engine(i: i32) -> SearchEngineKind {
     match i {
-        1 => SearchEngineKind::Siglip2NaflexSo400m,
         2 => SearchEngineKind::EmbeddingGemma2,
         3 => SearchEngineKind::ClipVitB32,
         4 => SearchEngineKind::Siglip2NaflexBaseInt8,

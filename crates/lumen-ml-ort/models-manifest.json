@@ -82,46 +82,6 @@
       ]
     },
     {
-      "id": "siglip2-naflex-so400m",
-      "display_name": "SigLIP 2 NaFlex (SO400M, 1152-d)",
-      "category": "search",
-      "revision_tag": "siglip2-naflex-so400m-v1",
-      "license": "Apache-2.0",
-      "description": "Higher-accuracy native-aspect-ratio Smart Search tier (~4.6 GB).",
-      "artifacts": [
-        {
-          "file_name": "vision_model.onnx",
-          "url": "https://huggingface.co/upshift/siglip2-so400m-patch16-naflex-onnx/resolve/a3569a9b7af2a34037ecca795a7d5ed95741133b/vision_model.onnx",
-          "sha256": "0f8f553d279f3fbf9661c5a6e664da2ede279220f3044aff6760423c7849593e",
-          "size_bytes": 458034
-        },
-        {
-          "file_name": "vision_model.onnx_data",
-          "url": "https://huggingface.co/upshift/siglip2-so400m-patch16-naflex-onnx/resolve/a3569a9b7af2a34037ecca795a7d5ed95741133b/vision_model.onnx_data",
-          "sha256": "7fd4efa791dd8d3a3616170ebd7bccfacfe28128b0f6871b63b115cac14cde73",
-          "size_bytes": 1712955392
-        },
-        {
-          "file_name": "text_model.onnx",
-          "url": "https://huggingface.co/upshift/siglip2-so400m-patch16-naflex-onnx/resolve/a3569a9b7af2a34037ecca795a7d5ed95741133b/text_model.onnx",
-          "sha256": "dee2d3e4ced3d97423982de17119f4b790ac4d2d12f270339c4dc8dbced4ff7d",
-          "size_bytes": 420156
-        },
-        {
-          "file_name": "text_model.onnx_data",
-          "url": "https://huggingface.co/upshift/siglip2-so400m-patch16-naflex-onnx/resolve/a3569a9b7af2a34037ecca795a7d5ed95741133b/text_model.onnx_data",
-          "sha256": "74abba0c6695dafb536020ff35fbe41b0beae2ff7403e4f089e7432976a97f97",
-          "size_bytes": 2832465920
-        },
-        {
-          "file_name": "tokenizer.json",
-          "url": "https://huggingface.co/upshift/siglip2-so400m-patch16-naflex-onnx/resolve/a3569a9b7af2a34037ecca795a7d5ed95741133b/tokenizer.json",
-          "sha256": "58a1696e79c9d97937389ed116f552a15c84811d7b8023918b86f4bc5775b1b0",
-          "size_bytes": 34356304
-        }
-      ]
-    },
-    {
       "id": "embeddinggemma-2",
       "display_name": "EmbeddingGemma 2 (q4, 768-d, MRL + Video)",
       "category": "search",

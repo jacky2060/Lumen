@@ -30,7 +30,6 @@ pub enum SearchEngineKind {
     #[default]
     Siglip2NaflexBase,
     Siglip2NaflexBaseInt8,
-    Siglip2NaflexSo400m,
     EmbeddingGemma2,
     ClipVitB32,
 }

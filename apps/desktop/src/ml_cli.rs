@@ -16,8 +16,6 @@ pub enum EngineArg {
     Siglip2,
     #[value(name = "siglip2-int8")]
     Siglip2Int8,
-    #[value(name = "siglip2-so400m")]
-    Siglip2So400m,
     Eg2,
     Clip,
 }
@@ -27,7 +25,6 @@ impl EngineArg {
         match self {
             Self::Siglip2 => SearchEngineKind::Siglip2NaflexBase,
             Self::Siglip2Int8 => SearchEngineKind::Siglip2NaflexBaseInt8,
-            Self::Siglip2So400m => SearchEngineKind::Siglip2NaflexSo400m,
             Self::Eg2 => SearchEngineKind::EmbeddingGemma2,
             Self::Clip => SearchEngineKind::ClipVitB32,
         }

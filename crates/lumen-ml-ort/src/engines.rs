@@ -18,7 +18,6 @@ pub fn engine_group_id(kind: SearchEngineKind) -> &'static str {
     match kind {
         SearchEngineKind::Siglip2NaflexBase => "siglip2-naflex-base",
         SearchEngineKind::Siglip2NaflexBaseInt8 => "siglip2-naflex-base-int8",
-        SearchEngineKind::Siglip2NaflexSo400m => "siglip2-naflex-so400m",
         SearchEngineKind::EmbeddingGemma2 => "embeddinggemma-2",
         SearchEngineKind::ClipVitB32 => "clip-vit-b32",
     }
@@ -41,16 +40,6 @@ pub fn engine_descriptor(kind: SearchEngineKind, active_ep: &str) -> ModelDescri
             revision_tag: RevisionTag("siglip2-naflex-base-int8-v1".into()),
             engine_kind: kind,
             stored_dim: 768,
-            supports_video: true,
-            supports_mrl: false,
-            default_threshold: 0.04,
-            active_ep: active_ep.to_string(),
-        },
-        SearchEngineKind::Siglip2NaflexSo400m => ModelDescriptor {
-            id: ModelId("siglip2-naflex-so400m".into()),
-            revision_tag: RevisionTag("siglip2-naflex-so400m-v1".into()),
-            engine_kind: kind,
-            stored_dim: 1152,
             supports_video: true,
             supports_mrl: false,
             default_threshold: 0.04,
@@ -101,9 +90,7 @@ pub fn open_embedding_engine(
         SearchEngineKind::EmbeddingGemma2 => {
             Ok(Box::new(EmbeddingGemma2Engine::load(models, ep, threads, need_vision)?))
         }
-        SearchEngineKind::Siglip2NaflexBase
-        | SearchEngineKind::Siglip2NaflexBaseInt8
-        | SearchEngineKind::Siglip2NaflexSo400m => {
+        SearchEngineKind::Siglip2NaflexBase | SearchEngineKind::Siglip2NaflexBaseInt8 => {
             Ok(Box::new(Siglip2NaflexEngine::load(models, kind, ep, threads, need_vision)?))
         }
     }
@@ -381,7 +368,7 @@ impl EmbeddingEngine for EmbeddingGemma2Engine {
 }
 
 // ============================================================================
-// SigLIP 2 NaFlex (Base 768-d / SO400M 1152-d)
+// SigLIP 2 NaFlex (Base 768-d)
 // ============================================================================
 
 pub struct Siglip2NaflexEngine {

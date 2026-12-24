@@ -66,7 +66,7 @@ pub struct ModelDescriptor {
     pub id: ModelId,
     pub revision_tag: RevisionTag,
     pub engine_kind: SearchEngineKind,
-    /// Stored embedding dimension (512 CLIP | 768 SigLIP2 Base / EG2 | 1152 SigLIP2 SO400M).
+    /// Stored embedding dimension (512 CLIP | 768 SigLIP2 Base / EG2).
     pub stored_dim: usize,
     pub supports_video: bool,
     pub supports_mrl: bool,

@@ -18,9 +18,9 @@ pub const BUILTIN_CATEGORIES: &[(&str, &str, &str, f32)] = &[
 pub fn calibration_threshold(kind: SearchEngineKind, sensitivity: f32) -> f32 {
     let s = sensitivity.clamp(0.0, 1.0);
     let (strict, loose) = match kind {
-        SearchEngineKind::Siglip2NaflexBase
-        | SearchEngineKind::Siglip2NaflexBaseInt8
-        | SearchEngineKind::Siglip2NaflexSo400m => (0.18, 0.08),
+        SearchEngineKind::Siglip2NaflexBase | SearchEngineKind::Siglip2NaflexBaseInt8 => {
+            (0.18, 0.08)
+        }
         SearchEngineKind::EmbeddingGemma2 => (0.68, 0.45),
         SearchEngineKind::ClipVitB32 => (0.28, 0.16),
     };
