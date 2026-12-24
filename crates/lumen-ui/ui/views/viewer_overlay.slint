@@ -399,6 +399,7 @@ export component ViewerOverlay inherits Rectangle {
                     icon: Icons.chevron-left;
                     tint: Theme.viewer-ink;
                     tooltip: "Previous";
+                    tooltip-above: true;
                     clicked => { if root.can-prev { root.prev(); } }
                 }
                 M3IconButton {
@@ -406,6 +407,7 @@ export component ViewerOverlay inherits Rectangle {
                     icon: favorite ? Icons.heart-filled : Icons.heart;
                     tint: favorite ? #ff8a9a : Theme.viewer-ink;
                     tooltip: favorite ? "Unfavorite (F)" : "Favorite (F)";
+                    tooltip-above: true;
                     clicked => { root.toggle-favorite(asset-id); }
                 }
                 M3IconButton {
@@ -414,6 +416,7 @@ export component ViewerOverlay inherits Rectangle {
                     icon: Icons.copy;
                     tint: Theme.viewer-ink;
                     tooltip: "Copy image (Ctrl+C)";
+                    tooltip-above: true;
                     clicked => {
                         if has-image && !is-video && !is-corrupt {
                             root.copy-image(asset-id);
@@ -426,6 +429,7 @@ export component ViewerOverlay inherits Rectangle {
                     icon: Icons.share;
                     tint: Theme.viewer-ink;
                     tooltip: "Share / Open with…";
+                    tooltip-above: true;
                     clicked => {
                         if path != "" {
                             root.share-file(path);
@@ -438,6 +442,7 @@ export component ViewerOverlay inherits Rectangle {
                     icon: Icons.chevron-right;
                     tint: Theme.viewer-ink;
                     tooltip: "Next";
+                    tooltip-above: true;
                     clicked => { if root.can-next { root.next(); } }
                 }
                 M3IconButton {
@@ -445,6 +450,7 @@ export component ViewerOverlay inherits Rectangle {
                     icon: Icons.delete;
                     tint: Theme.error;
                     tooltip: "Move to Trash (Del)";
+                    tooltip-above: true;
                     clicked => { root.request-trash(asset-id, filename); }
                 }
             }
