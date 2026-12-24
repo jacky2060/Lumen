@@ -29,6 +29,16 @@ pub struct StoredPerson {
     pub face_count: usize,
 }
 
+#[derive(Debug, Clone)]
+pub struct PersonCover {
+    pub face_id: i64,
+    pub asset_sha256: String,
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredFaceAssertion {
     pub id: i64,
@@ -422,6 +432,37 @@ impl LumenStore {
         }
         Ok(out)
     }
+
+    /// Returns the cover face crop metadata for a person, preferring `persons.cover_face_id`
+    /// and falling back to the highest-confidence face assigned to that person.
+    pub fn get_person_cover(&self, person_id: &str) -> Result<Option<PersonCover>> {
+        use rusqlite::OptionalExtension;
+        let row = self
+            .conn_ref()
+            .query_row(
+                "SELECT f.id, a.sha256, f.left, f.top, f.right, f.bottom
+                 FROM persons p
+                 JOIN faces f ON f.person_id = p.id
+                 JOIN assets a ON a.id = f.asset_id
+                 WHERE p.id = ?1
+                 ORDER BY (f.id = p.cover_face_id) DESC, f.confidence DESC, f.id ASC
+                 LIMIT 1",
+                params![person_id],
+                |r| {
+                    Ok(PersonCover {
+                        face_id: r.get(0)?,
+                        asset_sha256: r.get(1)?,
+                        left: r.get(2)?,
+                        top: r.get(3)?,
+                        right: r.get(4)?,
+                        bottom: r.get(5)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        Ok(row)
+    }
 }
 
 #[cfg(test)]
@@ -457,5 +498,43 @@ mod tests {
         assert_eq!(assets.len(), 2);
         assert_eq!(assets[0].id, a2);
         assert_eq!(assets[1].id, a1);
+    }
+
+    #[test]
+    fn get_person_cover_prefers_cover_face_id_then_highest_confidence() {
+        let store = LumenStore::open_in_memory().unwrap();
+        let make = |p: &str, h: &str| AssetUpsert {
+            path: PathBuf::from(p),
+            sha256: h.into(),
+            kind: AssetKind::Image,
+            mime_type: "image/jpeg".into(),
+            size_bytes: 100,
+            mtime_ms: 1_000_000,
+            metadata: MediaMetadata::default(),
+            is_corrupt: false,
+            last_error: None,
+        };
+        let a1 = store.upsert_asset(&make("/tmp/c1.jpg", "hc1")).unwrap();
+        let a2 = store.upsert_asset(&make("/tmp/c2.jpg", "hc2")).unwrap();
+        store.create_person("p-bob", Some("Bob")).unwrap();
+        let f_low = store.insert_face(a1, "face-v1", 0.1, 0.2, 0.4, 0.5, 0.75, &[1.0, 0.0]).unwrap();
+        let f_high = store.insert_face(a2, "face-v1", 0.2, 0.2, 0.6, 0.6, 0.98, &[1.0, 0.0]).unwrap();
+        store.apply_face_clusters(&[("p-bob".into(), vec![f_low, f_high])], &[], &[]).unwrap();
+
+        // apply_face_clusters sets cover_face_id = COALESCE(cover_face_id, face_ids[0]) => f_low.
+        let cover = store.get_person_cover("p-bob").unwrap().unwrap();
+        assert_eq!(cover.face_id, f_low);
+        assert_eq!(cover.asset_sha256, "hc1");
+
+        // When cover_face_id is NULL, falls back to highest confidence (f_high).
+        store
+            .conn_ref()
+            .execute("UPDATE persons SET cover_face_id = NULL WHERE id = 'p-bob'", [])
+            .unwrap();
+        let fallback = store.get_person_cover("p-bob").unwrap().unwrap();
+        assert_eq!(fallback.face_id, f_high);
+        assert_eq!(fallback.asset_sha256, "hc2");
+
+        assert!(store.get_person_cover("p-missing").unwrap().is_none());
     }
 }

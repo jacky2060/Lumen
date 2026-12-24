@@ -5,6 +5,7 @@ import {
     SearchHitRow,
     SearchGridRow,
     PersonRow,
+    PersonGridRow,
     CategoryRow,
     CategoryGridRow,
     AlbumRow,
@@ -31,6 +32,7 @@ export {
     SearchHitRow,
     SearchGridRow,
     PersonRow,
+    PersonGridRow,
     CategoryRow,
     CategoryGridRow,
     AlbumRow,
@@ -106,6 +108,16 @@ export component MainWindow inherits Window {
     in-out property <[SearchHitRow]> search-hits: [];
     in-out property <[SearchGridRow]> search-rows: [];
     in-out property <[PersonRow]> people: [];
+    in-out property <[PersonGridRow]> people-grid-rows: [];
+    in-out property <int> people-view-mode: 0; // 0=All circular grid, 1=Detail photo grid
+    in-out property <int> people-cards-per-row: 4;
+    in-out property <string> active-person-id: "";
+    in-out property <string> active-person-name: "";
+    in-out property <bool> active-person-hidden: false;
+    in-out property <int> active-person-count: 0;
+    in-out property <[AssetTile]> person-assets: [];
+    in-out property <[AssetGridRow]> person-rows: [];
+    in-out property <int> person-grid-cols: 5;
     in-out property <[CategoryRow]> categories: [];
     in-out property <[CategoryGridRow]> category-grid-rows: [];
     in-out property <[AlbumRow]> albums: [];
@@ -215,6 +227,10 @@ export component MainWindow inherits Window {
     callback toggle-person-hidden(string, bool);
     callback delete-person(string);
     callback recluster-people();
+    callback open-person(string, string, bool);
+    callback close-person();
+    callback people-grid-layout-changed(int);
+    callback person-layout-changed(int);
     callback save-custom-category(string, string, string, float, bool);
     callback delete-category(string);
     callback rescore-categories();
@@ -262,6 +278,9 @@ export component MainWindow inherits Window {
                 if tab == 0 && root.timeline-filter == 1 {
                     root.timeline-filter = 0;
                     root.select-timeline-filter(0);
+                }
+                if tab == 2 {
+                    root.people-view-mode = 0;
                 }
                 if tab == 3 {
                     root.collection-is-album = false;
@@ -437,12 +456,27 @@ export component MainWindow inherits Window {
                     width: parent.width;
                     height: parent.height;
                     is-compact: root.is-compact;
+                    available-width: root.content-width;
                     bottom-clearance: root.bottom-clearance;
+                    view-mode <=> root.people-view-mode;
                     people: root.people;
+                    people-grid-rows: root.people-grid-rows;
+                    people-cards-per-row <=> root.people-cards-per-row;
+                    active-person-id: root.active-person-id;
+                    active-person-name: root.active-person-name;
+                    active-person-hidden: root.active-person-hidden;
+                    active-person-count: root.active-person-count;
+                    person-rows: root.person-rows;
+                    person-grid-cols <=> root.person-grid-cols;
                     face-model-installed: root.face-model-installed;
                     scan-active: root.scan-active;
                     recluster-people => { root.recluster-people(); }
                     run-face-index => { root.run-face-index(); }
+                    open-person(id, name, hidden) => { root.open-person(id, name, hidden); }
+                    close-person => { root.close-person(); }
+                    people-grid-layout-changed(c) => { root.people-grid-layout-changed(c); }
+                    person-layout-changed(c) => { root.person-layout-changed(c); }
+                    open-viewer(id) => { root.open-viewer(id); }
                     rename-person(id, name) => { root.rename-person(id, name); }
                     toggle-person-hidden(id, h) => { root.toggle-person-hidden(id, h); }
                     delete-person(id) => {
@@ -610,6 +644,7 @@ export component MainWindow inherits Window {
                     watcher-status: root.watcher-status;
                     categories: root.categories;
                     albums: root.albums;
+                    people: root.people;
                     open-favorites => {
                         root.timeline-filter = 1;
                         root.select-timeline-filter(1);
@@ -625,6 +660,10 @@ export component MainWindow inherits Window {
                         root.categories-view-mode = 3;
                         root.active-tab = 3;
                     }
+                    open-all-people => {
+                        root.people-view-mode = 0;
+                        root.active-tab = 2;
+                    }
                     open-category(id, name) => {
                         root.collection-is-album = false;
                         root.categories-view-mode = 1;
@@ -636,6 +675,11 @@ export component MainWindow inherits Window {
                         root.categories-view-mode = 1;
                         root.active-tab = 3;
                         root.open-album(id, name);
+                    }
+                    open-person(id, name, hidden) => {
+                        root.people-view-mode = 1;
+                        root.active-tab = 2;
+                        root.open-person(id, name, hidden);
                     }
                     navigate(tab) => { root.active-tab = tab; }
                 }
@@ -715,6 +759,9 @@ export component MainWindow inherits Window {
             if kind == 0 {
                 root.trash-asset(tid);
             } else if kind == 1 {
+                if root.active-person-id == tstr {
+                    root.people-view-mode = 0;
+                }
                 root.delete-person(tstr);
             } else if kind == 2 {
                 root.delete-category(tstr);

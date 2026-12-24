@@ -67,11 +67,14 @@ pub struct UiContext {
     pub search_grid_cols: AtomicUsize,
     pub collection_grid_cols: AtomicUsize,
     pub category_cards_per_row: AtomicUsize,
+    pub people_grid_cols: AtomicUsize,
+    pub people_cards_per_row: AtomicUsize,
     pub group_mode: AtomicUsize,
     pub timeline_limit: AtomicUsize,
     pub active_timeline_filter: Mutex<i32>,
     pub active_dupes_near: Mutex<bool>,
     pub active_collection: Mutex<Option<(String, String, bool)>>,
+    pub active_person: Mutex<Option<(String, String, bool)>>,
     pub scan_running: AtomicBool,
     pub download_running: AtomicBool,
     pub scan_cancel: Mutex<Arc<AtomicBool>>,
@@ -120,6 +123,52 @@ fn format_item_count(count: usize) -> String {
     } else {
         format!("{count} items")
     }
+}
+
+pub fn format_face_count(count: usize) -> String {
+    if count == 1 {
+        "1 face".into()
+    } else {
+        format!("{count} faces")
+    }
+}
+
+/// Maps a normalized `[0, 1]` face bounding box into a padded square pixel crop `(x, y, side)`
+/// clamped cleanly inside `[0, img_w] x [0, img_h]`.
+pub fn compute_padded_square_crop(
+    img_w: u32,
+    img_h: u32,
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+    pad_factor: f32,
+) -> Option<(u32, u32, u32)> {
+    if img_w == 0 || img_h == 0 || right <= left || bottom <= top {
+        return None;
+    }
+    let fw = (right - left) * img_w as f32;
+    let fh = (bottom - top) * img_h as f32;
+    let cx = (left + right) * 0.5 * img_w as f32;
+    let cy = (top + bottom) * 0.5 * img_h as f32;
+    let max_side = img_w.min(img_h) as f32;
+    let side = (fw.max(fh) * pad_factor.max(1.0)).clamp(1.0, max_side);
+    let x0 = (cx - side * 0.5).clamp(0.0, (img_w as f32 - side).max(0.0));
+    let y0 = (cy - side * 0.5).clamp(0.0, (img_h as f32 - side).max(0.0));
+    let side_u = (side.round() as u32).clamp(1, img_w.min(img_h));
+    let x = (x0.round() as u32).min(img_w - side_u);
+    let y = (y0.round() as u32).min(img_h - side_u);
+    Some((x, y, side_u))
+}
+
+fn build_person_grid_model(people: &[PersonRow], cols: usize) -> ModelRc<PersonGridRow> {
+    let rows: Vec<PersonGridRow> = chunk_into_grid_rows(people, cols)
+        .into_iter()
+        .map(|items| PersonGridRow {
+            items: ModelRc::from(Rc::new(VecModel::from(items))),
+        })
+        .collect();
+    ModelRc::from(Rc::new(VecModel::from(rows)))
 }
 
 fn parse_date_key(date_key: &str) -> Option<NaiveDate> {
@@ -337,11 +386,14 @@ pub fn run_desktop_ui(
         search_grid_cols: AtomicUsize::new(5),
         collection_grid_cols: AtomicUsize::new(5),
         category_cards_per_row: AtomicUsize::new(4),
+        people_grid_cols: AtomicUsize::new(5),
+        people_cards_per_row: AtomicUsize::new(4),
         group_mode: AtomicUsize::new(0),
         timeline_limit: AtomicUsize::new(500),
         active_timeline_filter: Mutex::new(0),
         active_dupes_near: Mutex::new(false),
         active_collection: Mutex::new(None),
+        active_person: Mutex::new(None),
         scan_running: AtomicBool::new(false),
         download_running: AtomicBool::new(false),
         scan_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
@@ -757,6 +809,10 @@ pub fn run_desktop_ui(
                 if let Some((cid, cname, is_album)) = active_col {
                     open_collection_async(weak2.clone(), c2.clone(), cid, cname, is_album);
                 }
+                let active_ppl = c2.active_person.lock().clone();
+                if let Some((pid, pname, phidden)) = active_ppl {
+                    open_person_async(weak2.clone(), c2.clone(), pid, pname, phidden);
+                }
                 refresh_all_async(weak2, c2);
             });
         });
@@ -815,6 +871,19 @@ pub fn run_desktop_ui(
                     Ok(store) => {
                         if let Err(e) = store.set_person_hidden(&pid, hidden) {
                             set_error(&weak2, format!("Failed to update person: {e}"));
+                        } else {
+                            let mut ap = c2.active_person.lock();
+                            if let Some((ref id, _, ref mut h)) = *ap {
+                                if id == &pid {
+                                    *h = hidden;
+                                    let weak3 = weak2.clone();
+                                    let _ = slint::invoke_from_event_loop(move || {
+                                        if let Some(w) = weak3.upgrade() {
+                                            w.set_active_person_hidden(hidden);
+                                        }
+                                    });
+                                }
+                            }
                         }
                     }
                     Err(e) => set_error(&weak2, format!("DB error: {e}")),
@@ -830,6 +899,12 @@ pub fn run_desktop_ui(
             let c2 = c.clone();
             let weak2 = weak.clone();
             let pid = pid.to_string();
+            {
+                let mut ap = c2.active_person.lock();
+                if ap.as_ref().is_some_and(|(id, _, _)| id == &pid) {
+                    *ap = None;
+                }
+            }
             thread::spawn(move || {
                 match LumenStore::open(&c2.db_path) {
                     Ok(store) => match store.delete_person_with_suppressions(&pid) {
@@ -849,18 +924,86 @@ pub fn run_desktop_ui(
             let c2 = c.clone();
             let weak2 = weak.clone();
             let pid = pid.to_string();
-            let name = name.to_string();
+            let name = name.trim().to_string();
+            let stored = if name.is_empty() { None } else { Some(name.clone()) };
+            let display = if name.is_empty() { "Unnamed".to_string() } else { name };
             thread::spawn(move || {
                 match LumenStore::open(&c2.db_path) {
                     Ok(store) => {
-                        if let Err(e) = store.rename_person(&pid, Some(&name)) {
+                        if let Err(e) = store.rename_person(&pid, stored.as_deref()) {
                             set_error(&weak2, format!("Failed to rename person: {e}"));
+                        } else {
+                            let mut ap = c2.active_person.lock();
+                            if let Some((ref id, ref mut nm, _)) = *ap {
+                                if id == &pid {
+                                    *nm = display.clone();
+                                    let weak3 = weak2.clone();
+                                    let _ = slint::invoke_from_event_loop(move || {
+                                        if let Some(w) = weak3.upgrade() {
+                                            w.set_active_person_name(display.into());
+                                        }
+                                    });
+                                }
+                            }
                         }
                     }
                     Err(e) => set_error(&weak2, format!("DB error: {e}")),
                 }
                 refresh_all_async(weak2, c2);
             });
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let c = ctx.clone();
+        window.on_open_person(move |id, name, hidden| {
+            open_person_async(weak.clone(), c.clone(), id.to_string(), name.to_string(), hidden);
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let c = ctx.clone();
+        window.on_close_person(move || {
+            let _ = c.timeline_gen.next();
+            *c.active_person.lock() = None;
+            if let Some(w) = weak.upgrade() {
+                w.set_person_assets(ModelRc::default());
+                w.set_person_rows(ModelRc::default());
+                w.set_active_person_id("".into());
+                w.set_active_person_name("".into());
+                w.set_active_person_hidden(false);
+                w.set_active_person_count(0);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let c = ctx.clone();
+        window.on_people_grid_layout_changed(move |cols| {
+            let cols = cols.max(1) as usize;
+            c.people_cards_per_row.store(cols, Ordering::Relaxed);
+            if let Some(w) = weak.upgrade() {
+                let current = w.get_people();
+                let people: Vec<PersonRow> = (0..current.row_count())
+                    .filter_map(|i| current.row_data(i))
+                    .collect();
+                w.set_people_grid_rows(build_person_grid_model(&people, cols));
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let c = ctx.clone();
+        window.on_person_layout_changed(move |cols| {
+            let cols = cols.max(1) as usize;
+            c.people_grid_cols.store(cols, Ordering::Relaxed);
+            if let Some(w) = weak.upgrade() {
+                let current = w.get_person_assets();
+                let tiles: Vec<AssetTile> = (0..current.row_count())
+                    .filter_map(|i| current.row_data(i))
+                    .collect();
+                w.set_person_rows(build_grouped_grid_model(&tiles, cols, 2));
+            }
         });
     }
     {
@@ -1370,6 +1513,19 @@ fn refresh_all_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
         let albums_db = store.list_folder_albums().unwrap_or_default();
         let thumb_root = ctx.cache_dir.join("thumbs");
 
+        // Load cropped face cover thumbnail for each Person (from RAM LRU / cached 512px thumb).
+        let people_prepared: Vec<_> = people_db
+            .into_iter()
+            .map(|p| {
+                let cover = store
+                    .get_person_cover(&p.id)
+                    .ok()
+                    .flatten()
+                    .and_then(|c| load_face_cover_rgba(&ctx, &thumb_root, &c));
+                (p, cover)
+            })
+            .collect();
+
         // Load top-scoring cover thumbnail for each Category (from LRU cache / disk).
         let cats_prepared: Vec<_> = cats_db
             .into_iter()
@@ -1454,22 +1610,30 @@ fn refresh_all_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
                 w.set_total_assets(stats.total_assets as i32);
                 w.set_favorite_count(stats.favorites as i32);
                 w.set_duplicate_count(stats.exact_duplicate_groups as i32);
-                w.set_people_count(people_db.len() as i32);
+                w.set_people_count(people_prepared.len() as i32);
                 w.set_category_count(cats_prepared.len() as i32);
                 w.set_index_coverage_text(coverage_label.into());
                 w.set_has_active_embeddings(embedded_cnt > 0);
                 w.set_active_engine_installed(active_installed);
                 w.set_face_model_installed(face_installed);
                 w.set_ocr_model_installed(ocr_installed);
-                let p_rows: Vec<PersonRow> = people_db
+                let p_rows: Vec<PersonRow> = people_prepared
                     .into_iter()
-                    .map(|p| PersonRow {
-                        id: p.id.into(),
-                        name: p.display_name.unwrap_or_else(|| "Unnamed".into()).into(),
-                        face_count: p.face_count as i32,
-                        is_hidden: p.is_hidden,
+                    .map(|(p, cover_opt)| {
+                        let cover = cover_opt.map(|d| thumb_to_slint_image(&d));
+                        PersonRow {
+                            id: p.id.into(),
+                            name: p.display_name.unwrap_or_else(|| "Unnamed".into()).into(),
+                            subtitle: format_face_count(p.face_count).into(),
+                            face_count: p.face_count as i32,
+                            is_hidden: p.is_hidden,
+                            has_cover: cover.is_some(),
+                            cover: cover.unwrap_or_default(),
+                        }
                     })
                     .collect();
+                let ppl_cols = ctx.people_cards_per_row.load(Ordering::Relaxed).max(1);
+                w.set_people_grid_rows(build_person_grid_model(&p_rows, ppl_cols));
                 w.set_people(ModelRc::from(Rc::new(VecModel::from(p_rows))));
 
                 let c_rows: Vec<CategoryRow> = cats_prepared
@@ -2839,6 +3003,114 @@ fn clear_error(weak: &slint::Weak<MainWindow>) {
     });
 }
 
+fn load_face_cover_rgba(
+    ctx: &UiContext,
+    thumb_root: &Path,
+    cover: &lumen_store::PersonCover,
+) -> Option<Arc<DecodedThumb>> {
+    let key = format!("face_{}", cover.face_id);
+    if let Some(hit) = ctx.thumb_cache.lock().get(&key).cloned() {
+        return Some(hit);
+    }
+    let src = load_cached_thumb_rgba(ctx, thumb_root, &cover.asset_sha256, 512)?;
+    let (x, y, side) = compute_padded_square_crop(
+        src.width,
+        src.height,
+        cover.left,
+        cover.top,
+        cover.right,
+        cover.bottom,
+        1.45,
+    )?;
+    let mut rgba = Vec::with_capacity((side * side * 4) as usize);
+    let stride = src.width as usize * 4;
+    let row_bytes = side as usize * 4;
+    for row in y..(y + side) {
+        let start = row as usize * stride + x as usize * 4;
+        rgba.extend_from_slice(&src.rgba[start..start + row_bytes]);
+    }
+    let cropped = Arc::new(DecodedThumb {
+        width: side,
+        height: side,
+        rgba,
+    });
+    ctx.thumb_cache.lock().put(key, cropped.clone());
+    Some(cropped)
+}
+
+fn open_person_async(
+    weak: slint::Weak<MainWindow>,
+    ctx: Arc<UiContext>,
+    person_id: String,
+    name: String,
+    is_hidden: bool,
+) {
+    *ctx.active_person.lock() = Some((person_id.clone(), name.clone(), is_hidden));
+    let token = ctx.timeline_gen.next();
+    thread::spawn(move || {
+        let Ok(store) = LumenStore::open(&ctx.db_path) else {
+            return;
+        };
+        let assets = store.list_person_assets(&person_id).unwrap_or_default();
+        let count = assets.len();
+        let ids: Vec<i64> = assets.iter().map(|a| a.id.0).collect();
+        let thumb_root = ctx.cache_dir.join("thumbs");
+        let prepared: Vec<(Asset, Option<Arc<DecodedThumb>>)> = assets
+            .into_par_iter()
+            .map(|a| {
+                let thumb = load_cached_thumb_rgba(&ctx, &thumb_root, &a.sha256, 512);
+                (a, thumb)
+            })
+            .collect();
+
+        if !ctx.timeline_gen.is_current(token) {
+            return;
+        }
+        *ctx.visible_asset_ids.lock() = ids;
+        let _ = slint::invoke_from_event_loop(move || {
+            if !ctx.timeline_gen.is_current(token) {
+                return;
+            }
+            if let Some(w) = weak.upgrade() {
+                let cols = ctx.people_grid_cols.load(Ordering::Relaxed).max(1);
+                let tiles: Vec<AssetTile> = prepared
+                    .into_iter()
+                    .map(|(a, thumb_opt)| {
+                        let thumb = thumb_opt.map(|d| thumb_to_slint_image(&d));
+                        let filename = a
+                            .path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let dims = match (a.width, a.height) {
+                            (Some(wi), Some(hi)) => format!("{wi}×{hi}"),
+                            _ => "unknown".into(),
+                        };
+                        AssetTile {
+                            id: a.id.0 as i32,
+                            filename: filename.into(),
+                            path: a.path.to_string_lossy().into_owned().into(),
+                            meta_label: format!("{dims}  •  {}", format_bytes(a.size_bytes)).into(),
+                            date_key: "".into(),
+                            is_video: a.kind == AssetKind::Video,
+                            is_favorite: a.is_favorite,
+                            badge: "".into(),
+                            has_thumb: thumb.is_some(),
+                            thumb: thumb.unwrap_or_default(),
+                        }
+                    })
+                    .collect();
+                w.set_active_person_id(person_id.into());
+                w.set_active_person_name(name.into());
+                w.set_active_person_hidden(is_hidden);
+                w.set_active_person_count(count as i32);
+                w.set_person_rows(build_grouped_grid_model(&tiles, cols, 2));
+                w.set_person_assets(ModelRc::from(Rc::new(VecModel::from(tiles))));
+            }
+        });
+    });
+}
+
 fn open_collection_async(
     weak: slint::Weak<MainWindow>,
     ctx: Arc<UiContext>,
@@ -3199,5 +3471,37 @@ mod tests {
             assert_eq!(idx_to_theme(theme_to_idx(mode)), mode);
         }
         assert_eq!(idx_to_theme(99), ThemeMode::System);
+    }
+
+    #[test]
+    fn format_face_count_pluralizes_correctly() {
+        assert_eq!(format_face_count(0), "0 faces");
+        assert_eq!(format_face_count(1), "1 face");
+        assert_eq!(format_face_count(2), "2 faces");
+        assert_eq!(format_face_count(76), "76 faces");
+    }
+
+    #[test]
+    fn face_crop_centers_pads_and_clamps_near_edges() {
+        // Centered face in 400x400 image: 100x100 box -> 145px padded square.
+        let (x, y, side) = compute_padded_square_crop(400, 400, 0.375, 0.375, 0.625, 0.625, 1.45).unwrap();
+        assert_eq!(side, 145);
+        assert!(x > 120 && x < 135);
+        assert!(y > 120 && y < 135);
+
+        // Near top-left corner: shifts cleanly to origin (0, 0).
+        let (x, y, side) = compute_padded_square_crop(400, 300, 0.0, 0.0, 0.2, 0.2, 1.5).unwrap();
+        assert_eq!(x, 0);
+        assert_eq!(y, 0);
+        assert!(side > 0 && side <= 300);
+
+        // Very large face clamps to shortest image edge (300).
+        let (x, y, side) = compute_padded_square_crop(400, 300, 0.1, 0.1, 0.95, 0.95, 1.5).unwrap();
+        assert_eq!(side, 300);
+        assert!(x + side <= 400 && y + side <= 300);
+
+        // Degenerate inputs return None.
+        assert!(compute_padded_square_crop(0, 300, 0.1, 0.1, 0.5, 0.5, 1.45).is_none());
+        assert!(compute_padded_square_crop(300, 300, 0.5, 0.1, 0.5, 0.5, 1.45).is_none());
     }
 }

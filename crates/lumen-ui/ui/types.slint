@@ -37,8 +37,15 @@ export struct SearchGridRow {
 export struct PersonRow {
     id: string,
     name: string,
+    subtitle: string,
     face-count: int,
     is-hidden: bool,
+    has-cover: bool,
+    cover: image,
+}
+
+export struct PersonGridRow {
+    items: [PersonRow],
 }
 
 export struct CategoryRow {
