@@ -2,6 +2,10 @@ slint::include_modules!();
 
 mod platform;
 
+pub use platform::{validate_rgba_buffer, PlatformBridge};
+#[cfg(not(target_os = "android"))]
+pub use platform::DesktopPlatformBridge;
+
 use chrono::{Datelike, Local, NaiveDate, TimeZone};
 use lru::LruCache;
 use lumen_core::{
@@ -12,7 +16,7 @@ use lumen_indexer::{
     ensure_builtin_categories, rescore_categories, HandoverClient, SmartScanDag,
 };
 use lumen_media::{
-    decode_image, extract_video_frames, scan_barcodes, trash_file, MediaWatchEvent, MediaWatcher,
+    decode_image, extract_video_frames, scan_barcodes, MediaWatchEvent, MediaWatcher,
     ThumbnailCache, ThumbnailKey,
 };
 use lumen_ml_api::{FaceDetector, FaceEmbedder, OcrEngine, RgbFrame};
@@ -84,10 +88,7 @@ pub struct UiContext {
     pub scan_cancel: Mutex<Arc<AtomicBool>>,
     pub watcher_stop: Mutex<Option<Arc<AtomicBool>>>,
     pub thumb_cache: Mutex<LruCache<String, Arc<DecodedThumb>>>,
-    #[cfg(not(target_os = "android"))]
-    pub clipboard: Mutex<Option<arboard::Clipboard>>,
-    #[cfg(target_os = "android")]
-    pub clipboard: Mutex<Option<()>>,
+    pub bridge: Arc<dyn PlatformBridge>,
 }
 
 /// Represents a display row in the date-grouped timeline grid.
@@ -447,12 +448,29 @@ fn build_search_grid_model(hits: &[SearchHitRow], cols: usize) -> ModelRc<Search
     ModelRc::from(Rc::new(VecModel::from(rows)))
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn run_desktop_ui(
     db_path: PathBuf,
     cache_dir: PathBuf,
     config_path: PathBuf,
     config: LumenConfig,
 ) -> Result<(), slint::PlatformError> {
+    let bridge = Arc::new(DesktopPlatformBridge::default());
+    let (window, ctx) = init_ui(db_path, cache_dir, config_path, config, bridge)?;
+    start_background_services(window.as_weak(), ctx.clone(), true);
+    let result = window.run();
+    shutdown_ui(&ctx);
+    result
+}
+
+/// Initializes the Slint `MainWindow` and `UiContext` with a platform bridge (shared by desktop & Android).
+pub fn init_ui(
+    db_path: PathBuf,
+    cache_dir: PathBuf,
+    config_path: PathBuf,
+    config: LumenConfig,
+    bridge: Arc<dyn PlatformBridge>,
+) -> Result<(MainWindow, Arc<UiContext>), slint::PlatformError> {
     let window = MainWindow::new()?;
     let ctx = Arc::new(UiContext {
         db_path,
@@ -482,7 +500,7 @@ pub fn run_desktop_ui(
         scan_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
         watcher_stop: Mutex::new(None),
         thumb_cache: Mutex::new(LruCache::new(NonZeroUsize::new(600).unwrap())),
-        clipboard: Mutex::new(None),
+        bridge,
     });
 
     // Populate initial settings fields.
@@ -795,7 +813,7 @@ pub fn run_desktop_ui(
                         .map_err(|e| format!("Could not decode image: {e}"))?;
                     let rgba = decoded.image.to_rgba8();
                     let (w, h) = rgba.dimensions();
-                    platform::copy_rgba_to_clipboard(&c2.clipboard, w, h, rgba.into_raw())
+                    c2.bridge.copy_image(&asset.path, w, h, rgba.into_raw())
                 })();
                 match res {
                     Ok(()) => {
@@ -819,7 +837,7 @@ pub fn run_desktop_ui(
             let c2 = c.clone();
             let weak2 = weak.clone();
             thread::spawn(move || {
-                if let Err(err) = platform::share_file_via_portal(Path::new(&p)) {
+                if let Err(err) = c2.bridge.share_file(Path::new(&p)) {
                     set_viewer_feedback(&weak2, &c2, err, true);
                 }
             });
@@ -866,19 +884,15 @@ pub fn run_desktop_ui(
     }
     {
         let weak = window.as_weak();
+        let c = ctx.clone();
         window.on_open_external(move |path| {
             let p = path.to_string();
             if p.is_empty() {
                 return;
             }
-            #[cfg(not(target_os = "android"))]
-            {
-                if let Err(e) = std::process::Command::new("xdg-open").arg(&p).spawn() {
-                    set_error(&weak, format!("Could not open file externally: {e}"));
-                }
+            if let Err(e) = c.bridge.open_external(Path::new(&p)) {
+                set_error(&weak, e);
             }
-            #[cfg(target_os = "android")]
-            let _ = (&weak, p);
         });
     }
     {
@@ -925,7 +939,7 @@ pub fn run_desktop_ui(
                     let Some(asset) = store.get_asset(AssetId(id as i64)).map_err(|e| e.to_string())? else {
                         return Err("Asset not found".into());
                     };
-                    trash_file(&asset.path).map_err(|e| e.to_string())?;
+                    c2.bridge.trash_file(&asset.path)?;
                     store.remove_asset_by_path(&asset.path).map_err(|e| e.to_string())?;
                     Ok(format!("Moved {} to OS Trash", asset.path.display()))
                 })();
@@ -1401,7 +1415,7 @@ pub fn run_desktop_ui(
             let weak2 = weak.clone();
             let c2 = c.clone();
             thread::spawn(move || {
-                let picked = pick_directory_native();
+                let picked = c2.bridge.pick_folder();
                 match picked {
                     Some(path) => {
                         let path_str = path.to_string_lossy().into_owned();
@@ -1483,7 +1497,7 @@ pub fn run_desktop_ui(
             let c2 = c.clone();
             let weak2 = weak.clone();
             thread::spawn(move || {
-                let Some(dir) = pick_directory_native() else {
+                let Some(dir) = c2.bridge.pick_folder() else {
                     return;
                 };
                 set_status(&weak2, format!("Importing '{group_id}' from {}...", dir.display()));
@@ -1653,18 +1667,32 @@ pub fn run_desktop_ui(
         });
     }
 
-    // Load cached rows immediately, then run smart startup sync/AI scan & start watcher.
-    refresh_all_async(window.as_weak(), ctx.clone());
-    restart_watcher(window.as_weak(), ctx.clone());
-    if !config.watched_dirs.is_empty() {
-        start_background_scan_all(window.as_weak(), ctx.clone(), true);
+    Ok((window, ctx))
+}
+
+/// Loads cached UI state, starts the file watcher (on desktop), and kicks off smart startup scanning.
+pub fn start_background_services(
+    weak: slint::Weak<MainWindow>,
+    ctx: Arc<UiContext>,
+    run_auto_scan: bool,
+) {
+    refresh_all_async(weak.clone(), ctx.clone());
+    #[cfg(not(target_os = "android"))]
+    restart_watcher(weak.clone(), ctx.clone());
+    if run_auto_scan {
+        let has_dirs = !ctx.config.lock().watched_dirs.is_empty();
+        if has_dirs {
+            start_background_scan_all(weak, ctx, true);
+        }
     }
-    let result = window.run();
+}
+
+/// Cleanly stops background watcher and scanning threads on shutdown.
+pub fn shutdown_ui(ctx: &Arc<UiContext>) {
     if let Some(stop) = ctx.watcher_stop.lock().take() {
         stop.store(true, Ordering::Relaxed);
     }
     ctx.scan_cancel.lock().store(true, Ordering::Relaxed);
-    result
 }
 
 fn refresh_all_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
@@ -3290,19 +3318,6 @@ fn set_watcher_status(weak: &slint::Weak<MainWindow>, msg: String) {
             w.set_watcher_status(msg.into());
         }
     });
-}
-
-/// Opens the native system XDG Desktop Portal folder picker via `rfd` (`org.freedesktop.portal.FileChooser`).
-#[cfg(not(target_os = "android"))]
-fn pick_directory_native() -> Option<PathBuf> {
-    rfd::FileDialog::new()
-        .set_title("Select Media Folder")
-        .pick_folder()
-}
-
-#[cfg(target_os = "android")]
-fn pick_directory_native() -> Option<PathBuf> {
-    None
 }
 
 fn set_toast(weak: &slint::Weak<MainWindow>, msg: String) {

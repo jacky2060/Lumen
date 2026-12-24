@@ -8,6 +8,7 @@ license.workspace = true
 [features]
 default = ["webgpu"]
 webgpu = ["ort/webgpu"]
+xnnpack = ["ort/xnnpack"]
 cpu-only = []
 load-dynamic = ["ort/load-dynamic"]
 

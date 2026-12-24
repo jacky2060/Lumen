@@ -43,7 +43,24 @@ pub fn create_session(
                 tracing::warn!(
                     model = %model_path.display(),
                     error = %err,
-                    "WebGPU EP unavailable or failed; falling back to CPU EP"
+                    "WebGPU EP unavailable or failed; falling back to CPU/XNNPACK EP"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "xnnpack")]
+    if matches!(preference, ExecutionPreference::Auto | ExecutionPreference::WebGpuThenCpu) {
+        match build_with_xnnpack(model_path, threads) {
+            Ok(session) => {
+                tracing::info!(model = %model_path.display(), ep = "xnnpack", "loaded ORT session");
+                return Ok((session, "xnnpack"));
+            }
+            Err(err) => {
+                tracing::warn!(
+                    model = %model_path.display(),
+                    error = %err,
+                    "XNNPACK EP unavailable or failed; falling back to CPU EP"
                 );
             }
         }
@@ -52,6 +69,26 @@ pub fn create_session(
     let session = build_cpu_only(model_path, threads)?;
     tracing::info!(model = %model_path.display(), ep = "cpu", "loaded ORT session");
     Ok((session, "cpu"))
+}
+
+#[cfg(feature = "xnnpack")]
+fn build_with_xnnpack(model_path: &Path, threads: usize) -> Result<Session, MlError> {
+    use ort::ep::XNNPACK;
+    let env = shared_env()?;
+    // Per ORT XNNPACK docs, keep intra_op threads = 1 and disable spinning so XNNPACK owns the pool.
+    let ep = XNNPACK::default()
+        .with_intra_op_num_threads(std::num::NonZeroUsize::new(threads).unwrap())
+        .build();
+    Session::builder(env)
+        .map_err(|e| MlError::Runtime(e.to_string()))?
+        .with_optimization_level(GraphOptimizationLevel::Level3)
+        .map_err(|e| MlError::Runtime(e.to_string()))?
+        .with_intra_threads(1)
+        .map_err(|e| MlError::Runtime(e.to_string()))?
+        .with_execution_providers([ep])
+        .map_err(|e| MlError::Runtime(e.to_string()))?
+        .commit_from_file(model_path)
+        .map_err(|e| MlError::Runtime(e.to_string()))
 }
 
 #[cfg(feature = "webgpu")]

@@ -5,8 +5,12 @@ use serde_json::Value;
 use std::path::Path;
 use std::process::Command;
 
-/// Probes video dimensions, duration, display rotation, and creation timestamp via `ffprobe`.
+/// Probes video dimensions, duration, display rotation, and creation timestamp
+/// (Android `MediaHooks` when registered, otherwise `ffprobe`).
 pub fn probe_video(path: &Path) -> Result<MediaMetadata> {
+    if let Some(res) = crate::hooks::media_hooks().and_then(|h| h.probe_video(path)) {
+        return res;
+    }
     let output = Command::new("ffprobe")
         .args([
             "-v",
@@ -120,8 +124,13 @@ fn extract_rotation(stream: &Value) -> Option<i64> {
     None
 }
 
-/// Extracts a single poster frame scaled within `max_edge` (ffmpeg auto-rotates display matrix).
+/// Extracts a single poster frame scaled within `max_edge`
+/// (Android `MediaHooks` when registered, otherwise `ffmpeg`).
 pub fn extract_video_poster(path: &Path, max_edge: u32) -> Result<DynamicImage> {
+    if let Some(res) = crate::hooks::media_hooks().and_then(|h| h.extract_video_poster(path, max_edge))
+    {
+        return res;
+    }
     let filter = format!(
         "scale=w='if(gte(iw,ih),min(iw,{max_edge}),-2)':h='if(gte(iw,ih),-2,min(ih,{max_edge}))'"
     );
@@ -197,6 +206,11 @@ pub fn extract_video_frames(
 ) -> Result<Vec<DynamicImage>> {
     if max_frames == 0 {
         return Ok(Vec::new());
+    }
+    if let Some(res) = crate::hooks::media_hooks()
+        .and_then(|h| h.extract_video_frames(path, duration_ms, max_frames, max_edge))
+    {
+        return res;
     }
     let dur_s = duration_ms.unwrap_or(1000) as f64 / 1000.0;
     let count = max_frames.max(1);

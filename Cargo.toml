@@ -72,7 +72,7 @@ regex = "1"
 
 # ML inference & preprocessing
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "copy-dylibs"] }
-tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
+tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 
 # Storage
@@ -82,11 +82,10 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 
-# UI (Slint 1.19, FemtoVG on Linux desktop)
+# UI (Slint 1.19, FemtoVG on Linux desktop & Android OpenGL ES)
 slint = { version = "1.19", default-features = false, features = [
     "std",
     "compat-1-2",
-    "backend-winit",
     "renderer-femtovg",
 ] }
 slint-build = "1.19"

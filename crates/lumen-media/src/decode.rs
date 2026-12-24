@@ -285,8 +285,12 @@ fn decode_raw_fallback(path: &Path) -> Result<DynamicImage> {
     }
 }
 
-/// Decodes an exotic still image to PNG via `ffmpeg` stdout when available.
+/// Decodes an exotic still image via registered platform hooks (Android `ImageDecoder`)
+/// or `ffmpeg` stdout when available on desktop.
 fn decode_via_ffmpeg_image(path: &Path) -> Result<DynamicImage> {
+    if let Some(res) = crate::hooks::media_hooks().and_then(|h| h.decode_image_fallback(path)) {
+        return res;
+    }
     let output = std::process::Command::new("ffmpeg")
         .args(["-v", "error", "-i"])
         .arg(path)

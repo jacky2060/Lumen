@@ -21,7 +21,6 @@ jxl-oxide.workspace = true
 kamadak-exif.workspace = true
 lru.workspace = true
 lumen-core.workspace = true
-notify.workspace = true
 parking_lot.workspace = true
 rayon.workspace = true
 rxing.workspace = true
@@ -30,10 +29,13 @@ serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-trash.workspace = true
 walkdir.workspace = true
 zenavif.workspace = true
 zenpixels-convert.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+notify.workspace = true
+trash.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

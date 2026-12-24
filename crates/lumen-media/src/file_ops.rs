@@ -100,12 +100,23 @@ pub fn rename_preserving(src: &Path, new_name: &str) -> Result<PathBuf> {
     Ok(dest)
 }
 
-/// Moves a file to the freedesktop.org OS Trash (never silently hard-deletes).
+/// Moves a file to the OS Trash (freedesktop.org on desktop; Android uses `MediaStore` via bridge).
 pub fn trash_file(path: &Path) -> Result<()> {
-    trash::delete(path).map_err(|e| LumenError::Trash {
-        path: path.to_path_buf(),
-        message: e.to_string(),
-    })
+    #[cfg(not(target_os = "android"))]
+    {
+        trash::delete(path).map_err(|e| LumenError::Trash {
+            path: path.to_path_buf(),
+            message: e.to_string(),
+        })
+    }
+    #[cfg(target_os = "android")]
+    {
+        Err(LumenError::Trash {
+            path: path.to_path_buf(),
+            message: "Direct trash_file is unavailable on Android; use PlatformBridge::trash_file"
+                .into(),
+        })
+    }
 }
 
 fn preserve_times(target: &Path, src_meta: &fs::Metadata) -> Result<()> {

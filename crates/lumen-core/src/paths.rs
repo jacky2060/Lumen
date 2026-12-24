@@ -1,4 +1,5 @@
 use crate::error::{LumenError, Result};
+#[cfg(not(target_os = "android"))]
 use directories::ProjectDirs;
 use std::path::{Path, PathBuf};
 
@@ -11,6 +12,7 @@ pub struct LumenPaths {
 }
 
 impl LumenPaths {
+    #[cfg(not(target_os = "android"))]
     pub fn xdg() -> Result<Self> {
         let proj = ProjectDirs::from("io", "lumen", "lumen")
             .ok_or_else(|| LumenError::Config("Could not determine XDG directories".into()))?;

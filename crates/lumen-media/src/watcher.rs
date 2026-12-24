@@ -1,7 +1,12 @@
+#[cfg(not(target_os = "android"))]
 use crate::formats::is_supported_extension;
+#[cfg(not(target_os = "android"))]
 use crate::walker::{build_ignore_set, is_ignored_under};
-use crossbeam_channel::{unbounded, Receiver};
+use crossbeam_channel::Receiver;
+#[cfg(not(target_os = "android"))]
+use crossbeam_channel::unbounded;
 use lumen_core::{LumenError, Result};
+#[cfg(not(target_os = "android"))]
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::PathBuf;
 
@@ -14,11 +19,13 @@ pub enum MediaWatchEvent {
 
 /// Live filesystem watcher across multiple directories with ignore glob filtering.
 pub struct MediaWatcher {
+    #[cfg(not(target_os = "android"))]
     _watcher: RecommendedWatcher,
     pub rx: Receiver<MediaWatchEvent>,
 }
 
 impl MediaWatcher {
+    #[cfg(not(target_os = "android"))]
     pub fn start(dirs: &[PathBuf], ignore_globs: &[String]) -> Result<Self> {
         let ignore = build_ignore_set(ignore_globs)?;
         let roots: Vec<PathBuf> = dirs.to_vec();
@@ -91,5 +98,12 @@ impl MediaWatcher {
             _watcher: watcher,
             rx,
         })
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn start(_dirs: &[PathBuf], _ignore_globs: &[String]) -> Result<Self> {
+        Err(LumenError::Watch(
+            "Filesystem watcher is replaced by MediaStore ContentObserver on Android".into(),
+        ))
     }
 }

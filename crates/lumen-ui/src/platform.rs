@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(not(target_os = "android"))]
 use arboard::{Clipboard, ImageData};
@@ -6,6 +6,23 @@ use arboard::{Clipboard, ImageData};
 use parking_lot::Mutex;
 #[cfg(not(target_os = "android"))]
 use std::borrow::Cow;
+
+/// Platform-specific OS integration implemented by Desktop (XDG/Wayland/X11) and Android (JNI).
+pub trait PlatformBridge: Send + Sync {
+    fn pick_folder(&self) -> Option<PathBuf>;
+    fn copy_image(&self, path: &Path, width: u32, height: u32, rgba: Vec<u8>)
+        -> Result<(), String>;
+    fn share_file(&self, path: &Path) -> Result<(), String>;
+    fn open_external(&self, path: &Path) -> Result<(), String>;
+    fn trash_file(&self, path: &Path) -> Result<(), String>;
+    fn is_android(&self) -> bool {
+        false
+    }
+    fn has_media_permission(&self) -> bool {
+        true
+    }
+    fn request_media_permission(&self) {}
+}
 
 /// Validates an RGBA8 buffer's byte length against its declared pixel dimensions.
 pub fn validate_rgba_buffer(width: u32, height: u32, bytes_len: usize) -> Result<(), String> {
@@ -22,6 +39,49 @@ pub fn validate_rgba_buffer(width: u32, height: u32, bytes_len: usize) -> Result
         ));
     }
     Ok(())
+}
+
+/// Default Linux/desktop implementation using `rfd`, `arboard`, `OpenURI` portal (`zbus`),
+/// `xdg-open`, and freedesktop.org Trash (`trash`).
+#[cfg(not(target_os = "android"))]
+#[derive(Default)]
+pub struct DesktopPlatformBridge {
+    clipboard: Mutex<Option<Clipboard>>,
+}
+
+#[cfg(not(target_os = "android"))]
+impl PlatformBridge for DesktopPlatformBridge {
+    fn pick_folder(&self) -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .set_title("Select Media Folder")
+            .pick_folder()
+    }
+
+    fn copy_image(
+        &self,
+        _path: &Path,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> Result<(), String> {
+        copy_rgba_to_clipboard(&self.clipboard, width, height, rgba)
+    }
+
+    fn share_file(&self, path: &Path) -> Result<(), String> {
+        share_file_via_portal(path)
+    }
+
+    fn open_external(&self, path: &Path) -> Result<(), String> {
+        std::process::Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Could not open file externally: {e}"))
+    }
+
+    fn trash_file(&self, path: &Path) -> Result<(), String> {
+        lumen_media::trash_file(path).map_err(|e| e.to_string())
+    }
 }
 
 /// Copies an RGBA8 image into the system clipboard, keeping the `arboard::Clipboard` handle
@@ -71,17 +131,6 @@ pub fn copy_rgba_to_clipboard(
     }
 }
 
-#[cfg(target_os = "android")]
-pub fn copy_rgba_to_clipboard(
-    _holder: &parking_lot::Mutex<Option<()>>,
-    width: u32,
-    height: u32,
-    rgba: Vec<u8>,
-) -> Result<(), String> {
-    validate_rgba_buffer(width, height, rgba.len())?;
-    Err("Image clipboard copy is not supported on this platform yet.".into())
-}
-
 /// Opens the native desktop "Open with…" chooser for `path` via `org.freedesktop.portal.OpenURI`
 /// (`OpenFile` with `ask: true`), falling back to `xdg-open` if the portal is unavailable.
 #[cfg(target_os = "linux")]
@@ -127,21 +176,13 @@ fn open_uri_portal_ask(path: &Path) -> Result<(), String> {
     .map_err(|e| format!("OpenURI portal error: {e}"))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(not(target_os = "linux"), not(target_os = "android")))]
 pub fn share_file_via_portal(path: &Path) -> Result<(), String> {
-    #[cfg(not(target_os = "android"))]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(path)
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| format!("Could not open file: {e}"))
-    }
-    #[cfg(target_os = "android")]
-    {
-        let _ = path;
-        Err("Share is not wired on Android yet.".into())
-    }
+    std::process::Command::new("xdg-open")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Could not open file: {e}"))
 }
 
 #[cfg(test)]
