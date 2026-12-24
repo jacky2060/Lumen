@@ -6,8 +6,8 @@ use lumen_ml_preprocess::{
     l2_normalize, media_token_ids, patchify_eg2, patchify_siglip2_naflex, preprocess_clip_image,
     video_token_ids, ClipTokenizer, GemmaTextTokenizer, Siglip2TextTokenizer, CLIP_INPUT_SIZE,
     CLIP_MAX_LEN, EG2_AUDIO_FEATURE_DIM, EG2_BOI_ID, EG2_EOI_ID, EG2_IMAGE_MAX_SOFT_TOKENS,
-    EG2_IMAGE_TOKEN_ID, EG2_PATCH_DIM, EG2_VIDEO_MAX_SOFT_TOKENS, SIGLIP2_DEFAULT_MAX_PATCHES,
-    SIGLIP2_PATCH_DIM, SIGLIP2_TEXT_MAX_LEN,
+    EG2_IMAGE_TOKEN_ID, EG2_PATCH_DIM, EG2_VIDEO_MAX_SOFT_TOKENS, SIGLIP2_PATCH_DIM,
+    SIGLIP2_TEXT_MAX_LEN,
 };
 use ort::session::Session;
 use ort::value::Tensor;
@@ -16,7 +16,6 @@ use std::collections::BTreeMap;
 
 pub fn engine_group_id(kind: SearchEngineKind) -> &'static str {
     match kind {
-        SearchEngineKind::Siglip2NaflexBase => "siglip2-naflex-base",
         SearchEngineKind::Siglip2NaflexBaseInt8 => "siglip2-naflex-base-int8",
         SearchEngineKind::EmbeddingGemma2 => "embeddinggemma-2",
         SearchEngineKind::ClipVitB32 => "clip-vit-b32",
@@ -25,16 +24,6 @@ pub fn engine_group_id(kind: SearchEngineKind) -> &'static str {
 
 pub fn engine_descriptor(kind: SearchEngineKind, active_ep: &str) -> ModelDescriptor {
     match kind {
-        SearchEngineKind::Siglip2NaflexBase => ModelDescriptor {
-            id: ModelId("siglip2-naflex-base".into()),
-            revision_tag: RevisionTag("siglip2-naflex-base-v1".into()),
-            engine_kind: kind,
-            stored_dim: 768,
-            supports_video: true,
-            supports_mrl: false,
-            default_threshold: 0.04,
-            active_ep: active_ep.to_string(),
-        },
         SearchEngineKind::Siglip2NaflexBaseInt8 => ModelDescriptor {
             id: ModelId("siglip2-naflex-base-int8".into()),
             revision_tag: RevisionTag("siglip2-naflex-base-int8-v1".into()),
@@ -90,7 +79,7 @@ pub fn open_embedding_engine(
         SearchEngineKind::EmbeddingGemma2 => {
             Ok(Box::new(EmbeddingGemma2Engine::load(models, ep, threads, need_vision)?))
         }
-        SearchEngineKind::Siglip2NaflexBase | SearchEngineKind::Siglip2NaflexBaseInt8 => {
+        SearchEngineKind::Siglip2NaflexBaseInt8 => {
             Ok(Box::new(Siglip2NaflexEngine::load(models, kind, ep, threads, need_vision)?))
         }
     }
@@ -391,19 +380,14 @@ impl Siglip2NaflexEngine {
         need_vision: bool,
     ) -> Result<Self, MlError> {
         let group = engine_group_id(kind);
-        let is_int8 = kind == SearchEngineKind::Siglip2NaflexBaseInt8;
-        let (text_file, vision_file, max_num_patches) = if is_int8 {
-            ("text_model_int8.onnx", "vision_model_int8.onnx", 576)
-        } else {
-            ("text_model.onnx", "vision_model.onnx", SIGLIP2_DEFAULT_MAX_PATCHES)
-        };
-        let text_path = models.file_path(group, text_file);
-        let vision_path = models.file_path(group, vision_file);
+        let max_num_patches = 576usize;
+        let text_path = models.file_path(group, "text_model_int8.onnx");
+        let vision_path = models.file_path(group, "vision_model_int8.onnx");
         let tok_path = models.file_path(group, "tokenizer.json");
 
         // Weight-only INT8 (com.microsoft::MatMulNBits) runs fastest and most reliably on CPU
         // unless the user explicitly overrides the execution provider.
-        let effective_ep = if is_int8 && ep == ExecutionPreference::WebGpuThenCpu {
+        let effective_ep = if ep == ExecutionPreference::WebGpuThenCpu {
             ExecutionPreference::CpuOnly
         } else {
             ep

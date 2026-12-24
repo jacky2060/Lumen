@@ -28,9 +28,8 @@ pub enum ExecutionPreference {
 #[serde(rename_all = "kebab-case")]
 pub enum SearchEngineKind {
     #[default]
-    Siglip2NaflexBase,
-    Siglip2NaflexBaseInt8,
     EmbeddingGemma2,
+    Siglip2NaflexBaseInt8,
     ClipVitB32,
 }
 
@@ -174,7 +173,7 @@ impl Default for LumenConfig {
                 .collect(),
             thumbnail_max_edge: 512,
             video_max_frames: 12,
-            active_search_engine: SearchEngineKind::Siglip2NaflexBase,
+            active_search_engine: SearchEngineKind::EmbeddingGemma2,
             eg2_mrl_dim: MrlDim::Full768,
             default_execution_provider: ExecutionPreference::WebGpuThenCpu,
             model_ep_overrides: BTreeMap::new(),
@@ -218,6 +217,7 @@ mod tests {
         let legacy: LumenConfig = toml::from_str("thumbnail_max_edge = 512\n").unwrap();
         assert_eq!(legacy.theme_mode, ThemeMode::System);
         assert_eq!(legacy.active_face_model, "face-balanced");
+        assert_eq!(legacy.active_search_engine, SearchEngineKind::EmbeddingGemma2);
 
         for mode in [
             ThemeMode::System,

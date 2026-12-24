@@ -13,7 +13,6 @@ use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum EngineArg {
-    Siglip2,
     #[value(name = "siglip2-int8")]
     Siglip2Int8,
     Eg2,
@@ -23,7 +22,6 @@ pub enum EngineArg {
 impl EngineArg {
     pub fn into_kind(self) -> SearchEngineKind {
         match self {
-            Self::Siglip2 => SearchEngineKind::Siglip2NaflexBase,
             Self::Siglip2Int8 => SearchEngineKind::Siglip2NaflexBaseInt8,
             Self::Eg2 => SearchEngineKind::EmbeddingGemma2,
             Self::Clip => SearchEngineKind::ClipVitB32,

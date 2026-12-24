@@ -2,92 +2,12 @@
   "schema_version": 1,
   "groups": [
     {
-      "id": "siglip2-naflex-base",
-      "display_name": "SigLIP 2 NaFlex (Base, 768-d)",
-      "category": "search",
-      "revision_tag": "siglip2-naflex-base-v1",
-      "license": "Apache-2.0",
-      "description": "Default native-aspect-ratio Smart Search engine (~1.5 GB). Great for screenshots, panoramas, and documents.",
-      "artifacts": [
-        {
-          "file_name": "vision_model.onnx",
-          "url": "https://huggingface.co/upshift/siglip2-base-patch16-naflex-onnx/resolve/e0e68ca8ad7eeeb6ac67669e5afa0f8c30ffe0be/vision_model.onnx",
-          "sha256": "3a715a6d27dfe5984098053e16bd245ebc8012894687a0bb3e01c05d1e5a6714",
-          "size_bytes": 219002
-        },
-        {
-          "file_name": "vision_model.onnx_data",
-          "url": "https://huggingface.co/upshift/siglip2-base-patch16-naflex-onnx/resolve/e0e68ca8ad7eeeb6ac67669e5afa0f8c30ffe0be/vision_model.onnx_data",
-          "sha256": "0e3d9cd8405d55ac1a10173ebae7f653965982dd7ff3dc4af121aa40dfdaae1a",
-          "size_bytes": 371785728
-        },
-        {
-          "file_name": "text_model.onnx",
-          "url": "https://huggingface.co/upshift/siglip2-base-patch16-naflex-onnx/resolve/e0e68ca8ad7eeeb6ac67669e5afa0f8c30ffe0be/text_model.onnx",
-          "sha256": "f4d8bf8d1b158aaf72b8b15dbefc2c107aad7a892ac7a9cbe6dd93eab9082b0d",
-          "size_bytes": 189195
-        },
-        {
-          "file_name": "text_model.onnx_data",
-          "url": "https://huggingface.co/upshift/siglip2-base-patch16-naflex-onnx/resolve/e0e68ca8ad7eeeb6ac67669e5afa0f8c30ffe0be/text_model.onnx_data",
-          "sha256": "cff26d9567cf085199feb431a374dfc52fa6c1f4d1e760c8af0473cd3b95c65b",
-          "size_bytes": 1129250816
-        },
-        {
-          "file_name": "tokenizer.json",
-          "url": "https://huggingface.co/upshift/siglip2-base-patch16-naflex-onnx/resolve/e0e68ca8ad7eeeb6ac67669e5afa0f8c30ffe0be/tokenizer.json",
-          "sha256": "58a1696e79c9d97937389ed116f552a15c84811d7b8023918b86f4bc5775b1b0",
-          "size_bytes": 34356304
-        }
-      ]
-    },
-    {
-      "id": "siglip2-naflex-base-int8",
-      "display_name": "SigLIP 2 NaFlex (Base INT8, 768-d, 576 patches)",
-      "category": "search",
-      "revision_tag": "siglip2-naflex-base-int8-v1",
-      "license": "Apache-2.0",
-      "description": "Compact CPU weight-only INT8 SigLIP 2 NaFlex (~475 MB, 576-patch budget). Fast, stable CPU search without WebGPU hangs.",
-      "artifacts": [
-        {
-          "file_name": "vision_model_int8.onnx",
-          "url": "https://huggingface.co/coalaura/siglip2-base-patch16-naflex-ONNX/resolve/2e7cf45ce66dc35949ca44d61207826641ed5827/onnx/vision_model_int8.onnx",
-          "sha256": "de06bfaf5bad8f3190d130a8d85ae1445384ae90c943b9384dc39a0e75d8a946",
-          "size_bytes": 210854
-        },
-        {
-          "file_name": "vision_model_int8.onnx_data",
-          "url": "https://huggingface.co/coalaura/siglip2-base-patch16-naflex-ONNX/resolve/2e7cf45ce66dc35949ca44d61207826641ed5827/onnx/vision_model_int8.onnx_data",
-          "sha256": "18666916a9cac8c335308b74f32545760ce64f0ed06a9187b71070a07af34be0",
-          "size_bytes": 143459328
-        },
-        {
-          "file_name": "text_model_int8.onnx",
-          "url": "https://huggingface.co/coalaura/siglip2-base-patch16-naflex-ONNX/resolve/2e7cf45ce66dc35949ca44d61207826641ed5827/onnx/text_model_int8.onnx",
-          "sha256": "e44087163914b7c4ea536fdb457983c04586de53d990f934056245f769fc1316",
-          "size_bytes": 216401
-        },
-        {
-          "file_name": "text_model_int8.onnx_data",
-          "url": "https://huggingface.co/coalaura/siglip2-base-patch16-naflex-ONNX/resolve/2e7cf45ce66dc35949ca44d61207826641ed5827/onnx/text_model_int8.onnx_data",
-          "sha256": "07a9bd04bab8bff9c7962b40a929742267ea898c68eb0b5ac91af1974816333e",
-          "size_bytes": 319779840
-        },
-        {
-          "file_name": "tokenizer.json",
-          "url": "https://huggingface.co/coalaura/siglip2-base-patch16-naflex-ONNX/resolve/2e7cf45ce66dc35949ca44d61207826641ed5827/tokenizer.json",
-          "sha256": "58a1696e79c9d97937389ed116f552a15c84811d7b8023918b86f4bc5775b1b0",
-          "size_bytes": 34356304
-        }
-      ]
-    },
-    {
       "id": "embeddinggemma-2",
       "display_name": "EmbeddingGemma 2 (q4, 768-d, MRL + Video)",
       "category": "search",
       "revision_tag": "eg2-v1",
       "license": "Gemma",
-      "description": "Multilingual search (~315 MB) with native multi-frame video embeddings and RAM-only MRL truncation (768/512/256).",
+      "description": "Default multilingual search (~315 MB) with native multi-frame video embeddings and RAM-only MRL truncation (768/512/256).",
       "artifacts": [
         {
           "file_name": "model_q4.onnx",
@@ -125,6 +45,46 @@
           "sha256": null,
           "size_bytes": 1599,
           "optional": true
+        }
+      ]
+    },
+    {
+      "id": "siglip2-naflex-base-int8",
+      "display_name": "SigLIP 2 NaFlex (Base INT8, 768-d, 576 patches)",
+      "category": "search",
+      "revision_tag": "siglip2-naflex-base-int8-v1",
+      "license": "Apache-2.0",
+      "description": "Compact weight-only INT8 SigLIP 2 NaFlex (~475 MB, 576-patch budget).",
+      "artifacts": [
+        {
+          "file_name": "vision_model_int8.onnx",
+          "url": "https://huggingface.co/coalaura/siglip2-base-patch16-naflex-ONNX/resolve/2e7cf45ce66dc35949ca44d61207826641ed5827/onnx/vision_model_int8.onnx",
+          "sha256": "de06bfaf5bad8f3190d130a8d85ae1445384ae90c943b9384dc39a0e75d8a946",
+          "size_bytes": 210854
+        },
+        {
+          "file_name": "vision_model_int8.onnx_data",
+          "url": "https://huggingface.co/coalaura/siglip2-base-patch16-naflex-ONNX/resolve/2e7cf45ce66dc35949ca44d61207826641ed5827/onnx/vision_model_int8.onnx_data",
+          "sha256": "18666916a9cac8c335308b74f32545760ce64f0ed06a9187b71070a07af34be0",
+          "size_bytes": 143459328
+        },
+        {
+          "file_name": "text_model_int8.onnx",
+          "url": "https://huggingface.co/coalaura/siglip2-base-patch16-naflex-ONNX/resolve/2e7cf45ce66dc35949ca44d61207826641ed5827/onnx/text_model_int8.onnx",
+          "sha256": "e44087163914b7c4ea536fdb457983c04586de53d990f934056245f769fc1316",
+          "size_bytes": 216401
+        },
+        {
+          "file_name": "text_model_int8.onnx_data",
+          "url": "https://huggingface.co/coalaura/siglip2-base-patch16-naflex-ONNX/resolve/2e7cf45ce66dc35949ca44d61207826641ed5827/onnx/text_model_int8.onnx_data",
+          "sha256": "07a9bd04bab8bff9c7962b40a929742267ea898c68eb0b5ac91af1974816333e",
+          "size_bytes": 319779840
+        },
+        {
+          "file_name": "tokenizer.json",
+          "url": "https://huggingface.co/coalaura/siglip2-base-patch16-naflex-ONNX/resolve/2e7cf45ce66dc35949ca44d61207826641ed5827/tokenizer.json",
+          "sha256": "58a1696e79c9d97937389ed116f552a15c84811d7b8023918b86f4bc5775b1b0",
+          "size_bytes": 34356304
         }
       ]
     },
