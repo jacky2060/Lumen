@@ -59,9 +59,14 @@ export struct CategoryGridRow {
 export struct AlbumRow {
     id: string,
     name: string,
+    subtitle: string,
     asset-count: int,
     has-cover: bool,
     cover: image,
+}
+
+export struct AlbumGridRow {
+    items: [AlbumRow],
 }
 
 export struct DuplicateItem {

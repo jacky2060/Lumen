@@ -8,6 +8,7 @@ import {
     CategoryRow,
     CategoryGridRow,
     AlbumRow,
+    AlbumGridRow,
     DuplicateItem,
     ModelRow,
     BarcodeChip,
@@ -32,6 +33,7 @@ export {
     CategoryRow,
     CategoryGridRow,
     AlbumRow,
+    AlbumGridRow,
     DuplicateItem,
     ModelRow,
     BarcodeChip,
@@ -103,6 +105,7 @@ export component MainWindow inherits Window {
     in-out property <[CategoryRow]> categories: [];
     in-out property <[CategoryGridRow]> category-grid-rows: [];
     in-out property <[AlbumRow]> albums: [];
+    in-out property <[AlbumGridRow]> album-grid-rows: [];
     in-out property <[DuplicateItem]> duplicates: [];
     in-out property <[ModelRow]> models: [];
     in-out property <[ModelRow]> search-models: [];
@@ -192,7 +195,6 @@ export component MainWindow inherits Window {
     callback rescore-categories();
     callback open-category(string, string);
     callback open-album(string, string);
-    callback create-album(string);
     callback close-collection();
     callback collection-layout-changed(int);
     callback category-grid-layout-changed(int);
@@ -423,6 +425,7 @@ export component MainWindow inherits Window {
                     collection-is-album: root.collection-is-album;
                     categories: root.categories;
                     category-grid-rows: root.category-grid-rows;
+                    album-grid-rows: root.album-grid-rows;
                     category-cards-per-row <=> root.category-cards-per-row;
                     active-collection-name: root.active-collection-name;
                     active-collection-count: root.active-collection-count;
@@ -439,6 +442,10 @@ export component MainWindow inherits Window {
                     open-category(id, name) => {
                         root.collection-is-album = false;
                         root.open-category(id, name);
+                    }
+                    open-album(id, name) => {
+                        root.collection-is-album = true;
+                        root.open-album(id, name);
                     }
                     close-collection => {
                         let was-album = root.collection-is-album;
@@ -541,6 +548,11 @@ export component MainWindow inherits Window {
                         root.categories-view-mode = 0;
                         root.active-tab = 3;
                     }
+                    open-all-albums => {
+                        root.collection-is-album = true;
+                        root.categories-view-mode = 3;
+                        root.active-tab = 3;
+                    }
                     open-category(id, name) => {
                         root.collection-is-album = false;
                         root.categories-view-mode = 1;
@@ -553,7 +565,6 @@ export component MainWindow inherits Window {
                         root.active-tab = 3;
                         root.open-album(id, name);
                     }
-                    create-album(name) => { root.create-album(name); }
                     navigate(tab) => { root.active-tab = tab; }
                 }
             }

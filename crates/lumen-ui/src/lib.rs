@@ -283,6 +283,16 @@ pub fn compute_grid_cols(content_width_px: f32, density: usize, is_compact: bool
     raw.max(min_cols)
 }
 
+fn build_album_grid_model(albums: &[AlbumRow], cols: usize) -> ModelRc<AlbumGridRow> {
+    let rows: Vec<AlbumGridRow> = chunk_into_grid_rows(albums, cols)
+        .into_iter()
+        .map(|items| AlbumGridRow {
+            items: ModelRc::from(Rc::new(VecModel::from(items))),
+        })
+        .collect();
+    ModelRc::from(Rc::new(VecModel::from(rows)))
+}
+
 fn build_category_grid_model(cats: &[CategoryRow], cols: usize) -> ModelRc<CategoryGridRow> {
     let rows: Vec<CategoryGridRow> = chunk_into_grid_rows(cats, cols)
         .into_iter()
@@ -807,31 +817,8 @@ pub fn run_desktop_ui(
     {
         let weak = window.as_weak();
         let c = ctx.clone();
-        window.on_open_album(move |id, name| {
-            open_collection_async(weak.clone(), c.clone(), id.to_string(), name.to_string(), true);
-        });
-    }
-    {
-        let weak = window.as_weak();
-        let c = ctx.clone();
-        window.on_create_album(move |name| {
-            let trimmed = name.trim().to_string();
-            if trimmed.is_empty() {
-                return;
-            }
-            let c2 = c.clone();
-            let weak2 = weak.clone();
-            thread::spawn(move || {
-                let msg = match LumenStore::open(&c2.db_path) {
-                    Ok(store) => match store.create_album(&trimmed) {
-                        Ok(_) => format!("Created album '{trimmed}'"),
-                        Err(e) => format!("Album error: {e}"),
-                    },
-                    Err(e) => format!("DB error: {e}"),
-                };
-                set_status(&weak2, msg);
-                refresh_all_async(weak2, c2);
-            });
+        window.on_open_album(move |dir_path, name| {
+            open_collection_async(weak.clone(), c.clone(), dir_path.to_string(), name.to_string(), true);
         });
     }
     {
@@ -860,6 +847,11 @@ pub fn run_desktop_ui(
                     .filter_map(|i| current.row_data(i))
                     .collect();
                 w.set_category_grid_rows(build_category_grid_model(&cats, cols));
+                let cur_albs = w.get_albums();
+                let albs: Vec<AlbumRow> = (0..cur_albs.row_count())
+                    .filter_map(|i| cur_albs.row_data(i))
+                    .collect();
+                w.set_album_grid_rows(build_album_grid_model(&albs, cols));
             }
         });
     }
@@ -1280,7 +1272,7 @@ fn refresh_all_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
         let stats = store.stats().unwrap_or_default();
         let people_db = store.list_persons().unwrap_or_default();
         let cats_db = store.list_categories().unwrap_or_default();
-        let albums_db = store.list_albums().unwrap_or_default();
+        let albums_db = store.list_folder_albums().unwrap_or_default();
         let thumb_root = ctx.cache_dir.join("thumbs");
 
         // Load top-scoring cover thumbnail for each Category (from LRU cache / disk).
@@ -1297,20 +1289,11 @@ fn refresh_all_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
             })
             .collect();
 
-        // Load cover thumbnail for each Album.
+        // Load cover thumbnail for each directory-based Album (newest item in folder).
         let albums_prepared: Vec<_> = albums_db
             .into_iter()
             .map(|alb| {
-                let cover = alb
-                    .cover_asset_id
-                    .and_then(|aid| store.get_asset(aid).ok().flatten())
-                    .or_else(|| {
-                        store
-                            .list_album_assets(&alb.id.0)
-                            .ok()
-                            .and_then(|list| list.into_iter().next())
-                    })
-                    .and_then(|a| load_cached_thumb_rgba(&ctx, &thumb_root, &a.sha256, 512));
+                let cover = load_cached_thumb_rgba(&ctx, &thumb_root, &alb.cover_asset.sha256, 512);
                 (alb, cover)
             })
             .collect();
@@ -1412,14 +1395,16 @@ fn refresh_all_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
                     .map(|(alb, cover_opt)| {
                         let cover = cover_opt.map(|d| thumb_to_slint_image(&d));
                         AlbumRow {
-                            id: alb.id.0.into(),
-                            name: alb.name.into(),
+                            id: alb.dir_path.into(),
+                            name: alb.display_name.into(),
+                            subtitle: format!("{} items", alb.asset_count).into(),
                             asset_count: alb.asset_count as i32,
                             has_cover: cover.is_some(),
                             cover: cover.unwrap_or_default(),
                         }
                     })
                     .collect();
+                w.set_album_grid_rows(build_album_grid_model(&a_rows, cat_cols));
                 w.set_albums(ModelRc::from(Rc::new(VecModel::from(a_rows))));
 
                 if let Some(ms) = models_info {
@@ -2417,7 +2402,7 @@ fn open_collection_async(
             return;
         };
         let assets: Vec<Asset> = if is_album {
-            store.list_album_assets(&id).unwrap_or_default()
+            store.list_assets_in_dir(&id).unwrap_or_default()
         } else {
             store
                 .list_category_assets(&id)

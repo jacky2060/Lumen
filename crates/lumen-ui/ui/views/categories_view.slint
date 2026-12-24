@@ -1,7 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { Icons } from "../icons.slint";
-import { AssetGridRow, CategoryGridRow, CategoryRow } from "../types.slint";
+import { AlbumGridRow, AlbumRow, AssetGridRow, CategoryGridRow, CategoryRow } from "../types.slint";
 import { M3Button, M3IconButton, M3Slider, M3TextField, SectionCard } from "../components/primitives.slint";
 import { AssetGrid } from "../components/asset_grid.slint";
 
@@ -51,10 +51,57 @@ component CategoryGridCard inherits VerticalLayout {
     }
 }
 
-/// Three modes:
+component AlbumGridCard inherits VerticalLayout {
+    in property <length> card-width: 150px;
+    in property <AlbumRow> alb;
+    callback clicked;
+
+    width: card-width;
+    spacing: 6px;
+    vertical-stretch: 0;
+
+    Rectangle {
+        width: card-width;
+        height: card-width;
+        border-radius: Theme.radius-lg;
+        background: Theme.surface-container-high;
+        border-width: ata.has-hover ? 2px : (Theme.is-amoled ? 1px : 0px);
+        border-color: ata.has-hover ? Theme.primary : Theme.outline-variant;
+        clip: true;
+
+        if alb.has-cover: Image {
+            width: parent.width;
+            height: parent.height;
+            source: alb.cover;
+            image-fit: ImageFit.cover;
+        }
+        if !alb.has-cover: Image {
+            width: 34px;
+            height: 34px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            source: Icons.folder;
+            colorize: Theme.on-surface-dim;
+        }
+
+        ata := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+        }
+    }
+
+    VerticalLayout {
+        spacing: 1px;
+        Text { text: alb.name; color: Theme.on-surface; font-size: 13px; font-weight: 500; overflow: elide; }
+        Text { text: alb.subtitle; color: Theme.on-surface-dim; font-size: 11px; overflow: elide; }
+    }
+}
+
+/// Four modes:
 ///   0 = All Categories grid (with cover previews + top-right Settings gear button)
-///   1 = Collection detail photo grid (Category or Album photos, opens ViewerOverlay)
+///   1 = Collection detail photo grid (Category or Folder Album photos, opens ViewerOverlay)
 ///   2 = Category Settings (Custom Category Editor with M3Slider + Rescore All + list)
+///   3 = All Folder Albums grid (with cover previews, zero cap)
 export component CategoriesView inherits VerticalLayout {
     in property <bool> is-compact: false;
     in property <length> available-width: 800px;
@@ -63,6 +110,7 @@ export component CategoriesView inherits VerticalLayout {
     in property <bool> collection-is-album: false;
     in property <[CategoryRow]> categories;
     in property <[CategoryGridRow]> category-grid-rows;
+    in property <[AlbumGridRow]> album-grid-rows;
     in-out property <int> category-cards-per-row: 4;
     in property <string> active-collection-name: "";
     in property <int> active-collection-count: 0;
@@ -78,6 +126,7 @@ export component CategoriesView inherits VerticalLayout {
     in property <bool> scan-active: false;
 
     callback open-category(string, string);
+    callback open-album(string, string);
     callback close-collection();
     callback collection-layout-changed(int);
     callback category-grid-layout-changed(int);
@@ -149,9 +198,18 @@ export component CategoriesView inherits VerticalLayout {
             clicked => { root.view-mode = 0; }
         }
 
+        if view-mode == 3: M3IconButton {
+            size: 36px;
+            icon: Icons.arrow-back;
+            tint: Theme.on-surface;
+            bg: Theme.surface-container;
+            clicked => { root.go-back(); }
+        }
+
         Text {
             text: view-mode == 0 ? "Categories"
-                : (view-mode == 1 ? active-collection-name : "Category Settings");
+                : (view-mode == 1 ? active-collection-name
+                : (view-mode == 3 ? "Albums" : "Category Settings"));
             color: Theme.on-surface;
             font-size: 20px;
             font-weight: 600;
@@ -214,6 +272,38 @@ export component CategoriesView inherits VerticalLayout {
                         clicked => {
                             root.view-mode = 1;
                             root.open-category(cat.id, cat.name);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── Mode 3: All Folder Albums Cover Grid ──
+    if view-mode == 3: Rectangle {
+        vertical-stretch: 1;
+        alb-scroll := ScrollView {
+            width: parent.width;
+            height: parent.height;
+            horizontal-scrollbar-policy: always-off;
+
+            VerticalLayout {
+                width: alb-scroll.visible-width;
+                alignment: start;
+                spacing: 14px;
+                padding-bottom: bottom-clearance;
+
+                for arow in album-grid-rows: HorizontalLayout {
+                    width: alb-scroll.visible-width;
+                    height: cat-card-w + 46px;
+                    spacing: 12px;
+                    alignment: start;
+                    for alb in arow.items: AlbumGridCard {
+                        card-width: cat-card-w;
+                        alb: alb;
+                        clicked => {
+                            root.view-mode = 1;
+                            root.open-album(alb.id, alb.name);
                         }
                     }
                 }

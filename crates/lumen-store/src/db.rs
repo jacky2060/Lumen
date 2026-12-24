@@ -22,6 +22,15 @@ pub struct AssetUpsert {
     pub last_error: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct FolderAlbum {
+    pub dir_path: String,
+    pub display_name: String,
+    pub asset_count: usize,
+    pub cover_asset: Asset,
+    pub latest_ts: i64,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LibraryStats {
     pub total_assets: usize,
@@ -379,6 +388,91 @@ impl LumenStore {
         Ok(())
     }
 
+    pub fn list_folder_albums(&self) -> Result<Vec<FolderAlbum>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, path, sha256, kind, mime_type, size_bytes, mtime_ms,
+                        width, height, duration_ms, orientation, captured_at,
+                        camera_make, camera_model, gps_lat, gps_lon,
+                        is_favorite, is_corrupt, last_error
+                 FROM assets
+                 ORDER BY COALESCE(captured_at, mtime_ms / 1000) DESC, id DESC",
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map([], row_to_asset)
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+
+        let mut by_dir: std::collections::HashMap<String, FolderAlbum> =
+            std::collections::HashMap::new();
+        for r in rows {
+            let asset = r.map_err(|e| LumenError::Database(e.to_string()))?;
+            let Some(parent) = asset.path.parent() else {
+                continue;
+            };
+            let dir_path = parent.to_string_lossy().into_owned();
+            let ts = asset.captured_at.unwrap_or(asset.mtime_ms / 1000);
+            if let Some(entry) = by_dir.get_mut(&dir_path) {
+                entry.asset_count += 1;
+                if ts > entry.latest_ts {
+                    entry.latest_ts = ts;
+                    entry.cover_asset = asset;
+                }
+            } else {
+                let display_name = parent
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| dir_path.clone());
+                by_dir.insert(
+                    dir_path.clone(),
+                    FolderAlbum {
+                        dir_path,
+                        display_name,
+                        asset_count: 1,
+                        cover_asset: asset,
+                        latest_ts: ts,
+                    },
+                );
+            }
+        }
+        let mut albums: Vec<FolderAlbum> = by_dir.into_values().collect();
+        albums.sort_by(|a, b| {
+            b.latest_ts
+                .cmp(&a.latest_ts)
+                .then_with(|| a.display_name.cmp(&b.display_name))
+                .then_with(|| a.dir_path.cmp(&b.dir_path))
+        });
+        Ok(albums)
+    }
+
+    pub fn list_assets_in_dir(&self, dir_path: &str) -> Result<Vec<Asset>> {
+        let target = Path::new(dir_path);
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, path, sha256, kind, mime_type, size_bytes, mtime_ms,
+                        width, height, duration_ms, orientation, captured_at,
+                        camera_make, camera_model, gps_lat, gps_lon,
+                        is_favorite, is_corrupt, last_error
+                 FROM assets
+                 ORDER BY COALESCE(captured_at, mtime_ms / 1000) DESC, id DESC",
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map([], row_to_asset)
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let mut out = Vec::new();
+        for r in rows {
+            let asset = r.map_err(|e| LumenError::Database(e.to_string()))?;
+            if asset.path.parent() == Some(target) {
+                out.push(asset);
+            }
+        }
+        Ok(out)
+    }
+
     pub fn list_album_assets(&self, album_name_or_id: &str) -> Result<Vec<Asset>> {
         let mut stmt = self
             .conn
@@ -651,5 +745,38 @@ mod tests {
             .unwrap();
         assert_eq!(img_total, 5);
         assert_eq!(imgs.len(), 2);
+    }
+
+    #[test]
+    fn folder_albums_group_by_parent_dir_and_keep_same_names_separate() {
+        let store = LumenStore::open_in_memory().unwrap();
+        let mut a1 = sample_upsert("/home/u/A/Telegram/1.jpg", "h1", 100);
+        a1.mtime_ms = 1_700_000_000_000;
+        let mut a2 = sample_upsert("/home/u/A/Telegram/2.jpg", "h2", 100);
+        a2.mtime_ms = 1_700_000_050_000;
+        let mut b1 = sample_upsert("/home/u/B/Telegram/3.jpg", "h3", 100);
+        b1.mtime_ms = 1_700_000_100_000;
+        let mut c1 = sample_upsert("/home/u/Pics/Nested/Sub/4.jpg", "h4", 100);
+        c1.mtime_ms = 1_700_000_010_000;
+
+        store.upsert_asset(&a1).unwrap();
+        store.upsert_asset(&a2).unwrap();
+        store.upsert_asset(&b1).unwrap();
+        store.upsert_asset(&c1).unwrap();
+
+        let albums = store.list_folder_albums().unwrap();
+        assert_eq!(albums.len(), 3);
+        // Most recently modified first: B/Telegram, A/Telegram, Nested/Sub.
+        assert_eq!(albums[0].dir_path, "/home/u/B/Telegram");
+        assert_eq!(albums[0].display_name, "Telegram");
+        assert_eq!(albums[0].asset_count, 1);
+        assert_eq!(albums[1].dir_path, "/home/u/A/Telegram");
+        assert_eq!(albums[1].display_name, "Telegram");
+        assert_eq!(albums[1].asset_count, 2);
+        assert_eq!(albums[1].cover_asset.path, PathBuf::from("/home/u/A/Telegram/2.jpg"));
+        assert_eq!(albums[2].display_name, "Sub");
+
+        assert_eq!(store.list_assets_in_dir("/home/u/A/Telegram").unwrap().len(), 2);
+        assert_eq!(store.list_assets_in_dir("/home/u/A").unwrap().len(), 0);
     }
 }
