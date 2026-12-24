@@ -1,0 +1,21 @@
+[package]
+name = "lumen-android"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "lumen_android"
+crate-type = ["cdylib"]
+
+[dependencies]
+image.workspace = true
+jni = "0.21"
+lumen-core.workspace = true
+lumen-media.workspace = true
+lumen-ml-ort = { path = "../../crates/lumen-ml-ort", default-features = false, features = ["xnnpack", "load-dynamic"] }
+lumen-ui = { path = "../../crates/lumen-ui", default-features = false, features = ["android"] }
+parking_lot.workspace = true
+slint = { workspace = true, features = ["backend-android-activity-06", "renderer-femtovg"] }
+tracing.workspace = true

@@ -8,6 +8,8 @@ import { M3Button, M3IconButton } from "../components/primitives.slint";
 /// wheel/pinch zoom + drag-pan, video/corrupt fallback, and floating rounded pills.
 export component ViewerOverlay inherits Rectangle {
     in property <bool> is-compact: false;
+    in property <length> safe-top: 0px;
+    in property <length> safe-bottom: 0px;
     in property <int> asset-id: -1;
     in property <string> filename: "";
     in property <string> path: "";
@@ -237,7 +239,7 @@ export component ViewerOverlay inherits Rectangle {
         // Floating rounded top bar
         Rectangle {
             x: 12px;
-            y: 12px;
+            y: 12px + root.safe-top;
             width: parent.width - 24px;
             height: 50px;
             border-radius: Theme.radius-pill;
@@ -290,7 +292,7 @@ export component ViewerOverlay inherits Rectangle {
         // Scrollable barcode chips + metadata info card
         VerticalLayout {
             x: 16px;
-            y: parent.height - self.height - 84px;
+            y: parent.height - self.height - 84px - root.safe-bottom;
             width: parent.width - 32px;
             spacing: 6px;
             alignment: end;
@@ -380,7 +382,7 @@ export component ViewerOverlay inherits Rectangle {
             width: Math.min(parent.width - 24px, 348px);
             height: 54px;
             x: (parent.width - self.width) / 2;
-            y: parent.height - self.height - 16px;
+            y: parent.height - self.height - 16px - root.safe-bottom;
             border-radius: Theme.radius-pill;
             background: Theme.viewer-pill;
             border-width: 1px;

@@ -7,6 +7,8 @@ import { AssetGrid } from "../components/asset_grid.slint";
 
 export component TimelineView inherits VerticalLayout {
     in property <bool> is-compact: false;
+    in property <bool> is-android: false;
+    in property <bool> media-permission-granted: true;
     in property <length> available-width: 800px;
     in property <length> bottom-clearance: 12px;
     in property <[AssetTile]> assets;
@@ -30,6 +32,7 @@ export component TimelineView inherits VerticalLayout {
     callback run-scan-now();
     callback add-watched-dir(string);
     callback browse-watched-dir();
+    callback request-media-permission();
 
     property <length> pad: is-compact ? 8px : 16px;
     property <length> grid-inner-width: Math.max(180px, available-width - pad * 2);
@@ -153,15 +156,26 @@ export component TimelineView inherits VerticalLayout {
                 horizontal-alignment: center;
             }
             Text {
-                text: timeline-filter == 0
-                    ? "Add a watched folder below or in Models & Setup, then refresh."
-                    : "Try switching back to All to view your library.";
+                text: is-android && !media-permission-granted
+                    ? "Grant photos & videos access so Lumen can index your gallery."
+                    : (timeline-filter == 0
+                        ? "Add a watched folder below or in Models & Setup, then refresh."
+                        : "Try switching back to All to view your library.");
                 color: Theme.on-surface-variant;
                 font-size: 12px;
                 wrap: word-wrap;
                 horizontal-alignment: center;
             }
-            if timeline-filter == 0 && !is-compact: HorizontalLayout {
+            if is-android && !media-permission-granted: HorizontalLayout {
+                alignment: center;
+                M3Button {
+                    btn-height: 40px;
+                    variant: 1;
+                    text: "Grant Media Access";
+                    clicked => { root.request-media-permission(); }
+                }
+            }
+            if (!is-android || media-permission-granted) && timeline-filter == 0 && !is-compact: HorizontalLayout {
                 alignment: center;
                 spacing: 8px;
                 M3TextField {
@@ -173,7 +187,7 @@ export component TimelineView inherits VerticalLayout {
                 M3Button { btn-height: 38px; variant: 1; text: "Add Folder"; clicked => { root.add-watched-dir(root.new-watched-dir); } }
                 M3Button { btn-height: 38px; variant: 2; text: "Browse..."; clicked => { root.browse-watched-dir(); } }
             }
-            if timeline-filter == 0 && is-compact: VerticalLayout {
+            if (!is-android || media-permission-granted) && timeline-filter == 0 && is-compact: VerticalLayout {
                 spacing: 8px;
                 M3TextField {
                     placeholder-text: "/home/user/Pictures";

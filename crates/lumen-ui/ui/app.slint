@@ -51,12 +51,22 @@ export component MainWindow inherits Window {
     background: Theme.surface;
     default-font-size: 13px;
 
+    // Mobile safe-area & platform state (all 0px / false on desktop)
+    in-out property <bool> is-android: false;
+    in-out property <bool> media-permission-granted: true;
+    in-out property <length> safe-top: 0px;
+    in-out property <length> safe-bottom: 0px;
+    in-out property <length> safe-left: 0px;
+    in-out property <length> safe-right: 0px;
+    in-out property <length> ime-bottom: 0px;
+
     // Adaptive M3 Window Size Classes
     property <bool> is-compact: root.width < Theme.compact-max;
     property <bool> is-expanded: root.width >= Theme.medium-max;
     property <length> active-rail-width: is-compact ? 0px : (is-expanded ? Theme.rail-expanded-width : Theme.rail-medium-width);
-    property <length> content-width: Math.max(240px, root.width - active-rail-width);
-    property <length> bottom-clearance: is-compact ? Theme.bottom-nav-clearance : 12px;
+    property <length> content-width: Math.max(240px, root.width - active-rail-width - safe-left - safe-right);
+    property <length> active-bottom-inset: Math.max(safe-bottom, ime-bottom);
+    property <length> bottom-clearance: is-compact ? (Theme.bottom-nav-clearance + active-bottom-inset) : (12px + active-bottom-inset);
 
     // Theme mode (0=System, 1=Dark, 2=Light, 3=AMOLED) synced with Theme.mode
     in-out property <int> theme-mode: 0;
@@ -227,6 +237,7 @@ export component MainWindow inherits Window {
     callback clear-search();
     callback open-viewer(int);
     callback close-viewer();
+    callback request-media-permission();
     callback viewer-prev();
     callback viewer-next();
     callback viewer-copy-image(int);
@@ -273,11 +284,40 @@ export component MainWindow inherits Window {
     callback save-handover-config(string, string, bool, bool);
     callback test-handover();
 
+    // Hierarchical Android back-button handler: returns true if consumed, false to exit app.
+    public function handle-back() -> bool {
+        if root.confirm-open {
+            root.confirm-open = false;
+            return true;
+        }
+        if root.viewer-open {
+            root.close-viewer();
+            return true;
+        }
+        if root.active-tab == 2 && root.people-view-mode != 0 {
+            root.people-view-mode = 0;
+            return true;
+        }
+        if root.active-tab == 3 && root.categories-view-mode != 0 {
+            root.categories-view-mode = 0;
+            return true;
+        }
+        if root.active-tab == 2 || root.active-tab == 3 || root.active-tab == 4 || root.active-tab == 5 {
+            root.active-tab = 6;
+            return true;
+        }
+        if root.active-tab == 1 || root.active-tab == 6 {
+            root.active-tab = 0;
+            return true;
+        }
+        return false;
+    }
+
     HorizontalLayout {
-        x: 0;
-        y: 0;
-        width: parent.width;
-        height: parent.height;
+        x: root.safe-left;
+        y: root.safe-top;
+        width: parent.width - root.safe-left - root.safe-right;
+        height: parent.height - root.safe-top - root.safe-bottom;
         // Medium (icon) / Expanded (full) M3 Navigation Rail
         if !is-compact: NavRail {
             expanded: is-expanded;
@@ -422,6 +462,8 @@ export component MainWindow inherits Window {
                     height: parent.height;
                     scroll-y <=> root.timeline-scroll-y;
                     is-compact: root.is-compact;
+                    is-android: root.is-android;
+                    media-permission-granted: root.media-permission-granted;
                     available-width: root.content-width;
                     bottom-clearance: root.bottom-clearance;
                     assets: root.assets;
@@ -443,6 +485,7 @@ export component MainWindow inherits Window {
                     run-scan-now => { root.run-scan-now(); }
                     add-watched-dir(d) => { root.add-watched-dir(d); }
                     browse-watched-dir => { root.browse-watched-dir(); }
+                    request-media-permission => { root.request-media-permission(); }
                 }
 
                 if active-tab == 1: SearchView {
@@ -606,6 +649,7 @@ export component MainWindow inherits Window {
                     scroll-y <=> root.settings-scroll-y;
                     is-compact: root.is-compact;
                     is-expanded: root.is-expanded;
+                    is-android: root.is-android;
                     bottom-clearance: root.bottom-clearance;
                     watcher-status: root.watcher-status;
                     watched-dirs: root.watched-dirs;
@@ -726,7 +770,7 @@ export component MainWindow inherits Window {
     // ReFra-style floating bottom pill + circular Search FAB (Compact screens only)
     if is-compact && !viewer-open: FloatingBottomNav {
         x: (parent.width - self.width) / 2;
-        y: parent.height - self.height - 14px;
+        y: parent.height - self.height - 14px - root.active-bottom-inset;
         width: 246px;
         active-tab: root.active-tab;
         navigate(tab) => {
@@ -744,6 +788,8 @@ export component MainWindow inherits Window {
         width: parent.width;
         height: parent.height;
         is-compact: root.is-compact;
+        safe-top: root.safe-top;
+        safe-bottom: root.safe-bottom;
         asset-id: root.viewer-asset-id;
         filename: root.viewer-filename;
         path: root.viewer-path;

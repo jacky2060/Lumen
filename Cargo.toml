@@ -10,6 +10,18 @@ members = [
     "crates/lumen-indexer",
     "crates/lumen-ui",
     "apps/desktop",
+    "apps/android",
+]
+default-members = [
+    "crates/lumen-core",
+    "crates/lumen-media",
+    "crates/lumen-store",
+    "crates/lumen-ml-api",
+    "crates/lumen-ml-preprocess",
+    "crates/lumen-ml-ort",
+    "crates/lumen-indexer",
+    "crates/lumen-ui",
+    "apps/desktop",
 ]
 
 [workspace.package]

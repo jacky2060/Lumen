@@ -504,7 +504,15 @@ pub fn init_ui(
     });
 
     // Populate initial settings fields.
+    window.set_is_android(ctx.bridge.is_android());
+    window.set_media_permission_granted(ctx.bridge.has_media_permission());
     window.set_theme_mode(theme_to_idx(config.theme_mode));
+    {
+        let c = ctx.clone();
+        window.on_request_media_permission(move || {
+            c.bridge.request_media_permission();
+        });
+    }
     window.set_watched_dirs(dirs_model(&config.watched_dirs));
     window.set_active_engine_index(engine_to_idx(config.active_search_engine));
     window.set_selected_face_id(config.active_face_model.clone().into());
@@ -1695,7 +1703,7 @@ pub fn shutdown_ui(ctx: &Arc<UiContext>) {
     ctx.scan_cancel.lock().store(true, Ordering::Relaxed);
 }
 
-fn refresh_all_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
+pub fn refresh_all_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
     refresh_timeline_async(weak.clone(), ctx.clone());
     refresh_dupes_async(weak.clone(), ctx.clone());
     thread::spawn(move || {
@@ -2217,7 +2225,7 @@ fn dirs_model(dirs: &[PathBuf]) -> ModelRc<slint::SharedString> {
     ModelRc::from(Rc::new(VecModel::from(items)))
 }
 
-fn add_watched_dir_impl(weak: &slint::Weak<MainWindow>, ctx: &Arc<UiContext>, raw: &str) {
+pub fn add_watched_dir_impl(weak: &slint::Weak<MainWindow>, ctx: &Arc<UiContext>, raw: &str) {
     if raw.is_empty() {
         set_status(weak, "Enter a directory path first".into());
         return;
@@ -2407,7 +2415,7 @@ fn start_single_ai_phase(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>, kin
     });
 }
 
-fn start_background_scan_all(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>, is_startup: bool) {
+pub fn start_background_scan_all(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>, is_startup: bool) {
     if ctx
         .scan_running
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
