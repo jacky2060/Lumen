@@ -293,12 +293,13 @@ export component SearchView inherits VerticalLayout {
                         x: 4px;
                         y: parent.height - 20px;
                         height: 16px;
-                        width: Math.min(parent.width - 8px, s-ta.has-hover ? 148px : 72px);
+                        width: Math.min(parent.width - 8px, badge-lbl.preferred-width + 10px);
                         border-radius: 4px;
                         background: #0b0c10c4;
-                        Text {
+                        badge-lbl := Text {
                             x: 5px;
                             width: parent.width - 10px;
+                            height: parent.height;
                             text: s-ta.has-hover
                                 ? (hit.score-label != "" ? hit.channels + " • " + hit.score-label : hit.channels)
                                 : hit.channels;

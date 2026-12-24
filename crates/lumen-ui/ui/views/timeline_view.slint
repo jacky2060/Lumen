@@ -184,8 +184,8 @@ export component TimelineView inherits VerticalLayout {
                     text <=> root.new-watched-dir;
                     accepted => { root.add-watched-dir(root.new-watched-dir); }
                 }
-                M3Button { btn-height: 38px; variant: 1; text: "Add Folder"; clicked => { root.add-watched-dir(root.new-watched-dir); } }
                 M3Button { btn-height: 38px; variant: 2; text: "Browse..."; clicked => { root.browse-watched-dir(); } }
+                M3Button { btn-height: 38px; variant: 1; text: "Add Folder"; clicked => { root.add-watched-dir(root.new-watched-dir); } }
             }
             if (!is-android || media-permission-granted) && timeline-filter == 0 && is-compact: VerticalLayout {
                 spacing: 8px;
@@ -197,8 +197,8 @@ export component TimelineView inherits VerticalLayout {
                 HorizontalLayout {
                     alignment: center;
                     spacing: 8px;
-                    M3Button { btn-height: 36px; variant: 1; text: "Add Folder"; clicked => { root.add-watched-dir(root.new-watched-dir); } }
                     M3Button { btn-height: 36px; variant: 2; text: "Browse..."; clicked => { root.browse-watched-dir(); } }
+                    M3Button { btn-height: 36px; variant: 1; text: "Add Folder"; clicked => { root.add-watched-dir(root.new-watched-dir); } }
                 }
             }
         }

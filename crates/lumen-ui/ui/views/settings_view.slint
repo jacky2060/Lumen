@@ -74,6 +74,7 @@ component TaskModelRow inherits Rectangle {
             }
             if is-compact: HorizontalLayout {
                 alignment: start;
+                spacing: 6px;
                 Rectangle {
                     width: 68px;
                     height: 18px;
@@ -88,7 +89,24 @@ component TaskModelRow inherits Rectangle {
                         vertical-alignment: center;
                     }
                 }
+                if model.size-label != "": Text {
+                    text: model.size-label;
+                    color: Theme.on-surface-variant;
+                    font-size: 10px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                }
             }
+        }
+
+        if !is-compact && model.size-label != "": Text {
+            text: model.size-label;
+            color: Theme.on-surface-variant;
+            font-size: 11px;
+            font-weight: 500;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            min-width: 56px;
         }
 
         if !is-compact: Rectangle {
@@ -295,8 +313,8 @@ export component SettingsView inherits Rectangle {
                             text <=> root.new-watched-dir;
                             accepted => { root.add-watched-dir(root.new-watched-dir); }
                         }
-                        M3Button { btn-height: 38px; variant: 0; text: "Add Folder"; clicked => { root.add-watched-dir(root.new-watched-dir); } }
                         M3Button { btn-height: 38px; variant: 2; text: "Browse..."; clicked => { root.browse-watched-dir(); } }
+                        M3Button { btn-height: 38px; variant: 0; text: "Add Folder"; clicked => { root.add-watched-dir(root.new-watched-dir); } }
                     }
                     if is-compact: VerticalLayout {
                         spacing: 8px;
@@ -307,8 +325,8 @@ export component SettingsView inherits Rectangle {
                         }
                         HorizontalLayout {
                             spacing: 8px;
-                            M3Button { horizontal-stretch: 1; btn-height: 36px; variant: 0; text: "Add Folder"; clicked => { root.add-watched-dir(root.new-watched-dir); } }
                             M3Button { horizontal-stretch: 1; btn-height: 36px; variant: 2; text: "Browse..."; clicked => { root.browse-watched-dir(); } }
+                            M3Button { horizontal-stretch: 1; btn-height: 36px; variant: 0; text: "Add Folder"; clicked => { root.add-watched-dir(root.new-watched-dir); } }
                         }
                     }
 

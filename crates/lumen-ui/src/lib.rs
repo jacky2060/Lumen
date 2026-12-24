@@ -1783,12 +1783,23 @@ pub fn refresh_all_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
                                 "siglip2-naflex-base-int8" => 4,
                                 _ => -1,
                             };
+                            let total_bytes: u64 = g
+                                .artifacts
+                                .iter()
+                                .filter_map(|a| a.size_bytes)
+                                .sum();
+                            let size_label = if total_bytes > 0 {
+                                format_bytes(total_bytes)
+                            } else {
+                                String::new()
+                            };
                             ModelRow {
                                 id: g.id.clone().into(),
                                 display_name: g.display_name.clone().into(),
                                 description: g.description.clone().into(),
                                 category: g.category.clone().into(),
                                 revision_tag: g.revision_tag.clone().into(),
+                                size_label: size_label.into(),
                                 installed: mgr.is_group_ready(&g.id),
                                 is_local_only: g.artifacts.iter().all(|a| a.url.is_none()),
                                 engine_index,
