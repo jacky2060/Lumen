@@ -320,19 +320,42 @@ pub fn extract_db_boxes(
 }
 
 /// Top-to-bottom line order, left-to-right within the same visual row.
+/// Uses strict total-order sorts + row bucketing (never violates `slice::sort_by` transitivity).
 pub fn sort_boxes_reading_order(boxes: &mut [DbTextBox]) {
+    if boxes.len() <= 1 {
+        return;
+    }
     boxes.sort_by(|a, b| {
         let ay = (a.top + a.bottom) * 0.5;
         let by = (b.top + b.bottom) * 0.5;
-        let row_tol = ((a.bottom - a.top).max(b.bottom - b.top)) * 0.5;
-        if (ay - by).abs() <= row_tol {
-            a.left
-                .partial_cmp(&b.left)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        } else {
-            ay.partial_cmp(&by).unwrap_or(std::cmp::Ordering::Equal)
-        }
+        ay.total_cmp(&by).then_with(|| a.left.total_cmp(&b.left))
     });
+
+    let mut rows: Vec<(f32, f32, Vec<DbTextBox>)> = Vec::new();
+    for b in boxes.iter().copied() {
+        let by = (b.top + b.bottom) * 0.5;
+        let bh = (b.bottom - b.top).max(0.0);
+        if let Some((row_y, row_h, items)) = rows.last_mut() {
+            let tol = row_h.max(bh) * 0.5;
+            if (by - *row_y).abs() <= tol {
+                let n = items.len() as f32;
+                *row_y = (*row_y * n + by) / (n + 1.0);
+                *row_h = row_h.max(bh);
+                items.push(b);
+                continue;
+            }
+        }
+        rows.push((by, bh, vec![b]));
+    }
+
+    let mut idx = 0usize;
+    for (_, _, mut items) in rows {
+        items.sort_by(|a, b| a.left.total_cmp(&b.left).then_with(|| a.top.total_cmp(&b.top)));
+        for b in items {
+            boxes[idx] = b;
+            idx += 1;
+        }
+    }
 }
 
 /// Greedy CTC decoder returning `(text, mean_confidence)`.
@@ -411,5 +434,30 @@ mod tests {
         let (text, conf) = ctc_greedy_decode(&logits, 4, 3, &dict);
         assert_eq!(text, "HI");
         assert!(conf > 0.85);
+    }
+
+    #[test]
+    fn sort_boxes_reading_order_never_panics_on_overlapping_rows() {
+        // Construct overlapping vertical bands that break naive pairwise tolerance comparators
+        // (>= 20 items to trigger Rust driftsort/smallsort total-order validation).
+        let mut boxes = vec![
+            DbTextBox { left: 0.6, top: 0.10, right: 0.8, bottom: 0.16, score: 0.9 },
+            DbTextBox { left: 0.1, top: 0.12, right: 0.3, bottom: 0.18, score: 0.9 },
+            DbTextBox { left: 0.4, top: 0.15, right: 0.5, bottom: 0.21, score: 0.9 },
+            DbTextBox { left: 0.2, top: 0.50, right: 0.4, bottom: 0.55, score: 0.9 },
+            DbTextBox { left: 0.05, top: 0.51, right: 0.18, bottom: 0.56, score: 0.9 },
+        ];
+        for i in 0..24 {
+            let y = 0.05 + (i as f32) * 0.015;
+            boxes.push(DbTextBox {
+                left: ((i * 7) % 10) as f32 * 0.08,
+                top: y,
+                right: ((i * 7) % 10) as f32 * 0.08 + 0.12,
+                bottom: y + 0.05,
+                score: 0.85,
+            });
+        }
+        sort_boxes_reading_order(&mut boxes);
+        assert_eq!(boxes.len(), 29);
     }
 }
