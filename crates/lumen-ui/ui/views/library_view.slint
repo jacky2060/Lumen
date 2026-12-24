@@ -12,7 +12,7 @@ component LibraryTile inherits Rectangle {
     in property <color> badge-fg: Theme.on-secondary-container;
     callback clicked;
 
-    height: 98px;
+    height: 108px;
     vertical-stretch: 0;
     border-radius: Theme.radius-lg;
     background: lta.pressed ? Theme.surface-container-highest : (lta.has-hover ? Theme.surface-container-high : Theme.surface-container);
@@ -239,7 +239,7 @@ export component LibraryView inherits Rectangle {
             // Wide desktop: all 5 shortcut cards in ONE full-width row (exact widths, zero collapse)
             if five-across: Rectangle {
                 width: inner-width;
-                height: 98px;
+                height: 108px;
                 HorizontalLayout {
                     width: parent.width;
                     height: parent.height;
@@ -292,7 +292,7 @@ export component LibraryView inherits Rectangle {
                 spacing: tile-gap;
                 HorizontalLayout {
                     width: inner-width;
-                    height: 98px;
+                    height: 108px;
                     spacing: tile-gap;
                     LibraryTile { width: tile-w-3; icon: Icons.heart-filled; title: "Favorites"; subtitle: favorite-count + " items"; badge-bg: Theme.error-container; badge-fg: Theme.on-error-container; clicked => { root.open-favorites(); } }
                     LibraryTile { width: tile-w-3; icon: Icons.people; title: "People"; subtitle: people-count + " clustered"; clicked => { root.navigate(2); } }
@@ -300,7 +300,7 @@ export component LibraryView inherits Rectangle {
                 }
                 HorizontalLayout {
                     width: inner-width;
-                    height: 98px;
+                    height: 108px;
                     spacing: tile-gap;
                     LibraryTile { width: tile-w-2; icon: Icons.copy; title: "Duplicates"; subtitle: duplicate-count + " groups"; clicked => { root.navigate(4); } }
                     LibraryTile { width: tile-w-2; icon: Icons.settings; title: "Models & Setup"; subtitle: index-coverage-text; badge-bg: Theme.primary-container; badge-fg: Theme.on-primary-container; clicked => { root.navigate(5); } }
@@ -313,21 +313,21 @@ export component LibraryView inherits Rectangle {
                 spacing: tile-gap;
                 HorizontalLayout {
                     width: inner-width;
-                    height: 94px;
+                    height: 106px;
                     spacing: tile-gap;
-                    LibraryTile { width: tile-w-2; icon: Icons.heart-filled; title: "Favorites"; subtitle: favorite-count + " items"; badge-bg: Theme.error-container; badge-fg: Theme.on-error-container; clicked => { root.open-favorites(); } }
-                    LibraryTile { width: tile-w-2; icon: Icons.people; title: "People"; subtitle: people-count + " clustered"; clicked => { root.navigate(2); } }
+                    LibraryTile { height: 106px; width: tile-w-2; icon: Icons.heart-filled; title: "Favorites"; subtitle: favorite-count + " items"; badge-bg: Theme.error-container; badge-fg: Theme.on-error-container; clicked => { root.open-favorites(); } }
+                    LibraryTile { height: 106px; width: tile-w-2; icon: Icons.people; title: "People"; subtitle: people-count + " clustered"; clicked => { root.navigate(2); } }
                 }
                 HorizontalLayout {
                     width: inner-width;
-                    height: 94px;
+                    height: 106px;
                     spacing: tile-gap;
-                    LibraryTile { width: tile-w-2; icon: Icons.tag; title: "Categories"; subtitle: category-count + " categories"; clicked => { root.open-all-categories(); } }
-                    LibraryTile { width: tile-w-2; icon: Icons.copy; title: "Duplicates"; subtitle: duplicate-count + " groups"; clicked => { root.navigate(4); } }
+                    LibraryTile { height: 106px; width: tile-w-2; icon: Icons.tag; title: "Categories"; subtitle: category-count + " categories"; clicked => { root.open-all-categories(); } }
+                    LibraryTile { height: 106px; width: tile-w-2; icon: Icons.copy; title: "Duplicates"; subtitle: duplicate-count + " groups"; clicked => { root.navigate(4); } }
                 }
                 LibraryTile {
                     width: inner-width;
-                    height: 86px;
+                    height: 106px;
                     icon: Icons.settings;
                     title: "Models & Setup";
                     subtitle: index-coverage-text;
