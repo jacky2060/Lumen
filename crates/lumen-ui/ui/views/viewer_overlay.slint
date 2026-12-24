@@ -1,217 +1,389 @@
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { Icons } from "../icons.slint";
 import { BarcodeChip } from "../types.slint";
-import { M3IconButton } from "../components/primitives.slint";
+import { M3Button, M3IconButton } from "../components/primitives.slint";
 
-/// ReFra-style full-screen Viewer overlay with floating rounded top bar & bottom action pill.
+/// ReFra-style full-screen Viewer overlay with FocusScope keyboard shortcuts,
+/// wheel/pinch zoom + drag-pan, video/corrupt fallback, and floating rounded pills.
 export component ViewerOverlay inherits Rectangle {
     in property <bool> is-compact: false;
     in property <int> asset-id: -1;
     in property <string> filename: "";
+    in property <string> path: "";
     in property <string> meta: "";
     in property <bool> favorite: false;
+    in property <bool> is-video: false;
+    in property <bool> is-corrupt: false;
+    in property <bool> can-prev: true;
+    in property <bool> can-next: true;
+    in property <bool> in-category: false;
     in property <bool> has-image: false;
     in property <image> preview;
+    in property <bool> has-fallback-thumb: false;
+    in property <image> fallback-thumb;
     in property <[BarcodeChip]> barcodes;
     in-out property <float> scale: 1.0;
     in-out property <angle> rotation: 0deg;
+    in-out property <length> pan-x: 0px;
+    in-out property <length> pan-y: 0px;
 
     property <bool> show-info: false;
     property <float> gesture-base-scale: 1.0;
     property <angle> gesture-base-rotation: 0deg;
+    property <length> drag-start-pan-x: 0px;
+    property <length> drag-start-pan-y: 0px;
 
     callback close();
     callback prev();
     callback next();
     callback toggle-favorite(int);
-    callback trash(int);
+    callback request-trash(int, string);
+    callback open-external(string);
+    callback exclude-from-category(int);
+
+    function reset-transform() {
+        root.scale = 1.0;
+        root.rotation = 0deg;
+        root.pan-x = 0px;
+        root.pan-y = 0px;
+    }
+
+    init => {
+        focus-scope.focus();
+    }
+
+    changed asset-id => {
+        root.reset-transform();
+        focus-scope.focus();
+    }
 
     background: Theme.viewer-bg;
 
-    // Modal event sink: prevents background grids from scrolling or clicking through.
-    TouchArea {
+    focus-scope := FocusScope {
         width: 100%;
         height: 100%;
-        scroll-event(_event) => { return accept; }
-    }
 
-    // Image viewport (edge-to-edge)
-    Rectangle {
-        width: 100%;
-        height: 100%;
-        clip: true;
-
-        if has-image: Image {
-            width: parent.width * scale;
-            height: parent.height * scale;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            source: preview;
-            image-fit: contain;
-            transform-rotation: rotation;
-        }
-
-        TouchArea {
-            width: 100%;
-            height: 100%;
-            scroll-event(event) => {
-                if event.delta-y > 0px {
-                    root.scale = Math.min(8.0, root.scale * 1.12);
-                } else if event.delta-y < 0px {
-                    root.scale = Math.max(0.5, root.scale / 1.12);
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.close();
+                return accept;
+            }
+            if event.text == Key.LeftArrow && root.can-prev {
+                root.prev();
+                return accept;
+            }
+            if event.text == Key.RightArrow && root.can-next {
+                root.next();
+                return accept;
+            }
+            if event.text == "f" || event.text == "F" {
+                root.toggle-favorite(root.asset-id);
+                return accept;
+            }
+            if event.text == "i" || event.text == "I" {
+                root.show-info = !root.show-info;
+                return accept;
+            }
+            if event.text == Key.Delete {
+                root.request-trash(root.asset-id, root.filename);
+                return accept;
+            }
+            if event.text == "+" || event.text == "=" {
+                root.scale = Math.min(8.0, root.scale * 1.2);
+                return accept;
+            }
+            if event.text == "-" || event.text == "_" {
+                root.scale = Math.max(0.5, root.scale / 1.2);
+                if root.scale <= 1.01 {
+                    root.pan-x = 0px;
+                    root.pan-y = 0px;
                 }
                 return accept;
             }
+            if event.text == "0" {
+                root.reset-transform();
+                return accept;
+            }
+            return reject;
         }
 
-        ScaleRotateGestureHandler {
+        // Modal event sink: prevents background grids from scrolling or clicking through.
+        TouchArea {
             width: 100%;
             height: 100%;
-            started => {
-                root.gesture-base-scale = root.scale;
-                root.gesture-base-rotation = root.rotation;
+            scroll-event(_event) => { return accept; }
+        }
+
+        // Edge-to-edge media viewport
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            clip: true;
+
+            if has-image: Image {
+                width: parent.width * scale;
+                height: parent.height * scale;
+                x: (parent.width - self.width) / 2 + pan-x;
+                y: (parent.height - self.height) / 2 + pan-y;
+                source: preview;
+                image-fit: ImageFit.contain;
+                transform-rotation: rotation;
             }
-            updated => {
-                root.scale = Math.max(0.5, Math.min(8.0, root.gesture-base-scale * self.scale));
-                root.rotation = root.gesture-base-rotation + self.rotation;
+
+            // Video / corrupt-image fallback with thumbnail + Open externally button
+            if !has-image: Rectangle {
+                width: 100%;
+                height: 100%;
+
+                if has-fallback-thumb: Image {
+                    width: Math.min(parent.width * 0.8, 720px);
+                    height: Math.min(parent.height * 0.7, 520px);
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    source: fallback-thumb;
+                    image-fit: ImageFit.contain;
+                    opacity: 0.78;
+                }
+
+                Rectangle {
+                    width: 240px;
+                    height: fallback-col.preferred-height;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: Theme.radius-lg;
+                    background: Theme.viewer-pill;
+                    border-width: 1px;
+                    border-color: #ffffff22;
+
+                    fallback-col := VerticalLayout {
+                        padding: 16px;
+                        spacing: 10px;
+                        alignment: center;
+                        Text {
+                            text: is-video ? "Video preview" : (is-corrupt ? "Corrupt or unreadable image" : "Preview unavailable");
+                            color: Theme.viewer-ink;
+                            font-size: 13px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                        if path != "": M3Button {
+                            btn-height: 34px;
+                            variant: 1;
+                            text: "Open externally";
+                            clicked => { root.open-external(root.path); }
+                        }
+                    }
+                }
+            }
+
+            // Wheel zoom + drag-to-pan when zoomed in
+            pan-ta := TouchArea {
+                width: 100%;
+                height: 100%;
+                enabled: has-image;
+                mouse-cursor: scale > 1.01 ? (self.pressed ? grabbing : grab) : default;
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down {
+                        root.drag-start-pan-x = root.pan-x;
+                        root.drag-start-pan-y = root.pan-y;
+                    }
+                }
+                moved => {
+                    if self.pressed && root.scale > 1.01 {
+                        root.pan-x = root.drag-start-pan-x + (self.mouse-x - self.pressed-x);
+                        root.pan-y = root.drag-start-pan-y + (self.mouse-y - self.pressed-y);
+                    }
+                }
+                scroll-event(event) => {
+                    if event.delta-y > 0px {
+                        root.scale = Math.min(8.0, root.scale * 1.12);
+                    } else if event.delta-y < 0px {
+                        root.scale = Math.max(0.5, root.scale / 1.12);
+                        if root.scale <= 1.01 {
+                            root.pan-x = 0px;
+                            root.pan-y = 0px;
+                        }
+                    }
+                    return accept;
+                }
+            }
+
+            ScaleRotateGestureHandler {
+                width: 100%;
+                height: 100%;
+                started => {
+                    root.gesture-base-scale = root.scale;
+                    root.gesture-base-rotation = root.rotation;
+                }
+                updated => {
+                    root.scale = Math.max(0.5, Math.min(8.0, root.gesture-base-scale * self.scale));
+                    root.rotation = root.gesture-base-rotation + self.rotation;
+                }
             }
         }
-    }
 
-    // Floating rounded top bar
-    Rectangle {
-        x: 12px;
-        y: 12px;
-        width: parent.width - 24px;
-        height: 50px;
-        border-radius: Theme.radius-pill;
-        background: Theme.viewer-pill;
+        // Floating rounded top bar
+        Rectangle {
+            x: 12px;
+            y: 12px;
+            width: parent.width - 24px;
+            height: 50px;
+            border-radius: Theme.radius-pill;
+            background: Theme.viewer-pill;
 
-        HorizontalLayout {
-            y: (parent.height - self.height) / 2;
-            width: parent.width;
-            height: 38px;
-            padding-left: 6px;
-            padding-right: 6px;
-            spacing: 6px;
-            M3IconButton {
-                size: 38px;
-                icon: Icons.arrow-back;
-                tint: Theme.viewer-ink;
-                clicked => { root.close(); }
-            }
-            Text {
-                text: filename;
-                color: Theme.viewer-ink;
-                font-size: 14px;
-                font-weight: 500;
-                horizontal-stretch: 1;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-            M3IconButton {
-                size: 38px;
-                icon: Icons.reset;
-                tint: Theme.viewer-ink;
-                clicked => { root.scale = 1.0; root.rotation = 0deg; }
-            }
-            M3IconButton {
-                size: 38px;
-                icon: Icons.info;
-                tint: show-info ? Theme.primary : Theme.viewer-ink;
-                clicked => { root.show-info = !root.show-info; }
+            HorizontalLayout {
+                y: (parent.height - self.height) / 2;
+                width: parent.width;
+                height: 38px;
+                padding-left: 6px;
+                padding-right: 6px;
+                spacing: 6px;
+                M3IconButton {
+                    size: 38px;
+                    icon: Icons.arrow-back;
+                    tint: Theme.viewer-ink;
+                    clicked => { root.close(); }
+                }
+                Text {
+                    text: filename;
+                    color: Theme.viewer-ink;
+                    font-size: 14px;
+                    font-weight: 500;
+                    horizontal-stretch: 1;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if in-category: M3Button {
+                    btn-height: 32px;
+                    variant: 2;
+                    text: is-compact ? "Exclude" : "Remove from category";
+                    clicked => { root.exclude-from-category(root.asset-id); }
+                }
+                M3IconButton {
+                    size: 38px;
+                    icon: Icons.reset;
+                    tint: Theme.viewer-ink;
+                    clicked => { root.reset-transform(); }
+                }
+                M3IconButton {
+                    size: 38px;
+                    icon: Icons.info;
+                    tint: show-info ? Theme.primary : Theme.viewer-ink;
+                    clicked => { root.show-info = !root.show-info; }
+                }
             }
         }
-    }
 
-    // Optional metadata info card & detected barcode chips
-    VerticalLayout {
-        x: 16px;
-        y: parent.height - self.height - 84px;
-        width: parent.width - 32px;
-        spacing: 6px;
-        alignment: end;
-
-        if barcodes.length > 0: HorizontalLayout {
-            alignment: center;
+        // Scrollable barcode chips + metadata info card
+        VerticalLayout {
+            x: 16px;
+            y: parent.height - self.height - 84px;
+            width: parent.width - 32px;
             spacing: 6px;
-            for chip in barcodes: Rectangle {
-                height: 28px;
-                background: Theme.primary-container;
-                border-radius: Theme.radius-pill;
+            alignment: end;
+
+            if barcodes.length > 0: ScrollView {
+                height: 34px;
+                vertical-scrollbar-policy: always-off;
                 HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    Text {
-                        text: "[" + chip.format + "] " + chip.payload;
-                        color: Theme.on-primary-container;
-                        font-size: 11px;
-                        vertical-alignment: center;
+                    alignment: center;
+                    spacing: 6px;
+                    for chip in barcodes: Rectangle {
+                        height: 28px;
+                        background: Theme.primary-container;
+                        border-radius: Theme.radius-pill;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            Text {
+                                text: "[" + chip.format + "] " + chip.payload;
+                                color: Theme.on-primary-container;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if show-info: HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: Math.min(parent.width, 620px);
+                    height: info-col.preferred-height;
+                    border-radius: Theme.radius-md;
+                    background: Theme.viewer-pill;
+                    border-width: 1px;
+                    border-color: #ffffff1f;
+                    info-col := VerticalLayout {
+                        padding: 12px;
+                        spacing: 4px;
+                        Text {
+                            text: meta;
+                            color: Theme.viewer-ink;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                        }
+                        if path != "": Text {
+                            text: path;
+                            color: #ffffffaa;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                        }
                     }
                 }
             }
         }
 
-        if show-info: Rectangle {
+        // Floating rounded bottom action pill (ReFra 2.png style)
+        Rectangle {
+            width: Math.min(parent.width - 24px, 288px);
+            height: 54px;
             x: (parent.width - self.width) / 2;
-            width: Math.min(parent.width, 540px);
-            border-radius: Theme.radius-md;
+            y: parent.height - self.height - 16px;
+            border-radius: Theme.radius-pill;
             background: Theme.viewer-pill;
+            border-width: 1px;
+            border-color: #ffffff1f;
+
             HorizontalLayout {
-                padding: 10px;
-                Text {
-                    text: meta;
-                    color: Theme.viewer-ink;
-                    font-size: 11px;
-                    wrap: word-wrap;
-                    horizontal-alignment: center;
+                y: (parent.height - self.height) / 2;
+                width: parent.width;
+                height: 42px;
+                padding-left: 10px;
+                padding-right: 10px;
+                alignment: space-between;
+                M3IconButton {
+                    size: 42px;
+                    opacity: can-prev ? 1.0 : 0.35;
+                    icon: Icons.chevron-left;
+                    tint: Theme.viewer-ink;
+                    clicked => { if root.can-prev { root.prev(); } }
                 }
-            }
-        }
-    }
-
-    // Floating rounded bottom action pill (ReFra 2.png style)
-    Rectangle {
-        width: Math.min(parent.width - 24px, 288px);
-        height: 54px;
-        x: (parent.width - self.width) / 2;
-        y: parent.height - self.height - 16px;
-        border-radius: Theme.radius-pill;
-        background: Theme.viewer-pill;
-        border-width: 1px;
-        border-color: #ffffff1f;
-
-        HorizontalLayout {
-            y: (parent.height - self.height) / 2;
-            width: parent.width;
-            height: 42px;
-            padding-left: 10px;
-            padding-right: 10px;
-            alignment: space-between;
-            M3IconButton {
-                size: 42px;
-                icon: Icons.chevron-left;
-                tint: Theme.viewer-ink;
-                clicked => { root.prev(); }
-            }
-            M3IconButton {
-                size: 42px;
-                icon: favorite ? Icons.heart-filled : Icons.heart;
-                tint: favorite ? #ff8a9a : Theme.viewer-ink;
-                clicked => { root.toggle-favorite(asset-id); }
-            }
-            M3IconButton {
-                size: 42px;
-                icon: Icons.chevron-right;
-                tint: Theme.viewer-ink;
-                clicked => { root.next(); }
-            }
-            M3IconButton {
-                size: 42px;
-                icon: Icons.delete;
-                tint: Theme.error;
-                clicked => { root.trash(asset-id); }
+                M3IconButton {
+                    size: 42px;
+                    icon: favorite ? Icons.heart-filled : Icons.heart;
+                    tint: favorite ? #ff8a9a : Theme.viewer-ink;
+                    clicked => { root.toggle-favorite(asset-id); }
+                }
+                M3IconButton {
+                    size: 42px;
+                    opacity: can-next ? 1.0 : 0.35;
+                    icon: Icons.chevron-right;
+                    tint: Theme.viewer-ink;
+                    clicked => { if root.can-next { root.next(); } }
+                }
+                M3IconButton {
+                    size: 42px;
+                    icon: Icons.delete;
+                    tint: Theme.error;
+                    clicked => { root.request-trash(asset-id, filename); }
+                }
             }
         }
     }

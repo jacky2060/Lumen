@@ -584,6 +584,7 @@ pub fn run_desktop_ui(
                                     })
                                     .collect();
                                 let cols = c2.search_grid_cols.load(Ordering::Relaxed).max(1);
+                                *c2.visible_asset_ids.lock() = model.iter().map(|h| h.id as i64).collect();
                                 w.set_search_rows(build_search_grid_model(&model, cols));
                                 w.set_search_hits(ModelRc::from(Rc::new(VecModel::from(model))));
                                 let status = if model_missing {
@@ -657,6 +658,55 @@ pub fn run_desktop_ui(
                         }
                     });
                     refresh_all_async(weak2, c2);
+                }
+            });
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_open_external(move |path| {
+            let p = path.to_string();
+            if p.is_empty() {
+                return;
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                if let Err(e) = std::process::Command::new("xdg-open").arg(&p).spawn() {
+                    set_error(&weak, format!("Could not open file externally: {e}"));
+                }
+            }
+            #[cfg(target_os = "android")]
+            let _ = (&weak, p);
+        });
+    }
+    {
+        let c = ctx.clone();
+        let weak = window.as_weak();
+        window.on_exclude_from_category(move |asset_id| {
+            let Some((cid, cname, false)) = c.active_collection.lock().clone() else {
+                return;
+            };
+            let c2 = c.clone();
+            let weak2 = weak.clone();
+            thread::spawn(move || {
+                match LumenStore::open(&c2.db_path) {
+                    Ok(store) => match store.exclude_asset_from_category(&cid, AssetId(asset_id as i64)) {
+                        Ok(()) => {
+                            let weak3 = weak2.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(w) = weak3.upgrade() {
+                                    if w.get_viewer_asset_id() == asset_id {
+                                        w.set_viewer_open(false);
+                                    }
+                                }
+                            });
+                            set_toast(&weak2, format!("Removed from '{cname}' (excluded permanently)"));
+                            open_collection_async(weak2.clone(), c2.clone(), cid, cname, false);
+                            refresh_all_async(weak2, c2);
+                        }
+                        Err(e) => set_error(&weak2, format!("Exclude error: {e}")),
+                    },
+                    Err(e) => set_error(&weak2, format!("DB error: {e}")),
                 }
             });
         });
@@ -1553,8 +1603,12 @@ fn refresh_dupes_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
                 }
             }
         }
+        let visible_dupe_ids: Vec<i64> = rows.iter().map(|r| r.asset_id as i64).collect();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(w) = weak.upgrade() {
+                if w.get_active_tab() == 4 {
+                    *ctx.visible_asset_ids.lock() = visible_dupe_ids;
+                }
                 w.set_duplicates(ModelRc::from(Rc::new(VecModel::from(rows))));
             }
         });
@@ -1570,18 +1624,32 @@ fn open_viewer_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>, id: i64
         let Ok(Some(asset)) = store.get_asset(AssetId(id)) else {
             return;
         };
-        let (rgba_opt, codes) = if asset.kind == AssetKind::Image && !asset.is_corrupt {
+        let thumb_root = ctx.cache_dir.join("thumbs");
+        let (rgba_opt, codes, fallback_thumb) = if asset.kind == AssetKind::Image && !asset.is_corrupt {
             match decode_image(&asset.path, asset.orientation) {
                 Ok(dec) => {
                     let qr = scan_barcodes(&dec.image, 1280);
                     let preview = dec.into_thumbnail(1600).to_rgba8();
                     let (w, h) = preview.dimensions();
-                    (Some((w, h, preview.into_raw())), qr)
+                    (Some((w, h, preview.into_raw())), qr, None)
                 }
-                Err(_) => (None, Vec::new()),
+                Err(_) => {
+                    let fb = load_cached_thumb_rgba(&ctx, &thumb_root, &asset.sha256, 512);
+                    (None, Vec::new(), fb)
+                }
             }
         } else {
-            (None, Vec::new())
+            let fb = load_cached_thumb_rgba(&ctx, &thumb_root, &asset.sha256, 512);
+            (None, Vec::new(), fb)
+        };
+
+        let (can_prev, can_next) = {
+            let ids = ctx.visible_asset_ids.lock();
+            if let Some(pos) = ids.iter().position(|&aid| aid == asset.id.0) {
+                (pos > 0, pos + 1 < ids.len())
+            } else {
+                (false, false)
+            }
         };
 
         if !ctx.viewer_gen.is_current(token) {
@@ -1604,23 +1672,40 @@ fn open_viewer_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>, id: i64
                 );
                 w.set_viewer_path(asset.path.to_string_lossy().into_owned().into());
                 w.set_viewer_favorite(asset.is_favorite);
+                w.set_viewer_is_video(asset.kind == AssetKind::Video);
+                w.set_viewer_is_corrupt(asset.is_corrupt);
+                w.set_viewer_can_prev(can_prev);
+                w.set_viewer_can_next(can_next);
                 w.set_viewer_scale(1.0);
                 w.set_viewer_rotation(0.0);
+                let ts = asset.captured_at.unwrap_or(asset.mtime_ms / 1000);
+                let date_label = Local
+                    .timestamp_opt(ts, 0)
+                    .single()
+                    .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
+                    .unwrap_or_default();
                 let meta = format!(
-                    "{}×{}  •  {} B  •  {}  •  sha256:{}",
+                    "{}×{}  •  {}  •  {}  •  {}",
                     asset.width.unwrap_or(0),
                     asset.height.unwrap_or(0),
-                    asset.size_bytes,
+                    format_bytes(asset.size_bytes),
                     asset.mime_type,
-                    &asset.sha256[..12.min(asset.sha256.len())]
+                    date_label
                 );
                 w.set_viewer_meta(meta.into());
                 if let Some((iw, ih, bytes)) = rgba_opt {
                     let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&bytes, iw, ih);
                     w.set_viewer_image(Image::from_rgba8(buf));
                     w.set_viewer_has_image(true);
+                    w.set_viewer_has_fallback_thumb(false);
                 } else {
                     w.set_viewer_has_image(false);
+                    if let Some(fb) = fallback_thumb {
+                        w.set_viewer_fallback_thumb(thumb_to_slint_image(&fb));
+                        w.set_viewer_has_fallback_thumb(true);
+                    } else {
+                        w.set_viewer_has_fallback_thumb(false);
+                    }
                 }
                 let chips: Vec<BarcodeChip> = codes
                     .into_iter()

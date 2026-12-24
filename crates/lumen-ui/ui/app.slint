@@ -14,6 +14,7 @@ import {
     BarcodeChip,
 } from "types.slint";
 import { ErrorBanner, ProgressPill } from "components/primitives.slint";
+import { ConfirmDialog } from "components/confirm_dialog.slint";
 import { FloatingBottomNav, NavRail } from "components/navigation.slint";
 import { TimelineView } from "views/timeline_view.slint";
 import { SearchView } from "views/search_view.slint";
@@ -162,11 +163,27 @@ export component MainWindow inherits Window {
     in-out property <string> viewer-path: "";
     in-out property <string> viewer-meta: "";
     in-out property <bool> viewer-favorite: false;
+    in-out property <bool> viewer-is-video: false;
+    in-out property <bool> viewer-is-corrupt: false;
+    in-out property <bool> viewer-can-prev: false;
+    in-out property <bool> viewer-can-next: false;
     in-out property <bool> viewer-has-image: false;
     in-out property <image> viewer-image;
+    in-out property <bool> viewer-has-fallback-thumb: false;
+    in-out property <image> viewer-fallback-thumb;
     in-out property <[BarcodeChip]> viewer-barcodes: [];
     in-out property <float> viewer-scale: 1.0;
     in-out property <angle> viewer-rotation: 0deg;
+
+    // Centralized confirmation dialog state for destructive actions
+    // kind: 0=trash-asset, 1=delete-person, 2=delete-category, 3=remove-model
+    in-out property <bool> confirm-open: false;
+    in-out property <int> confirm-kind: 0;
+    in-out property <string> confirm-title: "";
+    in-out property <string> confirm-body: "";
+    in-out property <string> confirm-label: "Confirm";
+    in-out property <int> confirm-target-int: -1;
+    in-out property <string> confirm-target-str: "";
 
     // Callbacks into Rust worker bridge
     callback select-timeline-filter(int);
@@ -181,6 +198,8 @@ export component MainWindow inherits Window {
     callback viewer-next();
     callback toggle-favorite(int);
     callback trash-asset(int);
+    callback open-external(string);
+    callback exclude-from-category(int);
     callback refresh-all();
     callback run-scan-now();
     callback run-index-now();
@@ -411,7 +430,14 @@ export component MainWindow inherits Window {
                     people: root.people;
                     recluster-people => { root.recluster-people(); }
                     toggle-person-hidden(id, h) => { root.toggle-person-hidden(id, h); }
-                    delete-person(id) => { root.delete-person(id); }
+                    delete-person(id) => {
+                        root.confirm-kind = 1;
+                        root.confirm-title = "Delete person?";
+                        root.confirm-body = "This removes the person cluster and records suppressions so these faces won't be re-clustered automatically.";
+                        root.confirm-label = "Delete";
+                        root.confirm-target-str = id;
+                        root.confirm-open = true;
+                    }
                     go-back => { root.active-tab = 6; }
                 }
 
@@ -459,7 +485,14 @@ export component MainWindow inherits Window {
                     category-grid-layout-changed(c) => { root.category-grid-layout-changed(c); }
                     open-viewer(id) => { root.open-viewer(id); }
                     save-custom-category(id, n, t, s, custom) => { root.save-custom-category(id, n, t, s, custom); }
-                    delete-category(n) => { root.delete-category(n); }
+                    delete-category(n) => {
+                        root.confirm-kind = 2;
+                        root.confirm-title = "Delete category?";
+                        root.confirm-body = "Remove custom category '" + n + "' and its automatic assignments?";
+                        root.confirm-label = "Delete";
+                        root.confirm-target-str = n;
+                        root.confirm-open = true;
+                    }
                     rescore-categories => { root.rescore-categories(); }
                     run-index-now => { root.run-index-now(); }
                     go-back => { root.active-tab = 6; }
@@ -479,7 +512,14 @@ export component MainWindow inherits Window {
                     toggle-dupes-mode(m) => { root.toggle-dupes-mode(m); }
                     run-index-now => { root.run-index-now(); }
                     open-viewer(id) => { root.open-viewer(id); }
-                    trash-asset(id) => { root.trash-asset(id); }
+                    trash-asset(id) => {
+                        root.confirm-kind = 0;
+                        root.confirm-title = "Move to Trash?";
+                        root.confirm-body = "This moves the duplicate file to your OS Trash and removes it from Lumen.";
+                        root.confirm-label = "Move to Trash";
+                        root.confirm-target-int = id;
+                        root.confirm-open = true;
+                    }
                     go-back => { root.active-tab = 6; }
                 }
 
@@ -518,7 +558,14 @@ export component MainWindow inherits Window {
                     cancel-scan => { root.cancel-scan(); }
                     download-model(id) => { root.download-model(id); }
                     import-model(id) => { root.import-model(id); }
-                    remove-model(id) => { root.remove-model(id); }
+                    remove-model(id) => {
+                        root.confirm-kind = 3;
+                        root.confirm-title = "Remove model?";
+                        root.confirm-body = "Delete downloaded files for '" + id + "' from the local cache? Existing embeddings remain saved.";
+                        root.confirm-label = "Remove";
+                        root.confirm-target-str = id;
+                        root.confirm-open = true;
+                    }
                     save-handover-config(u, s, h, r) => { root.save-handover-config(u, s, h, r); }
                     test-handover => { root.test-handover(); }
                     go-back => { root.active-tab = 6; }
@@ -588,10 +635,18 @@ export component MainWindow inherits Window {
         is-compact: root.is-compact;
         asset-id: root.viewer-asset-id;
         filename: root.viewer-filename;
+        path: root.viewer-path;
         meta: root.viewer-meta;
         favorite: root.viewer-favorite;
+        is-video: root.viewer-is-video;
+        is-corrupt: root.viewer-is-corrupt;
+        can-prev: root.viewer-can-prev;
+        can-next: root.viewer-can-next;
+        in-category: root.active-tab == 3 && root.categories-view-mode == 1 && !root.collection-is-album;
         has-image: root.viewer-has-image;
         preview: root.viewer-image;
+        has-fallback-thumb: root.viewer-has-fallback-thumb;
+        fallback-thumb: root.viewer-fallback-thumb;
         barcodes: root.viewer-barcodes;
         scale <=> root.viewer-scale;
         rotation <=> root.viewer-rotation;
@@ -599,6 +654,42 @@ export component MainWindow inherits Window {
         prev => { root.viewer-prev(); }
         next => { root.viewer-next(); }
         toggle-favorite(id) => { root.toggle-favorite(id); }
-        trash(id) => { root.trash-asset(id); }
+        request-trash(id, name) => {
+            root.confirm-kind = 0;
+            root.confirm-title = "Move to Trash?";
+            root.confirm-body = "Move '" + name + "' to your OS Trash and remove it from Lumen?";
+            root.confirm-label = "Move to Trash";
+            root.confirm-target-int = id;
+            root.confirm-open = true;
+        }
+        open-external(p) => { root.open-external(p); }
+        exclude-from-category(id) => { root.exclude-from-category(id); }
+    }
+
+    if confirm-open: ConfirmDialog {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        title: root.confirm-title;
+        body: root.confirm-body;
+        confirm-label: root.confirm-label;
+        is-danger: true;
+        cancel => { root.confirm-open = false; }
+        confirm => {
+            let kind = root.confirm-kind;
+            let tid = root.confirm-target-int;
+            let tstr = root.confirm-target-str;
+            root.confirm-open = false;
+            if kind == 0 {
+                root.trash-asset(tid);
+            } else if kind == 1 {
+                root.delete-person(tstr);
+            } else if kind == 2 {
+                root.delete-category(tstr);
+            } else if kind == 3 {
+                root.remove-model(tstr);
+            }
+        }
     }
 }
