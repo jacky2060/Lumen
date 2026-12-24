@@ -245,102 +245,118 @@ export component CategoriesView inherits VerticalLayout {
         }
     }
 
-    // ── Mode 0: All Categories Cover Grid ──
-    if view-mode == 0: Rectangle {
+    // ── Content Stack (Modes 0, 2, 3 stay mounted via `visible` to preserve scroll position) ──
+    Rectangle {
         vertical-stretch: 1;
-        cat-scroll := ScrollView {
+
+        // Mode 0: All Categories Cover Grid
+        Rectangle {
             width: parent.width;
             height: parent.height;
-            horizontal-scrollbar-policy: always-off;
+            visible: view-mode == 0;
+            cat-scroll := ScrollView {
+                width: parent.width;
+                height: parent.height;
+                horizontal-scrollbar-policy: always-off;
 
-            cat-list := VerticalLayout {
-                property <length> usable-w: Math.max(120px, Math.min(root.grid-inner-width, cat-scroll.visible-width));
-                property <length> card-w: Math.max(100px, (usable-w - (root.cat-cols - 1) * 12px - 2px) / root.cat-cols);
-                width: usable-w;
-                alignment: start;
-                spacing: 14px;
-                padding-bottom: bottom-clearance;
-
-                // Chunked rows from Rust: unlimited categories, zero phantom vertical gaps
-                for grow in category-grid-rows: HorizontalLayout {
-                    width: cat-list.usable-w;
-                    height: cat-list.card-w + 46px;
-                    spacing: 12px;
+                cat-list := VerticalLayout {
+                    property <length> usable-w: Math.max(120px, Math.min(root.grid-inner-width, cat-scroll.visible-width));
+                    property <length> card-w: Math.max(100px, (usable-w - (root.cat-cols - 1) * 12px - 2px) / root.cat-cols);
+                    width: usable-w;
                     alignment: start;
-                    for cat in grow.items: CategoryGridCard {
-                        card-width: cat-list.card-w;
-                        cat: cat;
-                        clicked => {
-                            root.view-mode = 1;
-                            root.open-category(cat.id, cat.name);
+                    spacing: 14px;
+                    padding-bottom: bottom-clearance;
+
+                    // Chunked rows from Rust: unlimited categories, zero phantom vertical gaps
+                    for grow in category-grid-rows: HorizontalLayout {
+                        width: cat-list.usable-w;
+                        height: cat-list.card-w + 46px;
+                        spacing: 12px;
+                        alignment: start;
+                        for cat in grow.items: CategoryGridCard {
+                            card-width: cat-list.card-w;
+                            cat: cat;
+                            clicked => {
+                                root.view-mode = 1;
+                                root.open-category(cat.id, cat.name);
+                            }
                         }
                     }
                 }
             }
         }
-    }
 
-    // ── Mode 3: All Folder Albums Cover Grid ──
-    if view-mode == 3: Rectangle {
-        vertical-stretch: 1;
-        alb-scroll := ScrollView {
+        // Mode 3: All Folder Albums Cover Grid
+        Rectangle {
             width: parent.width;
             height: parent.height;
-            horizontal-scrollbar-policy: always-off;
+            visible: view-mode == 3;
+            alb-scroll := ScrollView {
+                width: parent.width;
+                height: parent.height;
+                horizontal-scrollbar-policy: always-off;
 
-            alb-list := VerticalLayout {
-                property <length> usable-w: Math.max(120px, Math.min(root.grid-inner-width, alb-scroll.visible-width));
-                property <length> card-w: Math.max(100px, (usable-w - (root.cat-cols - 1) * 12px - 2px) / root.cat-cols);
-                width: usable-w;
-                alignment: start;
-                spacing: 14px;
-                padding-bottom: bottom-clearance;
-
-                for arow in album-grid-rows: HorizontalLayout {
-                    width: alb-list.usable-w;
-                    height: alb-list.card-w + 46px;
-                    spacing: 12px;
+                alb-list := VerticalLayout {
+                    property <length> usable-w: Math.max(120px, Math.min(root.grid-inner-width, alb-scroll.visible-width));
+                    property <length> card-w: Math.max(100px, (usable-w - (root.cat-cols - 1) * 12px - 2px) / root.cat-cols);
+                    width: usable-w;
                     alignment: start;
-                    for alb in arow.items: AlbumGridCard {
-                        card-width: alb-list.card-w;
-                        alb: alb;
-                        clicked => {
-                            root.view-mode = 1;
-                            root.open-album(alb.id, alb.name);
+                    spacing: 14px;
+                    padding-bottom: bottom-clearance;
+
+                    for arow in album-grid-rows: HorizontalLayout {
+                        width: alb-list.usable-w;
+                        height: alb-list.card-w + 46px;
+                        spacing: 12px;
+                        alignment: start;
+                        for alb in arow.items: AlbumGridCard {
+                            card-width: alb-list.card-w;
+                            alb: alb;
+                            clicked => {
+                                root.view-mode = 1;
+                                root.open-album(alb.id, alb.name);
+                            }
                         }
                     }
                 }
             }
         }
-    }
 
-    // ── Mode 1: Collection Detail Photo Grid (Category or Album) ──
-    if view-mode == 1 && active-collection-count == 0: SectionCard {
-        HorizontalLayout {
-            padding: 20px;
-            Text {
-                text: "No items in this collection yet.";
-                color: Theme.on-surface-variant;
-                font-size: 13px;
+        // Mode 1: Collection Detail Photo Grid (fresh scroll at top per opened collection)
+        if view-mode == 1 && active-collection-count == 0: VerticalLayout {
+            width: parent.width;
+            height: parent.height;
+            alignment: start;
+            SectionCard {
+                HorizontalLayout {
+                    padding: 20px;
+                    Text {
+                        text: "No items in this collection yet.";
+                        color: Theme.on-surface-variant;
+                        font-size: 13px;
+                    }
+                }
             }
         }
-    }
 
-    if view-mode == 1 && active-collection-count > 0: AssetGrid {
-        vertical-stretch: 1;
-        rows: collection-rows;
-        grid-width: grid-inner-width;
-        cols: collection-grid-cols;
-        compact: is-compact;
-        has-more: false;
-        bottom-padding: bottom-clearance;
-        open-viewer(id) => { root.open-viewer(id); }
-    }
+        if view-mode == 1 && active-collection-count > 0: AssetGrid {
+            width: parent.width;
+            height: parent.height;
+            rows: collection-rows;
+            grid-width: grid-inner-width;
+            cols: collection-grid-cols;
+            compact: is-compact;
+            has-more: false;
+            bottom-padding: bottom-clearance;
+            open-viewer(id) => { root.open-viewer(id); }
+        }
 
-    // ── Mode 2: Category Settings (Custom Editor + M3Slider + List) ──
-    if view-mode == 2: VerticalLayout {
-        vertical-stretch: 1;
-        spacing: 12px;
+        // Mode 2: Category Settings (Custom Editor + M3Slider + List)
+        VerticalLayout {
+            width: parent.width;
+            height: parent.height;
+            visible: view-mode == 2;
+            spacing: 12px;
 
         SectionCard {
             VerticalLayout {
@@ -475,5 +491,6 @@ export component CategoriesView inherits VerticalLayout {
                 }
             }
         }
+    }
     }
 }

@@ -396,7 +396,8 @@ export component MainWindow inherits Window {
                 vertical-stretch: 1;
                 background: Theme.surface;
 
-                if active-tab == 0: TimelineView {
+                TimelineView {
+                    visible: active-tab == 0;
                     width: parent.width;
                     height: parent.height;
                     is-compact: root.is-compact;
@@ -423,7 +424,8 @@ export component MainWindow inherits Window {
                     browse-watched-dir => { root.browse-watched-dir(); }
                 }
 
-                if active-tab == 1: SearchView {
+                SearchView {
+                    visible: active-tab == 1;
                     width: parent.width;
                     height: parent.height;
                     is-compact: root.is-compact;
@@ -452,7 +454,8 @@ export component MainWindow inherits Window {
                     open-models => { root.active-tab = 5; }
                 }
 
-                if active-tab == 2: PeopleView {
+                PeopleView {
+                    visible: active-tab == 2;
                     width: parent.width;
                     height: parent.height;
                     is-compact: root.is-compact;
@@ -491,7 +494,8 @@ export component MainWindow inherits Window {
                     go-back => { root.active-tab = 6; }
                 }
 
-                if active-tab == 3: CategoriesView {
+                CategoriesView {
+                    visible: active-tab == 3;
                     width: parent.width;
                     height: parent.height;
                     is-compact: root.is-compact;
@@ -548,7 +552,8 @@ export component MainWindow inherits Window {
                     go-back => { root.active-tab = 6; }
                 }
 
-                if active-tab == 4: DuplicatesView {
+                DuplicatesView {
+                    visible: active-tab == 4;
                     width: parent.width;
                     height: parent.height;
                     is-compact: root.is-compact;
@@ -574,7 +579,8 @@ export component MainWindow inherits Window {
                     go-back => { root.active-tab = 6; }
                 }
 
-                if active-tab == 5: SettingsView {
+                SettingsView {
+                    visible: active-tab == 5;
                     width: parent.width;
                     height: parent.height;
                     is-compact: root.is-compact;
@@ -630,7 +636,8 @@ export component MainWindow inherits Window {
                     go-back => { root.active-tab = 6; }
                 }
 
-                if active-tab == 6: LibraryView {
+                LibraryView {
+                    visible: active-tab == 6;
                     width: parent.width;
                     height: parent.height;
                     is-compact: root.is-compact;

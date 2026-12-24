@@ -262,85 +262,103 @@ export component PeopleView inherits VerticalLayout {
         }
     }
 
-    // ── Mode 0: Empty State ──
-    if view-mode == 0 && people.length == 0: SectionCard {
-        HorizontalLayout {
-            padding: 16px;
-            spacing: 12px;
-            Text {
-                text: face-model-installed
-                    ? "No faces clustered yet. Click Run Face Scan to detect and group faces across your photos."
-                    : "No Face Grouping model installed. Download Faces Balanced or Faces Accurate in Models & Setup.";
-                color: Theme.on-surface-variant;
-                font-size: 13px;
-                wrap: word-wrap;
-                horizontal-stretch: 1;
-                vertical-alignment: center;
-            }
-            if !face-model-installed: M3Button {
-                btn-height: 34px;
-                variant: 1;
-                text: "Setup";
-                clicked => { root.open-models(); }
-            }
-        }
-    }
-
-    // ── Mode 0: All People Circular Cover Grid ──
-    if view-mode == 0 && people.length > 0: Rectangle {
+    // ── Content Stack (Mode 0 stays mounted via `visible` to preserve scroll position) ──
+    Rectangle {
         vertical-stretch: 1;
-        ppl-scroll := ScrollView {
+
+        // Mode 0: Empty State
+        if view-mode == 0 && people.length == 0: VerticalLayout {
             width: parent.width;
             height: parent.height;
-            horizontal-scrollbar-policy: always-off;
+            alignment: start;
+            SectionCard {
+                HorizontalLayout {
+                    padding: 16px;
+                    spacing: 12px;
+                    Text {
+                        text: face-model-installed
+                            ? "No faces clustered yet. Click Run Face Scan to detect and group faces across your photos."
+                            : "No Face Grouping model installed. Download Faces Balanced or Faces Accurate in Models & Setup.";
+                        color: Theme.on-surface-variant;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    if !face-model-installed: M3Button {
+                        btn-height: 34px;
+                        variant: 1;
+                        text: "Setup";
+                        clicked => { root.open-models(); }
+                    }
+                }
+            }
+        }
 
-            ppl-list := VerticalLayout {
-                property <length> usable-w: Math.max(120px, Math.min(root.grid-inner-width, ppl-scroll.visible-width));
-                property <length> card-w: Math.max(88px, (usable-w - (root.ppl-cols - 1) * 14px - 2px) / root.ppl-cols);
-                width: usable-w;
-                alignment: start;
-                spacing: 18px;
-                padding-bottom: bottom-clearance;
+        // Mode 0: All People Circular Cover Grid (kept mounted so Back preserves scroll)
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            visible: view-mode == 0 && people.length > 0;
+            ppl-scroll := ScrollView {
+                width: parent.width;
+                height: parent.height;
+                horizontal-scrollbar-policy: always-off;
 
-                for prow in people-grid-rows: HorizontalLayout {
-                    width: ppl-list.usable-w;
-                    height: ppl-list.card-w + 48px;
-                    spacing: 14px;
+                ppl-list := VerticalLayout {
+                    property <length> usable-w: Math.max(120px, Math.min(root.grid-inner-width, ppl-scroll.visible-width));
+                    property <length> card-w: Math.max(88px, (usable-w - (root.ppl-cols - 1) * 14px - 2px) / root.ppl-cols);
+                    width: usable-w;
                     alignment: start;
-                    for p in prow.items: PersonGridCard {
-                        card-width: ppl-list.card-w;
-                        person: p;
-                        clicked => {
-                            root.editing-name = false;
-                            root.view-mode = 1;
-                            root.open-person(p.id, p.name, p.is-hidden);
+                    spacing: 18px;
+                    padding-bottom: bottom-clearance;
+
+                    for prow in people-grid-rows: HorizontalLayout {
+                        width: ppl-list.usable-w;
+                        height: ppl-list.card-w + 48px;
+                        spacing: 14px;
+                        alignment: start;
+                        for p in prow.items: PersonGridCard {
+                            card-width: ppl-list.card-w;
+                            person: p;
+                            clicked => {
+                                root.editing-name = false;
+                                root.view-mode = 1;
+                                root.open-person(p.id, p.name, p.is-hidden);
+                            }
                         }
                     }
                 }
             }
         }
-    }
 
-    // ── Mode 1: Person Detail Photo Grid ──
-    if view-mode == 1 && active-person-count == 0: SectionCard {
-        HorizontalLayout {
-            padding: 20px;
-            Text {
-                text: "No photos for this person yet.";
-                color: Theme.on-surface-variant;
-                font-size: 13px;
+        // Mode 1: Person Detail Photo Grid (fresh scroll at top per opened person)
+        if view-mode == 1 && active-person-count == 0: VerticalLayout {
+            width: parent.width;
+            height: parent.height;
+            alignment: start;
+            SectionCard {
+                HorizontalLayout {
+                    padding: 20px;
+                    Text {
+                        text: "No photos for this person yet.";
+                        color: Theme.on-surface-variant;
+                        font-size: 13px;
+                    }
+                }
             }
         }
-    }
 
-    if view-mode == 1 && active-person-count > 0: AssetGrid {
-        vertical-stretch: 1;
-        rows: person-rows;
-        grid-width: grid-inner-width;
-        cols: person-grid-cols;
-        compact: is-compact;
-        has-more: false;
-        bottom-padding: bottom-clearance;
-        open-viewer(id) => { root.open-viewer(id); }
+        if view-mode == 1 && active-person-count > 0: AssetGrid {
+            width: parent.width;
+            height: parent.height;
+            rows: person-rows;
+            grid-width: grid-inner-width;
+            cols: person-grid-cols;
+            compact: is-compact;
+            has-more: false;
+            bottom-padding: bottom-clearance;
+            open-viewer(id) => { root.open-viewer(id); }
+        }
     }
 }
