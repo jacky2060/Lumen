@@ -1,0 +1,590 @@
+use crate::schema::migrate;
+use chrono::Utc;
+use lumen_core::{
+    Album, AlbumId, Asset, AssetId, AssetKind, DuplicateGroup, LumenError, MediaMetadata, Result,
+    ScanPhase, ScanStatus,
+};
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+#[derive(Debug, Clone)]
+pub struct AssetUpsert {
+    pub path: PathBuf,
+    pub sha256: String,
+    pub kind: AssetKind,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    pub mtime_ms: i64,
+    pub metadata: MediaMetadata,
+    pub is_corrupt: bool,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LibraryStats {
+    pub total_assets: usize,
+    pub images: usize,
+    pub videos: usize,
+    pub favorites: usize,
+    pub corrupt: usize,
+    pub exact_duplicate_groups: usize,
+    pub albums: usize,
+    pub total_bytes: u64,
+}
+
+pub struct LumenStore {
+    conn: Connection,
+}
+
+impl LumenStore {
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| LumenError::io_path(parent, e))?;
+        }
+        let conn = Connection::open(path).map_err(|e| LumenError::Database(e.to_string()))?;
+        migrate(&conn)?;
+        Ok(Self { conn })
+    }
+
+    pub(crate) fn conn_ref(&self) -> &Connection {
+        &self.conn
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory().map_err(|e| LumenError::Database(e.to_string()))?;
+        migrate(&conn)?;
+        Ok(Self { conn })
+    }
+
+    /// Returns true if the path is unknown or its `(size_bytes, mtime_ms)` changed since last sync.
+    pub fn needs_source_sync(&self, path: &Path, size_bytes: u64, mtime_ms: i64) -> Result<bool> {
+        let path_str = path.to_string_lossy();
+        let row: Option<(i64, i64)> = self
+            .conn
+            .query_row(
+                "SELECT size_bytes, mtime_ms FROM assets WHERE path = ?1",
+                params![path_str],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+
+        match row {
+            Some((prev_size, prev_mtime)) => {
+                Ok(prev_size != size_bytes as i64 || prev_mtime != mtime_ms)
+            }
+            None => Ok(true),
+        }
+    }
+
+    pub fn upsert_asset(&self, input: &AssetUpsert) -> Result<AssetId> {
+        let now = Utc::now().timestamp();
+        let path_str = input.path.to_string_lossy();
+        let m = &input.metadata;
+
+        self.conn
+            .execute(
+                r#"
+                INSERT INTO assets (
+                    path, sha256, kind, mime_type, size_bytes, mtime_ms,
+                    width, height, duration_ms, orientation, captured_at,
+                    camera_make, camera_model, gps_lat, gps_lon,
+                    is_corrupt, last_error, indexed_at
+                ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5, ?6,
+                    ?7, ?8, ?9, ?10, ?11,
+                    ?12, ?13, ?14, ?15,
+                    ?16, ?17, ?18
+                )
+                ON CONFLICT(path) DO UPDATE SET
+                    sha256 = excluded.sha256,
+                    kind = excluded.kind,
+                    mime_type = excluded.mime_type,
+                    size_bytes = excluded.size_bytes,
+                    mtime_ms = excluded.mtime_ms,
+                    width = excluded.width,
+                    height = excluded.height,
+                    duration_ms = excluded.duration_ms,
+                    orientation = excluded.orientation,
+                    captured_at = excluded.captured_at,
+                    camera_make = excluded.camera_make,
+                    camera_model = excluded.camera_model,
+                    gps_lat = excluded.gps_lat,
+                    gps_lon = excluded.gps_lon,
+                    is_corrupt = excluded.is_corrupt,
+                    last_error = excluded.last_error,
+                    indexed_at = excluded.indexed_at
+                "#,
+                params![
+                    path_str,
+                    input.sha256,
+                    input.kind.as_str(),
+                    input.mime_type,
+                    input.size_bytes as i64,
+                    input.mtime_ms,
+                    m.width.map(|v| v as i64),
+                    m.height.map(|v| v as i64),
+                    m.duration_ms.map(|v| v as i64),
+                    m.orientation.map(|v| v as i64),
+                    m.captured_at,
+                    m.camera_make,
+                    m.camera_model,
+                    m.gps_lat,
+                    m.gps_lon,
+                    i64::from(input.is_corrupt),
+                    input.last_error,
+                    now,
+                ],
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+
+        let id: i64 = self
+            .conn
+            .query_row(
+                "SELECT id FROM assets WHERE path = ?1",
+                params![path_str],
+                |r| r.get(0),
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+
+        Ok(AssetId(id))
+    }
+
+    /// Updates an asset's path on rename/move without losing favorites, albums, or ML rows.
+    pub fn update_asset_path(&self, old_path: &Path, new_path: &Path) -> Result<bool> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE assets SET path = ?1 WHERE path = ?2",
+                params![new_path.to_string_lossy(), old_path.to_string_lossy()],
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        Ok(changed > 0)
+    }
+
+    pub fn remove_asset_by_path(&self, path: &Path) -> Result<bool> {
+        let deleted = self
+            .conn
+            .execute(
+                "DELETE FROM assets WHERE path = ?1",
+                params![path.to_string_lossy()],
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        Ok(deleted > 0)
+    }
+
+    pub fn get_asset(&self, id: AssetId) -> Result<Option<Asset>> {
+        self.conn
+            .query_row(
+                "SELECT id, path, sha256, kind, mime_type, size_bytes, mtime_ms,
+                        width, height, duration_ms, orientation, captured_at,
+                        camera_make, camera_model, gps_lat, gps_lon,
+                        is_favorite, is_corrupt, last_error
+                 FROM assets WHERE id = ?1",
+                params![id.0],
+                row_to_asset,
+            )
+            .optional()
+            .map_err(|e| LumenError::Database(e.to_string()))
+    }
+
+    pub fn list_assets(&self, limit: usize, offset: usize) -> Result<Vec<Asset>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, path, sha256, kind, mime_type, size_bytes, mtime_ms,
+                        width, height, duration_ms, orientation, captured_at,
+                        camera_make, camera_model, gps_lat, gps_lon,
+                        is_favorite, is_corrupt, last_error
+                 FROM assets
+                 ORDER BY COALESCE(captured_at, mtime_ms / 1000) DESC, id DESC
+                 LIMIT ?1 OFFSET ?2",
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+
+        let rows = stmt
+            .query_map(params![limit as i64, offset as i64], row_to_asset)
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| LumenError::Database(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    /// Removes DB rows under any of `roots` whose files no longer exist on disk.
+    pub fn prune_missing_under(&self, roots: &[PathBuf]) -> Result<usize> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, path FROM assets")
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+
+        let mut to_delete = Vec::new();
+        for row in rows {
+            let (id, path_str) = row.map_err(|e| LumenError::Database(e.to_string()))?;
+            let path = PathBuf::from(&path_str);
+            if roots.iter().any(|root| path.starts_with(root)) && !path.exists() {
+                to_delete.push(id);
+            }
+        }
+        drop(stmt);
+
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        for id in &to_delete {
+            tx.execute("DELETE FROM assets WHERE id = ?1", params![id])
+                .map_err(|e| LumenError::Database(e.to_string()))?;
+        }
+        tx.commit().map_err(|e| LumenError::Database(e.to_string()))?;
+        Ok(to_delete.len())
+    }
+
+    pub fn set_favorite(&self, asset_id: AssetId, favorite: bool) -> Result<bool> {
+        let updated = self
+            .conn
+            .execute(
+                "UPDATE assets SET is_favorite = ?1 WHERE id = ?2",
+                params![i64::from(favorite), asset_id.0],
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        Ok(updated > 0)
+    }
+
+    pub fn create_album(&self, name: &str) -> Result<Album> {
+        let id = AlbumId(Uuid::new_v4().to_string());
+        let now = Utc::now().timestamp();
+        self.conn
+            .execute(
+                "INSERT INTO albums(id, name, created_at, sort_order) VALUES (?1, ?2, ?3, 0)",
+                params![id.0, name, now],
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        Ok(Album {
+            id,
+            name: name.to_string(),
+            cover_asset_id: None,
+            created_at: now,
+            sort_order: 0,
+            asset_count: 0,
+        })
+    }
+
+    pub fn list_albums(&self) -> Result<Vec<Album>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT a.id, a.name, a.cover_asset_id, a.created_at, a.sort_order,
+                        COUNT(aa.asset_id) as cnt
+                 FROM albums a
+                 LEFT JOIN album_assets aa ON aa.album_id = a.id
+                 GROUP BY a.id
+                 ORDER BY a.sort_order ASC, a.name ASC",
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(Album {
+                    id: AlbumId(r.get(0)?),
+                    name: r.get(1)?,
+                    cover_asset_id: r.get::<_, Option<i64>>(2)?.map(AssetId),
+                    created_at: r.get(3)?,
+                    sort_order: r.get(4)?,
+                    asset_count: r.get::<_, i64>(5)? as usize,
+                })
+            })
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| LumenError::Database(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    pub fn add_asset_to_album(&self, album_name_or_id: &str, asset_id: AssetId) -> Result<()> {
+        let album_id: String = self
+            .conn
+            .query_row(
+                "SELECT id FROM albums WHERE id = ?1 OR name = ?1",
+                params![album_name_or_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| LumenError::Database(e.to_string()))?
+            .ok_or_else(|| LumenError::NotFound(format!("album '{album_name_or_id}'")))?;
+
+        let now = Utc::now().timestamp();
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO album_assets(album_id, asset_id, added_at) VALUES (?1, ?2, ?3)",
+                params![album_id, asset_id.0, now],
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn remove_asset_from_album(&self, album_name_or_id: &str, asset_id: AssetId) -> Result<()> {
+        let album_id: String = self
+            .conn
+            .query_row(
+                "SELECT id FROM albums WHERE id = ?1 OR name = ?1",
+                params![album_name_or_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| LumenError::Database(e.to_string()))?
+            .ok_or_else(|| LumenError::NotFound(format!("album '{album_name_or_id}'")))?;
+
+        self.conn
+            .execute(
+                "DELETE FROM album_assets WHERE album_id = ?1 AND asset_id = ?2",
+                params![album_id, asset_id.0],
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn list_album_assets(&self, album_name_or_id: &str) -> Result<Vec<Asset>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT a.id, a.path, a.sha256, a.kind, a.mime_type, a.size_bytes, a.mtime_ms,
+                        a.width, a.height, a.duration_ms, a.orientation, a.captured_at,
+                        a.camera_make, a.camera_model, a.gps_lat, a.gps_lon,
+                        a.is_favorite, a.is_corrupt, a.last_error
+                 FROM album_assets aa
+                 JOIN albums al ON al.id = aa.album_id
+                 JOIN assets a ON a.id = aa.asset_id
+                 WHERE al.id = ?1 OR al.name = ?1
+                 ORDER BY aa.added_at DESC, a.id DESC",
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![album_name_or_id], row_to_asset)
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| LumenError::Database(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    pub fn set_scan_phase(
+        &self,
+        asset_id: AssetId,
+        phase: ScanPhase,
+        revision_tag: &str,
+        status: ScanStatus,
+        last_error: Option<&str>,
+    ) -> Result<()> {
+        let now = Utc::now().timestamp();
+        self.conn
+            .execute(
+                r#"
+                INSERT INTO scan_phases(asset_id, phase, revision_tag, status, attempts, last_error, updated_at)
+                VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6)
+                ON CONFLICT(asset_id, phase) DO UPDATE SET
+                    revision_tag = excluded.revision_tag,
+                    status = excluded.status,
+                    attempts = scan_phases.attempts + 1,
+                    last_error = excluded.last_error,
+                    updated_at = excluded.updated_at
+                "#,
+                params![
+                    asset_id.0,
+                    phase.as_str(),
+                    revision_tag,
+                    status.as_str(),
+                    last_error,
+                    now
+                ],
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Returns exact duplicate groups based on identical SHA-256 hashes (ignoring 0-byte corrupt rows).
+    pub fn find_exact_duplicates(&self) -> Result<Vec<DuplicateGroup>> {
+        let mut hash_stmt = self
+            .conn
+            .prepare(
+                "SELECT sha256 FROM assets
+                 WHERE is_corrupt = 0 AND size_bytes > 0
+                 GROUP BY sha256
+                 HAVING COUNT(*) > 1
+                 ORDER BY SUM(size_bytes) DESC",
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+
+        let hashes: Vec<String> = hash_stmt
+            .query_map([], |r| r.get(0))
+            .map_err(|e| LumenError::Database(e.to_string()))?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        drop(hash_stmt);
+
+        let mut asset_stmt = self
+            .conn
+            .prepare(
+                "SELECT id, path, sha256, kind, mime_type, size_bytes, mtime_ms,
+                        width, height, duration_ms, orientation, captured_at,
+                        camera_make, camera_model, gps_lat, gps_lon,
+                        is_favorite, is_corrupt, last_error
+                 FROM assets
+                 WHERE sha256 = ?1 AND is_corrupt = 0
+                 ORDER BY is_favorite DESC, id ASC",
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+
+        let mut groups = Vec::with_capacity(hashes.len());
+        for sha256 in hashes {
+            let assets: Vec<Asset> = asset_stmt
+                .query_map(params![&sha256], row_to_asset)
+                .map_err(|e| LumenError::Database(e.to_string()))?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|e| LumenError::Database(e.to_string()))?;
+            let total_bytes: u64 = assets.iter().map(|a| a.size_bytes).sum();
+            let keeper_bytes = assets.first().map(|a| a.size_bytes).unwrap_or(0);
+            groups.push(DuplicateGroup {
+                sha256,
+                total_bytes,
+                reclaimable_bytes: total_bytes.saturating_sub(keeper_bytes),
+                assets,
+            });
+        }
+
+        Ok(groups)
+    }
+
+    pub fn stats(&self) -> Result<LibraryStats> {
+        let mut s = LibraryStats::default();
+        self.conn
+            .query_row(
+                "SELECT COUNT(*),
+                        COALESCE(SUM(CASE WHEN kind = 'image' THEN 1 ELSE 0 END), 0),
+                        COALESCE(SUM(CASE WHEN kind = 'video' THEN 1 ELSE 0 END), 0),
+                        COALESCE(SUM(CASE WHEN is_favorite = 1 THEN 1 ELSE 0 END), 0),
+                        COALESCE(SUM(CASE WHEN is_corrupt = 1 THEN 1 ELSE 0 END), 0),
+                        COALESCE(SUM(size_bytes), 0)
+                 FROM assets",
+                [],
+                |r| {
+                    s.total_assets = r.get::<_, i64>(0)? as usize;
+                    s.images = r.get::<_, i64>(1)? as usize;
+                    s.videos = r.get::<_, i64>(2)? as usize;
+                    s.favorites = r.get::<_, i64>(3)? as usize;
+                    s.corrupt = r.get::<_, i64>(4)? as usize;
+                    s.total_bytes = r.get::<_, i64>(5)? as u64;
+                    Ok(())
+                },
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+
+        s.exact_duplicate_groups = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM (
+                    SELECT sha256 FROM assets
+                    WHERE is_corrupt = 0 AND size_bytes > 0
+                    GROUP BY sha256 HAVING COUNT(*) > 1
+                )",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))? as usize;
+
+        s.albums = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM albums", [], |r| r.get::<_, i64>(0))
+            .map_err(|e| LumenError::Database(e.to_string()))? as usize;
+
+        Ok(s)
+    }
+}
+
+pub(crate) fn row_to_asset(r: &Row<'_>) -> rusqlite::Result<Asset> {
+    Ok(Asset {
+        id: AssetId(r.get(0)?),
+        path: PathBuf::from(r.get::<_, String>(1)?),
+        sha256: r.get(2)?,
+        kind: AssetKind::from_db(&r.get::<_, String>(3)?),
+        mime_type: r.get(4)?,
+        size_bytes: r.get::<_, i64>(5)? as u64,
+        mtime_ms: r.get(6)?,
+        width: r.get::<_, Option<i64>>(7)?.map(|v| v as u32),
+        height: r.get::<_, Option<i64>>(8)?.map(|v| v as u32),
+        duration_ms: r.get::<_, Option<i64>>(9)?.map(|v| v as u64),
+        orientation: r.get::<_, Option<i64>>(10)?.map(|v| v as u32),
+        captured_at: r.get(11)?,
+        camera_make: r.get(12)?,
+        camera_model: r.get(13)?,
+        gps_lat: r.get(14)?,
+        gps_lon: r.get(15)?,
+        is_favorite: r.get::<_, i64>(16)? != 0,
+        is_corrupt: r.get::<_, i64>(17)? != 0,
+        last_error: r.get(18)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_upsert(path: &str, sha: &str, size: u64) -> AssetUpsert {
+        AssetUpsert {
+            path: PathBuf::from(path),
+            sha256: sha.to_string(),
+            kind: AssetKind::Image,
+            mime_type: "image/jpeg".into(),
+            size_bytes: size,
+            mtime_ms: 1_700_000_000_000,
+            metadata: MediaMetadata {
+                width: Some(100),
+                height: Some(80),
+                ..Default::default()
+            },
+            is_corrupt: false,
+            last_error: None,
+        }
+    }
+
+    #[test]
+    fn exact_duplicates_favorites_and_albums() {
+        let store = LumenStore::open_in_memory().unwrap();
+        let a1 = store
+            .upsert_asset(&sample_upsert("/tmp/a.jpg", "deadbeef", 1234))
+            .unwrap();
+        let a2 = store
+            .upsert_asset(&sample_upsert("/tmp/b.jpg", "deadbeef", 1234))
+            .unwrap();
+        let _a3 = store
+            .upsert_asset(&sample_upsert("/tmp/c.jpg", "cafebabe", 500))
+            .unwrap();
+
+        store.set_favorite(a2, true).unwrap();
+        let dupes = store.find_exact_duplicates().unwrap();
+        assert_eq!(dupes.len(), 1);
+        assert_eq!(dupes[0].assets.len(), 2);
+        // Favorite should sort first as keeper.
+        assert_eq!(dupes[0].assets[0].id, a2);
+        assert_eq!(dupes[0].reclaimable_bytes, 1234);
+
+        let album = store.create_album("Trips").unwrap();
+        store.add_asset_to_album(&album.name, a1).unwrap();
+        store.add_asset_to_album(&album.id.0, a2).unwrap();
+        let albums = store.list_albums().unwrap();
+        assert_eq!(albums[0].asset_count, 2);
+
+        store.remove_asset_from_album("Trips", a1).unwrap();
+        assert_eq!(store.list_albums().unwrap()[0].asset_count, 1);
+
+        assert!(!store.needs_source_sync(Path::new("/tmp/a.jpg"), 1234, 1_700_000_000_000).unwrap());
+        assert!(store.needs_source_sync(Path::new("/tmp/a.jpg"), 1235, 1_700_000_000_000).unwrap());
+    }
+}

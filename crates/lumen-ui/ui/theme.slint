@@ -1,0 +1,65 @@
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    // 0 = System, 1 = Dark, 2 = Light, 3 = AMOLED
+    in-out property <int> mode: 0;
+
+    out property <bool> is-dark: mode == 1 || mode == 3
+        || (mode == 0 && Palette.color-scheme == ColorScheme.dark);
+    out property <bool> is-amoled: mode == 3;
+
+    // Cool Material Design 3 tonal surface hierarchy
+    out property <color> surface: is-amoled ? #000000 : (is-dark ? #111318 : #f8f9fd);
+    out property <color> surface-container-lowest: is-amoled ? #000000 : (is-dark ? #0c0e13 : #ffffff);
+    out property <color> surface-container-low: is-amoled ? #0a0b0f : (is-dark ? #191c22 : #f2f3f9);
+    out property <color> surface-container: is-amoled ? #111318 : (is-dark ? #1d2027 : #eceef6);
+    out property <color> surface-container-high: is-amoled ? #191c22 : (is-dark ? #282a31 : #e6e8f1);
+    out property <color> surface-container-highest: is-amoled ? #23262e : (is-dark ? #33353d : #e0e2ec);
+
+    // Foreground & outline tokens
+    out property <color> on-surface: is-dark ? #e3e2ea : #191b22;
+    out property <color> on-surface-variant: is-dark ? #c5c6d2 : #45464f;
+    out property <color> on-surface-dim: is-dark ? #8f909c : #6e707a;
+    out property <color> outline: is-dark ? #8e909c : #757681;
+    out property <color> outline-variant: is-amoled ? #24262e : (is-dark ? #444650 : #c5c6d2);
+
+    // Cool indigo/lavender M3 accent & container tokens
+    out property <color> primary: is-dark ? #b9c3ff : #4a58a9;
+    out property <color> on-primary: is-dark ? #182778 : #ffffff;
+    out property <color> primary-container: is-dark ? #313f90 : #dde1ff;
+    out property <color> on-primary-container: is-dark ? #dde1ff : #00115a;
+
+    out property <color> secondary-container: is-dark ? #3e455b : #dce1f8;
+    out property <color> on-secondary-container: is-dark ? #dce1f8 : #151b2d;
+
+    out property <color> hover-tint: is-dark ? #ffffff12 : #191b220d;
+    out property <color> press-tint: is-dark ? #ffffff1e : #191b2218;
+
+    // Semantic status colors
+    out property <color> ok: is-dark ? #7fd6a3 : #257a4e;
+    out property <color> ok-container: is-dark ? #163b27 : #cdeedd;
+    out property <color> warn: is-dark ? #f0be6a : #9a6300;
+    out property <color> error: is-dark ? #ffb4ab : #ba1a1a;
+    out property <color> error-container: is-dark ? #5b1b19 : #ffdad6;
+    out property <color> on-error-container: is-dark ? #ffdad6 : #410002;
+
+    // Viewer backdrop stays darkroom-neutral in both Light and Dark themes
+    out property <color> viewer-bg: #07080be8;
+    out property <color> viewer-pill: #1b1d24d9;
+    out property <color> viewer-ink: #f0f1f6;
+
+    // Material 3 shape tokens
+    out property <length> radius-xs: 4px;
+    out property <length> radius-sm: 8px;
+    out property <length> radius-md: 12px;
+    out property <length> radius-lg: 16px;
+    out property <length> radius-xl: 24px;
+    out property <length> radius-pill: 999px;
+
+    // Adaptive window size class breakpoints (M3 spec)
+    out property <length> compact-max: 600px;
+    out property <length> medium-max: 840px;
+    out property <length> rail-medium-width: 76px;
+    out property <length> rail-expanded-width: 220px;
+    out property <length> bottom-nav-clearance: 84px;
+}

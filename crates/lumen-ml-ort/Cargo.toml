@@ -1,0 +1,28 @@
+[package]
+name = "lumen-ml-ort"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = ["webgpu"]
+webgpu = ["ort/webgpu"]
+cpu-only = []
+load-dynamic = ["ort/load-dynamic"]
+
+[dependencies]
+hex.workspace = true
+lumen-core.workspace = true
+lumen-ml-api.workspace = true
+lumen-ml-preprocess.workspace = true
+ort.workspace = true
+parking_lot.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

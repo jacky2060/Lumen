@@ -1,0 +1,197 @@
+use crate::error::{LumenError, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+pub const DEFAULT_IGNORE_GLOBS: &[&str] = &[
+    ".*",
+    "**/.*",
+    "**/.git/**",
+    "**/node_modules/**",
+    "*.tmp",
+    "*.part",
+    "*.crdownload",
+    "*.swp",
+    "*~",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ExecutionPreference {
+    #[default]
+    WebGpuThenCpu,
+    CpuOnly,
+    Auto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum SearchEngineKind {
+    #[default]
+    Siglip2NaflexBase,
+    Siglip2NaflexBaseInt8,
+    Siglip2NaflexSo400m,
+    EmbeddingGemma2,
+    ClipVitB32,
+}
+
+/// EmbeddingGemma 2 Matryoshka (MRL) dimension used in RAM for search.
+/// SQLite always persists the full 768-d f16 vector so switching requires zero re-indexing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum MrlDim {
+    #[serde(rename = "768")]
+    #[default]
+    Full768,
+    #[serde(rename = "512")]
+    Dim512,
+    #[serde(rename = "256")]
+    Dim256,
+}
+
+impl MrlDim {
+    pub fn as_usize(self) -> usize {
+        match self {
+            Self::Full768 => 768,
+            Self::Dim512 => 512,
+            Self::Dim256 => 256,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum HandoverAuthMode {
+    #[default]
+    Bearer,
+    Hmac,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum HandoverSinkMode {
+    #[default]
+    Local,
+    Server,
+    Both,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HandoverConfig {
+    pub enabled: bool,
+    pub server_url: String,
+    pub local_url: Option<String>,
+    pub access_secret: String,
+    pub auth_mode: HandoverAuthMode,
+    pub sink_mode: HandoverSinkMode,
+    pub remote_search: bool,
+    pub pinned_engine: Option<String>,
+}
+
+impl Default for HandoverConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            server_url: String::new(),
+            local_url: None,
+            access_secret: String::new(),
+            auth_mode: HandoverAuthMode::Bearer,
+            sink_mode: HandoverSinkMode::Local,
+            remote_search: false,
+            pinned_engine: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Dark,
+    Light,
+    Amoled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LumenConfig {
+    pub watched_dirs: Vec<PathBuf>,
+    pub ignore_globs: Vec<String>,
+    pub thumbnail_max_edge: u32,
+    pub video_max_frames: usize,
+    pub active_search_engine: SearchEngineKind,
+    pub eg2_mrl_dim: MrlDim,
+    pub default_execution_provider: ExecutionPreference,
+    pub model_ep_overrides: BTreeMap<String, ExecutionPreference>,
+    pub near_duplicate_threshold: f32,
+    pub theme_mode: ThemeMode,
+    pub handover: HandoverConfig,
+}
+
+impl Default for LumenConfig {
+    fn default() -> Self {
+        Self {
+            watched_dirs: Vec::new(),
+            ignore_globs: DEFAULT_IGNORE_GLOBS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            thumbnail_max_edge: 512,
+            video_max_frames: 12,
+            active_search_engine: SearchEngineKind::Siglip2NaflexBase,
+            eg2_mrl_dim: MrlDim::Full768,
+            default_execution_provider: ExecutionPreference::WebGpuThenCpu,
+            model_ep_overrides: BTreeMap::new(),
+            near_duplicate_threshold: 0.94,
+            theme_mode: ThemeMode::System,
+            handover: HandoverConfig::default(),
+        }
+    }
+}
+
+impl LumenConfig {
+    pub fn load_or_default(path: &Path) -> Result<Self> {
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let raw = std::fs::read_to_string(path).map_err(|e| LumenError::io_path(path, e))?;
+        toml::from_str(&raw).map_err(|e| LumenError::Config(format!("{}: {e}", path.display())))
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| LumenError::io_path(parent, e))?;
+        }
+        let serialized =
+            toml::to_string_pretty(self).map_err(|e| LumenError::Serialization(e.to_string()))?;
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, serialized).map_err(|e| LumenError::io_path(&tmp, e))?;
+        std::fs::rename(&tmp, path).map_err(|e| LumenError::io_path(path, e))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_mode_defaults_to_system_and_roundtrips() {
+        let legacy: LumenConfig = toml::from_str("thumbnail_max_edge = 512\n").unwrap();
+        assert_eq!(legacy.theme_mode, ThemeMode::System);
+
+        for mode in [
+            ThemeMode::System,
+            ThemeMode::Dark,
+            ThemeMode::Light,
+            ThemeMode::Amoled,
+        ] {
+            let mut cfg = LumenConfig::default();
+            cfg.theme_mode = mode;
+            let raw = toml::to_string_pretty(&cfg).unwrap();
+            let parsed: LumenConfig = toml::from_str(&raw).unwrap();
+            assert_eq!(parsed.theme_mode, mode);
+        }
+    }
+}

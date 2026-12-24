@@ -1,0 +1,207 @@
+use lumen_core::{LumenError, Result};
+use rusqlite::Connection;
+
+pub const SCHEMA_VERSION: i64 = 1;
+
+const SCHEMA_V1: &str = r#"
+CREATE TABLE IF NOT EXISTS schema_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS assets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    path TEXT NOT NULL UNIQUE,
+    sha256 TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('image', 'video')),
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    mtime_ms INTEGER NOT NULL,
+    width INTEGER,
+    height INTEGER,
+    duration_ms INTEGER,
+    orientation INTEGER,
+    captured_at INTEGER,
+    camera_make TEXT,
+    camera_model TEXT,
+    gps_lat REAL,
+    gps_lon REAL,
+    is_favorite INTEGER NOT NULL DEFAULT 0,
+    is_corrupt INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    indexed_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_assets_sha256 ON assets(sha256);
+CREATE INDEX IF NOT EXISTS idx_assets_captured_at ON assets(captured_at DESC);
+CREATE INDEX IF NOT EXISTS idx_assets_favorite ON assets(is_favorite) WHERE is_favorite = 1;
+
+CREATE TABLE IF NOT EXISTS albums (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    cover_asset_id INTEGER REFERENCES assets(id) ON DELETE SET NULL,
+    created_at INTEGER NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS album_assets (
+    album_id TEXT NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+    asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    added_at INTEGER NOT NULL,
+    PRIMARY KEY (album_id, asset_id)
+);
+
+CREATE TABLE IF NOT EXISTS embeddings (
+    asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    model_id TEXT NOT NULL,
+    revision_tag TEXT NOT NULL,
+    dim INTEGER NOT NULL,
+    vector_f16 BLOB NOT NULL,
+    indexed_at INTEGER NOT NULL,
+    PRIMARY KEY (asset_id, model_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_embeddings_model_rev ON embeddings(model_id, revision_tag);
+
+CREATE TABLE IF NOT EXISTS categories (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    prompt_terms TEXT NOT NULL,
+    sensitivity REAL NOT NULL DEFAULT 0.5,
+    is_custom INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS asset_categories (
+    asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    category_id TEXT NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+    model_id TEXT NOT NULL,
+    score REAL NOT NULL,
+    is_manual INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (asset_id, category_id)
+);
+
+CREATE TABLE IF NOT EXISTS category_exclusions (
+    asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    category_id TEXT NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+    excluded_at INTEGER NOT NULL,
+    PRIMARY KEY (asset_id, category_id)
+);
+
+CREATE TABLE IF NOT EXISTS persons (
+    id TEXT PRIMARY KEY,
+    display_name TEXT,
+    is_hidden INTEGER NOT NULL DEFAULT 0,
+    cover_face_id INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS faces (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    revision_tag TEXT NOT NULL,
+    left REAL NOT NULL,
+    top REAL NOT NULL,
+    right REAL NOT NULL,
+    bottom REAL NOT NULL,
+    confidence REAL NOT NULL,
+    landmarks_blob BLOB,
+    embedding_f16 BLOB NOT NULL,
+    person_id TEXT REFERENCES persons(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_faces_asset ON faces(asset_id);
+CREATE INDEX IF NOT EXISTS idx_faces_person ON faces(person_id);
+
+CREATE TABLE IF NOT EXISTS face_assertions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    left REAL NOT NULL,
+    top REAL NOT NULL,
+    right REAL NOT NULL,
+    bottom REAL NOT NULL,
+    person_id TEXT NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+    include INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS face_suppressions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    left REAL NOT NULL,
+    top REAL NOT NULL,
+    right REAL NOT NULL,
+    bottom REAL NOT NULL,
+    suppressed_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ocr_documents (
+    asset_id INTEGER PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+    revision_tag TEXT NOT NULL,
+    packs_used TEXT NOT NULL,
+    plain_text TEXT NOT NULL,
+    lines_json TEXT NOT NULL,
+    indexed_at INTEGER NOT NULL
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS ocr_fts USING fts5(
+    plain_text,
+    content='ocr_documents',
+    content_rowid='asset_id',
+    tokenize='unicode61 remove_diacritics 2'
+);
+
+CREATE TRIGGER IF NOT EXISTS ocr_ai AFTER INSERT ON ocr_documents BEGIN
+    INSERT INTO ocr_fts(rowid, plain_text) VALUES (new.asset_id, new.plain_text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS ocr_ad AFTER DELETE ON ocr_documents BEGIN
+    INSERT INTO ocr_fts(ocr_fts, rowid, plain_text) VALUES ('delete', old.asset_id, old.plain_text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS ocr_au AFTER UPDATE ON ocr_documents BEGIN
+    INSERT INTO ocr_fts(ocr_fts, rowid, plain_text) VALUES ('delete', old.asset_id, old.plain_text);
+    INSERT INTO ocr_fts(rowid, plain_text) VALUES (new.asset_id, new.plain_text);
+END;
+
+CREATE TABLE IF NOT EXISTS scan_phases (
+    asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    phase TEXT NOT NULL,
+    revision_tag TEXT NOT NULL,
+    status TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (asset_id, phase)
+);
+
+CREATE INDEX IF NOT EXISTS idx_scan_phases_status ON scan_phases(phase, status);
+
+CREATE TABLE IF NOT EXISTS duplicate_dismissals (
+    asset_a INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    asset_b INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('exact', 'near')),
+    dismissed_at INTEGER NOT NULL,
+    PRIMARY KEY (asset_a, asset_b, kind)
+);
+"#;
+
+pub fn migrate(conn: &Connection) -> Result<()> {
+    conn.pragma_update(None, "journal_mode", "WAL")
+        .map_err(|e| LumenError::Database(e.to_string()))?;
+    conn.pragma_update(None, "synchronous", "NORMAL")
+        .map_err(|e| LumenError::Database(e.to_string()))?;
+    conn.pragma_update(None, "foreign_keys", "ON")
+        .map_err(|e| LumenError::Database(e.to_string()))?;
+    conn.pragma_update(None, "busy_timeout", 5000)
+        .map_err(|e| LumenError::Database(e.to_string()))?;
+
+    conn.execute_batch(SCHEMA_V1)
+        .map_err(|e| LumenError::Database(format!("schema migration failed: {e}")))?;
+
+    conn.execute(
+        "INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('schema_version', ?1)",
+        [SCHEMA_VERSION.to_string()],
+    )
+    .map_err(|e| LumenError::Database(e.to_string()))?;
+
+    Ok(())
+}

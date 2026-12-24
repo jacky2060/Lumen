@@ -1,0 +1,306 @@
+{
+  "schema_version": 1,
+  "groups": [
+    {
+      "id": "siglip2-naflex-base",
+      "display_name": "SigLIP 2 NaFlex (Base, 768-d)",
+      "category": "search",
+      "revision_tag": "siglip2-naflex-base-v1",
+      "license": "Apache-2.0",
+      "description": "Default native-aspect-ratio Smart Search engine (~1.5 GB). Great for screenshots, panoramas, and documents.",
+      "artifacts": [
+        {
+          "file_name": "vision_model.onnx",
+          "url": "https://huggingface.co/upshift/siglip2-base-patch16-naflex-onnx/resolve/e0e68ca8ad7eeeb6ac67669e5afa0f8c30ffe0be/vision_model.onnx",
+          "sha256": "3a715a6d27dfe5984098053e16bd245ebc8012894687a0bb3e01c05d1e5a6714",
+          "size_bytes": 219002
+        },
+        {
+          "file_name": "vision_model.onnx_data",
+          "url": "https://huggingface.co/upshift/siglip2-base-patch16-naflex-onnx/resolve/e0e68ca8ad7eeeb6ac67669e5afa0f8c30ffe0be/vision_model.onnx_data",
+          "sha256": "0e3d9cd8405d55ac1a10173ebae7f653965982dd7ff3dc4af121aa40dfdaae1a",
+          "size_bytes": 371785728
+        },
+        {
+          "file_name": "text_model.onnx",
+          "url": "https://huggingface.co/upshift/siglip2-base-patch16-naflex-onnx/resolve/e0e68ca8ad7eeeb6ac67669e5afa0f8c30ffe0be/text_model.onnx",
+          "sha256": "f4d8bf8d1b158aaf72b8b15dbefc2c107aad7a892ac7a9cbe6dd93eab9082b0d",
+          "size_bytes": 189195
+        },
+        {
+          "file_name": "text_model.onnx_data",
+          "url": "https://huggingface.co/upshift/siglip2-base-patch16-naflex-onnx/resolve/e0e68ca8ad7eeeb6ac67669e5afa0f8c30ffe0be/text_model.onnx_data",
+          "sha256": "cff26d9567cf085199feb431a374dfc52fa6c1f4d1e760c8af0473cd3b95c65b",
+          "size_bytes": 1129250816
+        },
+        {
+          "file_name": "tokenizer.json",
+          "url": "https://huggingface.co/upshift/siglip2-base-patch16-naflex-onnx/resolve/e0e68ca8ad7eeeb6ac67669e5afa0f8c30ffe0be/tokenizer.json",
+          "sha256": "58a1696e79c9d97937389ed116f552a15c84811d7b8023918b86f4bc5775b1b0",
+          "size_bytes": 34356304
+        }
+      ]
+    },
+    {
+      "id": "siglip2-naflex-base-int8",
+      "display_name": "SigLIP 2 NaFlex (Base INT8, 768-d, 576 patches)",
+      "category": "search",
+      "revision_tag": "siglip2-naflex-base-int8-v1",
+      "license": "Apache-2.0",
+      "description": "Compact CPU weight-only INT8 SigLIP 2 NaFlex (~475 MB, 576-patch budget). Fast, stable CPU search without WebGPU hangs.",
+      "artifacts": [
+        {
+          "file_name": "vision_model_int8.onnx",
+          "url": "https://huggingface.co/coalaura/siglip2-base-patch16-naflex-ONNX/resolve/2e7cf45ce66dc35949ca44d61207826641ed5827/onnx/vision_model_int8.onnx",
+          "sha256": "de06bfaf5bad8f3190d130a8d85ae1445384ae90c943b9384dc39a0e75d8a946",
+          "size_bytes": 210854
+        },
+        {
+          "file_name": "vision_model_int8.onnx_data",
+          "url": "https://huggingface.co/coalaura/siglip2-base-patch16-naflex-ONNX/resolve/2e7cf45ce66dc35949ca44d61207826641ed5827/onnx/vision_model_int8.onnx_data",
+          "sha256": "18666916a9cac8c335308b74f32545760ce64f0ed06a9187b71070a07af34be0",
+          "size_bytes": 143459328
+        },
+        {
+          "file_name": "text_model_int8.onnx",
+          "url": "https://huggingface.co/coalaura/siglip2-base-patch16-naflex-ONNX/resolve/2e7cf45ce66dc35949ca44d61207826641ed5827/onnx/text_model_int8.onnx",
+          "sha256": "e44087163914b7c4ea536fdb457983c04586de53d990f934056245f769fc1316",
+          "size_bytes": 216401
+        },
+        {
+          "file_name": "text_model_int8.onnx_data",
+          "url": "https://huggingface.co/coalaura/siglip2-base-patch16-naflex-ONNX/resolve/2e7cf45ce66dc35949ca44d61207826641ed5827/onnx/text_model_int8.onnx_data",
+          "sha256": "07a9bd04bab8bff9c7962b40a929742267ea898c68eb0b5ac91af1974816333e",
+          "size_bytes": 319779840
+        },
+        {
+          "file_name": "tokenizer.json",
+          "url": "https://huggingface.co/coalaura/siglip2-base-patch16-naflex-ONNX/resolve/2e7cf45ce66dc35949ca44d61207826641ed5827/tokenizer.json",
+          "sha256": "58a1696e79c9d97937389ed116f552a15c84811d7b8023918b86f4bc5775b1b0",
+          "size_bytes": 34356304
+        }
+      ]
+    },
+    {
+      "id": "siglip2-naflex-so400m",
+      "display_name": "SigLIP 2 NaFlex (SO400M, 1152-d)",
+      "category": "search",
+      "revision_tag": "siglip2-naflex-so400m-v1",
+      "license": "Apache-2.0",
+      "description": "Higher-accuracy native-aspect-ratio Smart Search tier (~4.6 GB).",
+      "artifacts": [
+        {
+          "file_name": "vision_model.onnx",
+          "url": "https://huggingface.co/upshift/siglip2-so400m-patch16-naflex-onnx/resolve/a3569a9b7af2a34037ecca795a7d5ed95741133b/vision_model.onnx",
+          "sha256": "0f8f553d279f3fbf9661c5a6e664da2ede279220f3044aff6760423c7849593e",
+          "size_bytes": 458034
+        },
+        {
+          "file_name": "vision_model.onnx_data",
+          "url": "https://huggingface.co/upshift/siglip2-so400m-patch16-naflex-onnx/resolve/a3569a9b7af2a34037ecca795a7d5ed95741133b/vision_model.onnx_data",
+          "sha256": "7fd4efa791dd8d3a3616170ebd7bccfacfe28128b0f6871b63b115cac14cde73",
+          "size_bytes": 1712955392
+        },
+        {
+          "file_name": "text_model.onnx",
+          "url": "https://huggingface.co/upshift/siglip2-so400m-patch16-naflex-onnx/resolve/a3569a9b7af2a34037ecca795a7d5ed95741133b/text_model.onnx",
+          "sha256": "dee2d3e4ced3d97423982de17119f4b790ac4d2d12f270339c4dc8dbced4ff7d",
+          "size_bytes": 420156
+        },
+        {
+          "file_name": "text_model.onnx_data",
+          "url": "https://huggingface.co/upshift/siglip2-so400m-patch16-naflex-onnx/resolve/a3569a9b7af2a34037ecca795a7d5ed95741133b/text_model.onnx_data",
+          "sha256": "74abba0c6695dafb536020ff35fbe41b0beae2ff7403e4f089e7432976a97f97",
+          "size_bytes": 2832465920
+        },
+        {
+          "file_name": "tokenizer.json",
+          "url": "https://huggingface.co/upshift/siglip2-so400m-patch16-naflex-onnx/resolve/a3569a9b7af2a34037ecca795a7d5ed95741133b/tokenizer.json",
+          "sha256": "58a1696e79c9d97937389ed116f552a15c84811d7b8023918b86f4bc5775b1b0",
+          "size_bytes": 34356304
+        }
+      ]
+    },
+    {
+      "id": "embeddinggemma-2",
+      "display_name": "EmbeddingGemma 2 (q4, 768-d, MRL + Video)",
+      "category": "search",
+      "revision_tag": "eg2-v1",
+      "license": "Gemma",
+      "description": "Multilingual search (~315 MB) with native multi-frame video embeddings and RAM-only MRL truncation (768/512/256).",
+      "artifacts": [
+        {
+          "file_name": "model_q4.onnx",
+          "url": "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/onnx/model_q4.onnx",
+          "sha256": "f9eeba97acddf139b8ee2ddf04bc30dceafa88de93fadf74d7644e0d61a477a9",
+          "size_bytes": 490742
+        },
+        {
+          "file_name": "model_q4.onnx_data",
+          "url": "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/onnx/model_q4.onnx_data",
+          "sha256": "c3975f2d1ab7a1878ae31a7d7a9b7804a827aff3800b60dfceafce21cac3df49",
+          "size_bytes": 174028800
+        },
+        {
+          "file_name": "vision_encoder_q4.onnx",
+          "url": "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/onnx/vision_encoder_q4.onnx",
+          "sha256": "7ea284226d4938f0ad921ab091f1d80a9ca699aa802984ef5cd5eec4f4761d96",
+          "size_bytes": 159400
+        },
+        {
+          "file_name": "vision_encoder_q4.onnx_data",
+          "url": "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/onnx/vision_encoder_q4.onnx_data",
+          "sha256": "0a9d6c927334f152a33dd90874f65d6ea5228999abe6a450d3f7813677fa704c",
+          "size_bytes": 108957696
+        },
+        {
+          "file_name": "tokenizer.json",
+          "url": "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/tokenizer.json",
+          "sha256": "4d777ef5bdc1aa36227abdfb77c3e49e7b9c892d16e1b6bda41c393504828be4",
+          "size_bytes": 32170510
+        },
+        {
+          "file_name": "tokenizer_config.json",
+          "url": "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/tokenizer_config.json",
+          "sha256": null,
+          "size_bytes": 1599,
+          "optional": true
+        }
+      ]
+    },
+    {
+      "id": "clip-vit-b32",
+      "display_name": "CLIP ViT-B/32 (INT8, 512-d)",
+      "category": "search",
+      "revision_tag": "clip-vit-b32-v1",
+      "license": "Apache-2.0",
+      "description": "Lightweight fallback engine (~150 MB). Import offline via `lumen models import clip-vit-b32 reference/ReFra-6.0.0/ml-models/src/main/assets`.",
+      "artifacts": [
+        {
+          "file_name": "visual_quant.onnx",
+          "url": null,
+          "sha256": "a2fbb26b5f6ab5c79dd9bf99ab2dbac4711abc88dc2e20afc02a0827aa3d59c2",
+          "size_bytes": null
+        },
+        {
+          "file_name": "textual_quant.onnx",
+          "url": null,
+          "sha256": "1ebb71a5ea1897823a829af8fc8168c5cfff761969bb62aee1fafdf5a2788aba",
+          "size_bytes": null
+        },
+        {
+          "file_name": "vocab.json",
+          "url": null,
+          "sha256": "e089ad92ba36837a0d31433e555c8f45fe601ab5c221d4f607ded32d9f7a4349",
+          "size_bytes": null
+        },
+        {
+          "file_name": "merges.txt",
+          "url": null,
+          "sha256": "9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a",
+          "size_bytes": null
+        }
+      ]
+    },
+    {
+      "id": "face-balanced",
+      "display_name": "Faces Balanced (YuNet 640 + SFace INT8)",
+      "category": "face",
+      "revision_tag": "face-balanced-v1",
+      "license": "MIT / Apache-2.0",
+      "description": "OpenCV Zoo YuNet INT8 detector (640x640) + SFace INT8 128-d recognizer (~10 MB).",
+      "artifacts": [
+        {
+          "file_name": "face_detection_yunet_2023mar_int8.onnx",
+          "url": "https://huggingface.co/opencv/face_detection_yunet/resolve/3cc26e7f1014a5ee5d74a42acee58bafc9d0a310/face_detection_yunet_2023mar_int8.onnx",
+          "sha256": "321aa5a6afabf7ecc46a3d06bfab2b579dc96eb5c3be7edd365fa04502ad9294",
+          "size_bytes": 100416
+        },
+        {
+          "file_name": "face_recognition_sface_2021dec_int8.onnx",
+          "url": "https://huggingface.co/opencv/face_recognition_sface/resolve/3d7082438a6e4551e840c9b2bb60b71e8da4b524/face_recognition_sface_2021dec_int8.onnx",
+          "sha256": "2b0e941e6f16cc048c20aee0c8e31f569118f65d702914540f7bfdc14048d78a",
+          "size_bytes": 9896933
+        }
+      ]
+    },
+    {
+      "id": "face-accurate",
+      "display_name": "Faces Accurate (YuNet 960 + SFace FP32)",
+      "category": "face",
+      "revision_tag": "face-accurate-v1",
+      "license": "MIT / Apache-2.0",
+      "description": "OpenCV Zoo YuNet INT8 detector (960x960) + SFace FP32 128-d recognizer (~39 MB).",
+      "artifacts": [
+        {
+          "file_name": "face_detection_yunet_2023mar_int8.onnx",
+          "url": "https://huggingface.co/opencv/face_detection_yunet/resolve/3cc26e7f1014a5ee5d74a42acee58bafc9d0a310/face_detection_yunet_2023mar_int8.onnx",
+          "sha256": "321aa5a6afabf7ecc46a3d06bfab2b579dc96eb5c3be7edd365fa04502ad9294",
+          "size_bytes": 100416
+        },
+        {
+          "file_name": "face_recognition_sface_2021dec.onnx",
+          "url": "https://huggingface.co/opencv/face_recognition_sface/resolve/3d7082438a6e4551e840c9b2bb60b71e8da4b524/face_recognition_sface_2021dec.onnx",
+          "sha256": "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+          "size_bytes": 38696353
+        }
+      ]
+    },
+    {
+      "id": "ocr-core",
+      "display_name": "OCR Core (PP-OCRv6 Small + Orientation)",
+      "category": "ocr",
+      "revision_tag": "ppocrv6-small-v1",
+      "license": "Apache-2.0",
+      "description": "PP-OCRv6 small DB detector, PP-LCNet 0/180 orientation classifier, and primary recognizer (~17 MB).",
+      "artifacts": [
+        {
+          "file_name": "ppocrv6-small-det-f16w.onnx",
+          "url": "https://raw.githubusercontent.com/IacobIonut01/ReFra/refs/heads/main/app/ml-models/catalog/hosted/ocr/ppocrv6-small-det-f16w.onnx",
+          "sha256": "e19af65e52ec531df98beb0c2d1117f41a0ca8419d3ccdc93daab1943a3bbc38",
+          "size_bytes": 4985137
+        },
+        {
+          "file_name": "inference.onnx",
+          "url": "https://huggingface.co/PaddlePaddle/PP-LCNet_x0_25_textline_ori_onnx/resolve/aea1f18d97338aaf84b463f90192f2820524a00a/inference.onnx",
+          "sha256": "94a6a0a0425f2b5f08b5df72086f2d72abe40f1d22f6d12d2cd83674f11f2ff3",
+          "size_bytes": 1019454
+        },
+        {
+          "file_name": "ppocrv6-small-rec-f16w.onnx",
+          "url": "https://raw.githubusercontent.com/IacobIonut01/ReFra/refs/heads/main/app/ml-models/catalog/hosted/ocr/ppocrv6-small-rec-f16w.onnx",
+          "sha256": "7f3071930ccf7cec00603438ca8d0b0778ac3f44517273d97619c912ee9728fa",
+          "size_bytes": 10637751
+        },
+        {
+          "file_name": "inference.yml",
+          "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.yml",
+          "sha256": "ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1",
+          "size_bytes": 150579
+        }
+      ]
+    },
+    {
+      "id": "mobilesam",
+      "display_name": "MobileSAM Interactive Subject Cutout",
+      "category": "cutout",
+      "revision_tag": "mobilesam-v1",
+      "license": "Apache-2.0",
+      "description": "Cached image encoder + single-pass prompt mask decoder for interactive subject cutout (~44 MB).",
+      "artifacts": [
+        {
+          "file_name": "vision_encoder.onnx",
+          "url": "https://huggingface.co/HRusby/mobilesam-onnx/resolve/c67a738797c29b09d4eb593e46578719e67a926f/onnx/vision_encoder.onnx",
+          "sha256": "d889571de0d11d662b82ebaaa7f8922aa6ffa3aba3efc575662d9021c42b7c73",
+          "size_bytes": 28051751
+        },
+        {
+          "file_name": "prompt_encoder_mask_decoder.onnx",
+          "url": "https://huggingface.co/HRusby/mobilesam-onnx/resolve/c67a738797c29b09d4eb593e46578719e67a926f/onnx/prompt_encoder_mask_decoder.onnx",
+          "sha256": "2d212fda116cc4c2c889000d37bba48266f7a56f943bd32665bba5a073b0a4f3",
+          "size_bytes": 16434455
+        }
+      ]
+    }
+  ]
+}

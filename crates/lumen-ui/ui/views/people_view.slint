@@ -1,0 +1,132 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Icons } from "../icons.slint";
+import { PersonRow } from "../types.slint";
+import { M3Button, M3IconButton, SectionCard } from "../components/primitives.slint";
+
+export component PeopleView inherits VerticalLayout {
+    in property <bool> is-compact: false;
+    in property <length> bottom-clearance: 12px;
+    in property <[PersonRow]> people;
+
+    callback recluster-people();
+    callback toggle-person-hidden(string, bool);
+    callback delete-person(string);
+    callback go-back();
+
+    padding-left: is-compact ? 10px : 16px;
+    padding-right: is-compact ? 10px : 16px;
+    padding-top: is-compact ? 10px : 14px;
+    spacing: 12px;
+
+    HorizontalLayout {
+        spacing: 8px;
+        if is-compact: M3IconButton {
+            size: 36px;
+            icon: Icons.arrow-back;
+            tint: Theme.on-surface;
+            bg: Theme.surface-container;
+            clicked => { root.go-back(); }
+        }
+        Text {
+            text: "People";
+            color: Theme.on-surface;
+            font-size: 20px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        M3Button {
+            btn-height: 34px;
+            variant: 0;
+            text: is-compact ? "Recluster" : "Recluster Deterministically";
+            clicked => { root.recluster-people(); }
+        }
+    }
+
+    if people.length == 0: SectionCard {
+        HorizontalLayout {
+            padding: 16px;
+            Text {
+                text: "No faces clustered yet. Install face-balanced or face-accurate models and run indexing.";
+                color: Theme.on-surface-variant;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            alignment: start;
+            spacing: 8px;
+            padding-bottom: bottom-clearance;
+            for p in people: SectionCard {
+                height: 62px;
+                HorizontalLayout {
+                    y: (parent.height - self.height) / 2;
+                    width: parent.width;
+                    height: 44px;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    Rectangle {
+                        width: 38px;
+                        height: 38px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 19px;
+                        background: Theme.secondary-container;
+                        Image {
+                            width: 18px;
+                            height: 18px;
+                            x: 10px;
+                            y: 10px;
+                            source: Icons.people;
+                            colorize: Theme.on-secondary-container;
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        Text {
+                            text: p.name + (p.is-hidden ? " (hidden)" : "");
+                            color: Theme.on-surface;
+                            font-weight: 500;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: p.face-count + " faces";
+                            color: Theme.on-surface-dim;
+                            font-size: 11px;
+                        }
+                    }
+                    Rectangle {
+                        width: 78px;
+                        height: 32px;
+                        y: (parent.height - self.height) / 2;
+                        M3Button {
+                            width: parent.width;
+                            btn-height: 32px;
+                            variant: 2;
+                            text: p.is-hidden ? "Unhide" : "Hide";
+                            clicked => { root.toggle-person-hidden(p.id, !p.is-hidden); }
+                        }
+                    }
+                    Rectangle {
+                        width: 36px;
+                        height: 36px;
+                        y: (parent.height - self.height) / 2;
+                        M3IconButton {
+                            size: 36px;
+                            icon-size: 18px;
+                            icon: Icons.delete;
+                            tint: Theme.error;
+                            clicked => { root.delete-person(p.id); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

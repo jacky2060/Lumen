@@ -1,0 +1,218 @@
+import { Theme } from "../theme.slint";
+import { Icons } from "../icons.slint";
+import { BarcodeChip } from "../types.slint";
+import { M3IconButton } from "../components/primitives.slint";
+
+/// ReFra-style full-screen Viewer overlay with floating rounded top bar & bottom action pill.
+export component ViewerOverlay inherits Rectangle {
+    in property <bool> is-compact: false;
+    in property <int> asset-id: -1;
+    in property <string> filename: "";
+    in property <string> meta: "";
+    in property <bool> favorite: false;
+    in property <bool> has-image: false;
+    in property <image> preview;
+    in property <[BarcodeChip]> barcodes;
+    in-out property <float> scale: 1.0;
+    in-out property <angle> rotation: 0deg;
+
+    property <bool> show-info: false;
+    property <float> gesture-base-scale: 1.0;
+    property <angle> gesture-base-rotation: 0deg;
+
+    callback close();
+    callback prev();
+    callback next();
+    callback toggle-favorite(int);
+    callback trash(int);
+
+    background: Theme.viewer-bg;
+
+    // Modal event sink: prevents background grids from scrolling or clicking through.
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        scroll-event(_event) => { return accept; }
+    }
+
+    // Image viewport (edge-to-edge)
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        clip: true;
+
+        if has-image: Image {
+            width: parent.width * scale;
+            height: parent.height * scale;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            source: preview;
+            image-fit: contain;
+            transform-rotation: rotation;
+        }
+
+        TouchArea {
+            width: 100%;
+            height: 100%;
+            scroll-event(event) => {
+                if event.delta-y > 0px {
+                    root.scale = Math.min(8.0, root.scale * 1.12);
+                } else if event.delta-y < 0px {
+                    root.scale = Math.max(0.5, root.scale / 1.12);
+                }
+                return accept;
+            }
+        }
+
+        ScaleRotateGestureHandler {
+            width: 100%;
+            height: 100%;
+            started => {
+                root.gesture-base-scale = root.scale;
+                root.gesture-base-rotation = root.rotation;
+            }
+            updated => {
+                root.scale = Math.max(0.5, Math.min(8.0, root.gesture-base-scale * self.scale));
+                root.rotation = root.gesture-base-rotation + self.rotation;
+            }
+        }
+    }
+
+    // Floating rounded top bar
+    Rectangle {
+        x: 12px;
+        y: 12px;
+        width: parent.width - 24px;
+        height: 50px;
+        border-radius: Theme.radius-pill;
+        background: Theme.viewer-pill;
+
+        HorizontalLayout {
+            y: (parent.height - self.height) / 2;
+            width: parent.width;
+            height: 38px;
+            padding-left: 6px;
+            padding-right: 6px;
+            spacing: 6px;
+            M3IconButton {
+                size: 38px;
+                icon: Icons.arrow-back;
+                tint: Theme.viewer-ink;
+                clicked => { root.close(); }
+            }
+            Text {
+                text: filename;
+                color: Theme.viewer-ink;
+                font-size: 14px;
+                font-weight: 500;
+                horizontal-stretch: 1;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            M3IconButton {
+                size: 38px;
+                icon: Icons.reset;
+                tint: Theme.viewer-ink;
+                clicked => { root.scale = 1.0; root.rotation = 0deg; }
+            }
+            M3IconButton {
+                size: 38px;
+                icon: Icons.info;
+                tint: show-info ? Theme.primary : Theme.viewer-ink;
+                clicked => { root.show-info = !root.show-info; }
+            }
+        }
+    }
+
+    // Optional metadata info card & detected barcode chips
+    VerticalLayout {
+        x: 16px;
+        y: parent.height - self.height - 84px;
+        width: parent.width - 32px;
+        spacing: 6px;
+        alignment: end;
+
+        if barcodes.length > 0: HorizontalLayout {
+            alignment: center;
+            spacing: 6px;
+            for chip in barcodes: Rectangle {
+                height: 28px;
+                background: Theme.primary-container;
+                border-radius: Theme.radius-pill;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    Text {
+                        text: "[" + chip.format + "] " + chip.payload;
+                        color: Theme.on-primary-container;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        if show-info: Rectangle {
+            x: (parent.width - self.width) / 2;
+            width: Math.min(parent.width, 540px);
+            border-radius: Theme.radius-md;
+            background: Theme.viewer-pill;
+            HorizontalLayout {
+                padding: 10px;
+                Text {
+                    text: meta;
+                    color: Theme.viewer-ink;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+    }
+
+    // Floating rounded bottom action pill (ReFra 2.png style)
+    Rectangle {
+        width: Math.min(parent.width - 24px, 288px);
+        height: 54px;
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - 16px;
+        border-radius: Theme.radius-pill;
+        background: Theme.viewer-pill;
+        border-width: 1px;
+        border-color: #ffffff1f;
+
+        HorizontalLayout {
+            y: (parent.height - self.height) / 2;
+            width: parent.width;
+            height: 42px;
+            padding-left: 10px;
+            padding-right: 10px;
+            alignment: space-between;
+            M3IconButton {
+                size: 42px;
+                icon: Icons.chevron-left;
+                tint: Theme.viewer-ink;
+                clicked => { root.prev(); }
+            }
+            M3IconButton {
+                size: 42px;
+                icon: favorite ? Icons.heart-filled : Icons.heart;
+                tint: favorite ? #ff8a9a : Theme.viewer-ink;
+                clicked => { root.toggle-favorite(asset-id); }
+            }
+            M3IconButton {
+                size: 42px;
+                icon: Icons.chevron-right;
+                tint: Theme.viewer-ink;
+                clicked => { root.next(); }
+            }
+            M3IconButton {
+                size: 42px;
+                icon: Icons.delete;
+                tint: Theme.error;
+                clicked => { root.trash(asset-id); }
+            }
+        }
+    }
+}

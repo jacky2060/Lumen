@@ -1,0 +1,289 @@
+import { Theme } from "../theme.slint";
+import { Icons } from "../icons.slint";
+import { M3Button, ProgressPill } from "primitives.slint";
+
+component RailItem inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> active;
+    in property <bool> expanded;
+    callback clicked;
+
+    height: expanded ? 42px : 54px;
+    border-radius: Theme.radius-pill;
+    background: transparent;
+
+    // Expanded pill layout (M3 Navigation Drawer / Rail item)
+    if expanded: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: Theme.radius-pill;
+        background: active ? Theme.secondary-container : (ta-e.has-hover ? Theme.hover-tint : transparent);
+
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 12px;
+            Image {
+                width: 20px;
+                height: 20px;
+                source: icon;
+                colorize: active ? Theme.on-secondary-container : Theme.on-surface-variant;
+                y: (parent.height - self.height) / 2;
+            }
+            Text {
+                text: label;
+                color: active ? Theme.on-secondary-container : Theme.on-surface-variant;
+                font-size: 13px;
+                font-weight: active ? 600 : 500;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+        }
+        ta-e := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+        }
+    }
+
+    // Medium slim icon-only rail item (M3 NavigationRail)
+    if !expanded: VerticalLayout {
+        alignment: center;
+        spacing: 4px;
+        Rectangle {
+            width: 52px;
+            height: 30px;
+            x: (parent.width - self.width) / 2;
+            border-radius: 15px;
+            background: active ? Theme.secondary-container : (ta-m.has-hover ? Theme.hover-tint : transparent);
+            Image {
+                width: 20px;
+                height: 20px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                source: icon;
+                colorize: active ? Theme.on-secondary-container : Theme.on-surface-variant;
+            }
+            ta-m := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.clicked(); }
+            }
+        }
+        Text {
+            text: label;
+            color: active ? Theme.on-surface : Theme.on-surface-variant;
+            font-size: 10px;
+            font-weight: active ? 600 : 500;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+export component NavRail inherits Rectangle {
+    in property <bool> expanded: true;
+    in property <int> active-tab: 0;
+    in property <string> stats-summary: "";
+    in property <bool> scan-active: false;
+    in property <float> scan-progress: 0.0;
+    in property <string> scan-phase: "";
+    in property <string> scan-counts: "";
+    in property <string> scan-current-file: "";
+    in property <string> watcher-status: "";
+    in property <string> status-text: "";
+    in property <bool> status-is-error: false;
+
+    callback navigate(int);
+    callback rescan();
+    callback cancel-scan();
+
+    width: expanded ? Theme.rail-expanded-width : Theme.rail-medium-width;
+    background: Theme.surface-container-low;
+    border-width: 1px;
+    border-color: Theme.outline-variant;
+
+    VerticalLayout {
+        padding-left: expanded ? 12px : 6px;
+        padding-right: expanded ? 12px : 6px;
+        padding-top: 16px;
+        padding-bottom: 12px;
+        spacing: 4px;
+
+        // Brand mark
+        if expanded: VerticalLayout {
+            padding-left: 12px;
+            padding-bottom: 14px;
+            spacing: 2px;
+            Text {
+                text: "Lumen";
+                color: Theme.on-surface;
+                font-size: 20px;
+                font-weight: 700;
+            }
+            Text {
+                text: stats-summary;
+                color: Theme.on-surface-dim;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+        if !expanded: VerticalLayout {
+            padding-bottom: 10px;
+            alignment: center;
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                x: (parent.width - self.width) / 2;
+                border-radius: 12px;
+                background: Theme.primary-container;
+                Text {
+                    text: "L";
+                    color: Theme.on-primary-container;
+                    font-size: 18px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Core destinations (always reachable on Medium and Expanded)
+        RailItem { icon: Icons.photo; label: "Photos"; active: active-tab == 0; expanded: expanded; clicked => { root.navigate(0); } }
+        RailItem { icon: Icons.search; label: "Search"; active: active-tab == 1; expanded: expanded; clicked => { root.navigate(1); } }
+        RailItem { icon: Icons.library; label: "Library"; active: active-tab == 6; expanded: expanded; clicked => { root.navigate(6); } }
+
+        // Direct shortcuts on Expanded desktop rail for 1-click access
+        if expanded: Rectangle {
+            height: 12px;
+        }
+        if expanded: RailItem { icon: Icons.people; label: "People"; active: active-tab == 2; expanded: true; clicked => { root.navigate(2); } }
+        if expanded: RailItem { icon: Icons.tag; label: "Categories"; active: active-tab == 3; expanded: true; clicked => { root.navigate(3); } }
+        if expanded: RailItem { icon: Icons.copy; label: "Duplicates"; active: active-tab == 4; expanded: true; clicked => { root.navigate(4); } }
+        RailItem { icon: Icons.settings; label: expanded ? "Models & Setup" : "Setup"; active: active-tab == 5; expanded: expanded; clicked => { root.navigate(5); } }
+
+        Rectangle { vertical-stretch: 1; }
+
+        if expanded && scan-active: ProgressPill {
+            phase: scan-phase;
+            counts: scan-counts;
+            progress: scan-progress;
+            current-file: scan-current-file;
+            show-cancel: scan-phase != "Downloading";
+            cancel-label: scan-phase == "Indexing" ? "Stop Indexing" : "Cancel Scan";
+            cancel => { root.cancel-scan(); }
+        }
+
+        if expanded && !scan-active: M3Button {
+            btn-height: 34px;
+            variant: 0;
+            text: "Rescan Library";
+            clicked => { root.rescan(); }
+        }
+
+        if expanded: Text {
+            text: watcher-status;
+            color: Theme.on-surface-dim;
+            font-size: 10px;
+            overflow: elide;
+        }
+        if expanded: Text {
+            text: status-text;
+            color: status-is-error ? Theme.error : Theme.on-surface-variant;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+    }
+}
+
+/// ReFra-style floating bottom pill (Photos | Library) + detached circular Search FAB for Compact screens.
+export component FloatingBottomNav inherits HorizontalLayout {
+    in property <int> active-tab: 0;
+    callback navigate(int);
+
+    alignment: center;
+    spacing: 12px;
+    height: 60px;
+
+    Rectangle {
+        width: 176px;
+        height: 58px;
+        border-radius: Theme.radius-pill;
+        background: Theme.surface-container-highest;
+        border-width: 1px;
+        border-color: Theme.outline-variant;
+        drop-shadow-blur: 14px;
+        drop-shadow-color: #00000044;
+        drop-shadow-offset-y: 4px;
+
+        HorizontalLayout {
+            padding: 6px;
+            spacing: 4px;
+
+            // Photos tab
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: Theme.radius-pill;
+                background: active-tab == 0 ? Theme.secondary-container : (ta-p.has-hover ? Theme.hover-tint : transparent);
+                Image {
+                    width: 22px;
+                    height: 22px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    source: Icons.photo;
+                    colorize: active-tab == 0 ? Theme.on-secondary-container : Theme.on-surface-variant;
+                }
+                ta-p := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.navigate(0); }
+                }
+            }
+
+            // Library tab (highlights for Library Hub + its sub-screens)
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: Theme.radius-pill;
+                property <bool> is-lib: active-tab == 6 || active-tab == 2 || active-tab == 3 || active-tab == 4 || active-tab == 5;
+                background: is-lib ? Theme.secondary-container : (ta-l.has-hover ? Theme.hover-tint : transparent);
+                Image {
+                    width: 22px;
+                    height: 22px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    source: Icons.library;
+                    colorize: is-lib ? Theme.on-secondary-container : Theme.on-surface-variant;
+                }
+                ta-l := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.navigate(6); }
+                }
+            }
+        }
+    }
+
+    // Detached circular Search FAB
+    Rectangle {
+        width: 58px;
+        height: 58px;
+        border-radius: 29px;
+        background: active-tab == 1 ? Theme.primary : Theme.primary-container;
+        border-width: 1px;
+        border-color: Theme.outline-variant;
+        drop-shadow-blur: 14px;
+        drop-shadow-color: #00000044;
+        drop-shadow-offset-y: 4px;
+
+        Image {
+            width: 24px;
+            height: 24px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            source: Icons.search;
+            colorize: active-tab == 1 ? Theme.on-primary : Theme.on-primary-container;
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.navigate(1); }
+        }
+    }
+}

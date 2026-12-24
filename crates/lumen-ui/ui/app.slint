@@ -1,0 +1,480 @@
+import { Theme } from "theme.slint";
+import {
+    AssetTile,
+    AssetGridRow,
+    SearchHitRow,
+    SearchGridRow,
+    PersonRow,
+    CategoryRow,
+    AlbumRow,
+    DuplicateItem,
+    ModelRow,
+    BarcodeChip,
+} from "types.slint";
+import { ErrorBanner, ProgressPill } from "components/primitives.slint";
+import { FloatingBottomNav, NavRail } from "components/navigation.slint";
+import { TimelineView } from "views/timeline_view.slint";
+import { SearchView } from "views/search_view.slint";
+import { LibraryView } from "views/library_view.slint";
+import { PeopleView } from "views/people_view.slint";
+import { CategoriesView } from "views/categories_view.slint";
+import { DuplicatesView } from "views/duplicates_view.slint";
+import { SettingsView } from "views/settings_view.slint";
+import { ViewerOverlay } from "views/viewer_overlay.slint";
+
+export {
+    AssetTile,
+    AssetGridRow,
+    SearchHitRow,
+    SearchGridRow,
+    PersonRow,
+    CategoryRow,
+    AlbumRow,
+    DuplicateItem,
+    ModelRow,
+    BarcodeChip,
+}
+
+export component MainWindow inherits Window {
+    title: "Lumen";
+    min-width: 360px;
+    min-height: 600px;
+    preferred-width: 1280px;
+    preferred-height: 820px;
+    background: Theme.surface;
+    default-font-size: 13px;
+
+    // Adaptive M3 Window Size Classes
+    property <bool> is-compact: root.width < Theme.compact-max;
+    property <bool> is-expanded: root.width >= Theme.medium-max;
+    property <length> active-rail-width: is-compact ? 0px : (is-expanded ? Theme.rail-expanded-width : Theme.rail-medium-width);
+    property <length> content-width: Math.max(240px, root.width - active-rail-width);
+    property <length> bottom-clearance: is-compact ? Theme.bottom-nav-clearance : 12px;
+
+    // Theme mode (0=System, 1=Dark, 2=Light, 3=AMOLED) synced with Theme.mode
+    in-out property <int> theme-mode: 0;
+    changed theme-mode => { Theme.mode = self.theme-mode; }
+
+    // Navigation & global status
+    // 0=Timeline, 1=Search, 2=People, 3=Categories, 4=Duplicates, 5=Models & Setup, 6=Library
+    in-out property <int> active-tab: 0;
+    in-out property <string> status-text: "Ready";
+    in-out property <bool> status-is-error: false;
+    in-out property <string> error-banner: "";
+    in-out property <string> stats-summary: "0 items";
+    in-out property <int> total-assets: 0;
+    in-out property <int> favorite-count: 0;
+    in-out property <int> people-count: 0;
+    in-out property <int> category-count: 0;
+    in-out property <int> duplicate-count: 0;
+
+    in-out property <int> timeline-filter: 0;
+    in-out property <int> timeline-group-mode: 0;
+    in-out property <bool> timeline-grid-mode: true;
+    in-out property <int> timeline-grid-density: 1;
+    in-out property <int> timeline-grid-cols: 5;
+    in-out property <bool> timeline-has-more: false;
+    in-out property <string> timeline-count-label: "";
+
+    in-out property <string> index-coverage-text: "0 / 0 embedded";
+    in-out property <bool> has-active-embeddings: false;
+    in-out property <bool> active-engine-installed: false;
+
+    // Live background progress
+    in-out property <bool> scan-active: false;
+    in-out property <float> scan-progress: 0.0;
+    in-out property <string> scan-phase: "";
+    in-out property <string> scan-counts: "";
+    in-out property <string> scan-current-file: "";
+    in-out property <string> watcher-status: "Watcher idle";
+
+    // Data models (immutable VecModel snapshots from Rust)
+    in-out property <[AssetTile]> assets: [];
+    in-out property <[AssetGridRow]> asset-rows: [];
+    in-out property <[SearchHitRow]> search-hits: [];
+    in-out property <[SearchGridRow]> search-rows: [];
+    in-out property <[PersonRow]> people: [];
+    in-out property <[CategoryRow]> categories: [];
+    in-out property <[AlbumRow]> albums: [];
+    in-out property <[DuplicateItem]> duplicates: [];
+    in-out property <[ModelRow]> models: [];
+    in-out property <[string]> watched-dirs: [];
+
+    // Categories / Albums collection viewer state
+    in-out property <int> categories-view-mode: 0; // 0=All grid, 1=Detail grid, 2=Settings
+    in-out property <string> active-collection-name: "";
+    in-out property <int> active-collection-count: 0;
+    in-out property <[AssetTile]> collection-assets: [];
+    in-out property <[AssetGridRow]> collection-rows: [];
+    in-out property <int> collection-grid-cols: 5;
+
+    // Search state
+    in-out property <string> search-query: "";
+    in-out property <bool> search-favorites-only: false;
+    in-out property <bool> search-has-text-only: false;
+    in-out property <bool> search-videos-only: false;
+    in-out property <bool> search-grid-mode: true;
+    in-out property <int> search-grid-cols: 5;
+
+    // Custom category editor state
+    in-out property <string> cat-edit-name: "";
+    in-out property <string> cat-edit-terms: "";
+    in-out property <float> cat-edit-sensitivity: 0.5;
+
+    // Duplicates state
+    in-out property <bool> dupes-near-mode: false;
+
+    // Settings / engine state
+    in-out property <string> new-watched-dir: "";
+    in-out property <int> active-engine-index: 0; // 0=SigLIP2 Base, 1=SO400M, 2=EG2, 3=CLIP, 4=SigLIP2 INT8
+    in-out property <int> eg2-mrl-index: 0;
+    in-out property <int> ep-pref-index: 0;
+    in-out property <string> handover-url: "";
+    in-out property <string> handover-secret: "";
+    in-out property <bool> handover-hmac: false;
+    in-out property <bool> handover-remote-search: false;
+    in-out property <string> handover-status: "";
+
+    // Viewer overlay state
+    in-out property <bool> viewer-open: false;
+    in-out property <int> viewer-asset-id: -1;
+    in-out property <string> viewer-filename: "";
+    in-out property <string> viewer-path: "";
+    in-out property <string> viewer-meta: "";
+    in-out property <bool> viewer-favorite: false;
+    in-out property <bool> viewer-has-image: false;
+    in-out property <image> viewer-image;
+    in-out property <[BarcodeChip]> viewer-barcodes: [];
+    in-out property <float> viewer-scale: 1.0;
+    in-out property <angle> viewer-rotation: 0deg;
+
+    // Callbacks into Rust worker bridge
+    callback select-timeline-filter(int);
+    callback select-timeline-group-mode(int);
+    callback timeline-layout-changed(int);
+    callback search-layout-changed(int);
+    callback run-search(string, bool, bool, bool);
+    callback open-viewer(int);
+    callback close-viewer();
+    callback viewer-prev();
+    callback viewer-next();
+    callback toggle-favorite(int);
+    callback trash-asset(int);
+    callback refresh-all();
+    callback run-scan-now();
+    callback run-index-now();
+    callback cancel-scan();
+    callback load-more-timeline();
+    callback rename-person(string, string);
+    callback toggle-person-hidden(string, bool);
+    callback delete-person(string);
+    callback recluster-people();
+    callback save-custom-category(string, string, float);
+    callback delete-category(string);
+    callback rescore-categories();
+    callback open-category(string, string);
+    callback open-album(string, string);
+    callback create-album(string);
+    callback close-collection();
+    callback collection-layout-changed(int);
+    callback toggle-dupes-mode(bool);
+    callback set-engine-config(int, int, int);
+    callback set-theme-mode(int);
+    callback add-watched-dir(string);
+    callback remove-watched-dir(string);
+    callback browse-watched-dir();
+    callback download-model(string);
+    callback import-model(string);
+    callback remove-model(string);
+    callback save-handover-config(string, string, bool, bool);
+    callback test-handover();
+
+    HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        // Medium (icon) / Expanded (full) M3 Navigation Rail
+        if !is-compact: NavRail {
+            expanded: is-expanded;
+            active-tab: root.active-tab;
+            stats-summary: root.stats-summary;
+            scan-active: root.scan-active;
+            scan-progress: root.scan-progress;
+            scan-phase: root.scan-phase;
+            scan-counts: root.scan-counts;
+            scan-current-file: root.scan-current-file;
+            watcher-status: root.watcher-status;
+            status-text: root.status-text;
+            status-is-error: root.status-is-error;
+            navigate(tab) => { root.active-tab = tab; }
+            rescan => { root.run-scan-now(); }
+            cancel-scan => { root.cancel-scan(); }
+        }
+
+        // Main adaptive workspace column
+        VerticalLayout {
+            horizontal-stretch: 1;
+
+            if error-banner != "": Rectangle {
+                background: transparent;
+                HorizontalLayout {
+                    padding-left: is-compact ? 8px : 16px;
+                    padding-right: is-compact ? 8px : 16px;
+                    padding-top: 8px;
+                    ErrorBanner {
+                        horizontal-stretch: 1;
+                        message: root.error-banner;
+                        dismiss => {
+                            root.error-banner = "";
+                            root.status-is-error = false;
+                        }
+                    }
+                }
+            }
+
+            // Compact/Medium top progress strip (since rail is collapsed/hidden)
+            if !is-expanded && scan-active: Rectangle {
+                vertical-stretch: 0;
+                HorizontalLayout {
+                    padding-left: is-compact ? 8px : 16px;
+                    padding-right: is-compact ? 8px : 16px;
+                    padding-top: 8px;
+                    ProgressPill {
+                        horizontal-stretch: 1;
+                        phase: root.scan-phase;
+                        counts: root.scan-counts;
+                        progress: root.scan-progress;
+                        current-file: root.scan-current-file;
+                        show-cancel: root.scan-phase != "Downloading";
+                        cancel-label: root.scan-phase == "Indexing" ? "Stop" : "Cancel";
+                        cancel => { root.cancel-scan(); }
+                    }
+                }
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                background: Theme.surface;
+
+                if active-tab == 0: TimelineView {
+                    width: parent.width;
+                    height: parent.height;
+                    is-compact: root.is-compact;
+                    available-width: root.content-width;
+                    bottom-clearance: root.bottom-clearance;
+                    assets: root.assets;
+                    asset-rows: root.asset-rows;
+                    timeline-filter <=> root.timeline-filter;
+                    timeline-group-mode <=> root.timeline-group-mode;
+                    timeline-grid-mode <=> root.timeline-grid-mode;
+                    timeline-grid-density <=> root.timeline-grid-density;
+                    timeline-grid-cols <=> root.timeline-grid-cols;
+                    timeline-has-more: root.timeline-has-more;
+                    timeline-count-label: root.timeline-count-label;
+                    new-watched-dir <=> root.new-watched-dir;
+                    stats-summary: root.stats-summary;
+                    select-timeline-filter(f) => { root.select-timeline-filter(f); }
+                    select-timeline-group-mode(m) => { root.select-timeline-group-mode(m); }
+                    timeline-layout-changed(c) => { root.timeline-layout-changed(c); }
+                    open-viewer(id) => { root.open-viewer(id); }
+                    load-more-timeline => { root.load-more-timeline(); }
+                    run-scan-now => { root.run-scan-now(); }
+                    add-watched-dir(d) => { root.add-watched-dir(d); }
+                    browse-watched-dir => { root.browse-watched-dir(); }
+                }
+
+                if active-tab == 1: SearchView {
+                    width: parent.width;
+                    height: parent.height;
+                    is-compact: root.is-compact;
+                    available-width: root.content-width;
+                    bottom-clearance: root.bottom-clearance;
+                    search-query <=> root.search-query;
+                    search-favorites-only <=> root.search-favorites-only;
+                    search-has-text-only <=> root.search-has-text-only;
+                    search-videos-only <=> root.search-videos-only;
+                    search-grid-mode <=> root.search-grid-mode;
+                    search-grid-cols <=> root.search-grid-cols;
+                    search-hits: root.search-hits;
+                    search-rows: root.search-rows;
+                    has-active-embeddings: root.has-active-embeddings;
+                    active-engine-installed: root.active-engine-installed;
+                    index-coverage-text: root.index-coverage-text;
+                    scan-active: root.scan-active;
+                    run-search(q, f, t, v) => { root.run-search(q, f, t, v); }
+                    search-layout-changed(c) => { root.search-layout-changed(c); }
+                    open-viewer(id) => { root.open-viewer(id); }
+                    run-index-now => { root.run-index-now(); }
+                    go-back => { root.active-tab = 0; }
+                    open-models => { root.active-tab = 5; }
+                }
+
+                if active-tab == 2: PeopleView {
+                    width: parent.width;
+                    height: parent.height;
+                    is-compact: root.is-compact;
+                    bottom-clearance: root.bottom-clearance;
+                    people: root.people;
+                    recluster-people => { root.recluster-people(); }
+                    toggle-person-hidden(id, h) => { root.toggle-person-hidden(id, h); }
+                    delete-person(id) => { root.delete-person(id); }
+                    go-back => { root.active-tab = 6; }
+                }
+
+                if active-tab == 3: CategoriesView {
+                    width: parent.width;
+                    height: parent.height;
+                    is-compact: root.is-compact;
+                    available-width: root.content-width;
+                    bottom-clearance: root.bottom-clearance;
+                    view-mode <=> root.categories-view-mode;
+                    categories: root.categories;
+                    active-collection-name: root.active-collection-name;
+                    active-collection-count: root.active-collection-count;
+                    collection-rows: root.collection-rows;
+                    collection-grid-cols <=> root.collection-grid-cols;
+                    cat-edit-name <=> root.cat-edit-name;
+                    cat-edit-terms <=> root.cat-edit-terms;
+                    cat-edit-sensitivity <=> root.cat-edit-sensitivity;
+                    active-engine-installed: root.active-engine-installed;
+                    has-active-embeddings: root.has-active-embeddings;
+                    scan-active: root.scan-active;
+                    open-category(id, name) => { root.open-category(id, name); }
+                    close-collection => { root.close-collection(); }
+                    collection-layout-changed(c) => { root.collection-layout-changed(c); }
+                    open-viewer(id) => { root.open-viewer(id); }
+                    save-custom-category(n, t, s) => { root.save-custom-category(n, t, s); }
+                    delete-category(n) => { root.delete-category(n); }
+                    rescore-categories => { root.rescore-categories(); }
+                    run-index-now => { root.run-index-now(); }
+                    go-back => { root.active-tab = 6; }
+                }
+
+                if active-tab == 4: DuplicatesView {
+                    width: parent.width;
+                    height: parent.height;
+                    is-compact: root.is-compact;
+                    bottom-clearance: root.bottom-clearance;
+                    dupes-near-mode <=> root.dupes-near-mode;
+                    duplicates: root.duplicates;
+                    has-active-embeddings: root.has-active-embeddings;
+                    active-engine-installed: root.active-engine-installed;
+                    scan-active: root.scan-active;
+                    index-coverage-text: root.index-coverage-text;
+                    toggle-dupes-mode(m) => { root.toggle-dupes-mode(m); }
+                    run-index-now => { root.run-index-now(); }
+                    open-viewer(id) => { root.open-viewer(id); }
+                    trash-asset(id) => { root.trash-asset(id); }
+                    go-back => { root.active-tab = 6; }
+                }
+
+                if active-tab == 5: SettingsView {
+                    width: parent.width;
+                    height: parent.height;
+                    is-compact: root.is-compact;
+                    bottom-clearance: root.bottom-clearance;
+                    watcher-status: root.watcher-status;
+                    watched-dirs: root.watched-dirs;
+                    new-watched-dir <=> root.new-watched-dir;
+                    theme-mode <=> root.theme-mode;
+                    active-engine-index <=> root.active-engine-index;
+                    eg2-mrl-index <=> root.eg2-mrl-index;
+                    ep-pref-index <=> root.ep-pref-index;
+                    index-coverage-text: root.index-coverage-text;
+                    active-engine-installed: root.active-engine-installed;
+                    scan-active: root.scan-active;
+                    scan-phase: root.scan-phase;
+                    models: root.models;
+                    handover-url <=> root.handover-url;
+                    handover-secret <=> root.handover-secret;
+                    handover-hmac <=> root.handover-hmac;
+                    handover-remote-search <=> root.handover-remote-search;
+                    handover-status: root.handover-status;
+                    set-theme-mode(m) => { root.set-theme-mode(m); }
+                    add-watched-dir(d) => { root.add-watched-dir(d); }
+                    remove-watched-dir(d) => { root.remove-watched-dir(d); }
+                    browse-watched-dir => { root.browse-watched-dir(); }
+                    set-engine-config(e, m, p) => { root.set-engine-config(e, m, p); }
+                    run-index-now => { root.run-index-now(); }
+                    run-scan-now => { root.run-scan-now(); }
+                    cancel-scan => { root.cancel-scan(); }
+                    download-model(id) => { root.download-model(id); }
+                    import-model(id) => { root.import-model(id); }
+                    remove-model(id) => { root.remove-model(id); }
+                    save-handover-config(u, s, h, r) => { root.save-handover-config(u, s, h, r); }
+                    test-handover => { root.test-handover(); }
+                    go-back => { root.active-tab = 6; }
+                }
+
+                if active-tab == 6: LibraryView {
+                    width: parent.width;
+                    height: parent.height;
+                    is-compact: root.is-compact;
+                    bottom-clearance: root.bottom-clearance;
+                    total-assets: root.total-assets;
+                    favorite-count: root.favorite-count;
+                    people-count: root.people-count;
+                    category-count: root.category-count;
+                    duplicate-count: root.duplicate-count;
+                    index-coverage-text: root.index-coverage-text;
+                    watcher-status: root.watcher-status;
+                    categories: root.categories;
+                    albums: root.albums;
+                    open-favorites => {
+                        root.timeline-filter = 1;
+                        root.select-timeline-filter(1);
+                        root.active-tab = 0;
+                    }
+                    open-all-categories => {
+                        root.categories-view-mode = 0;
+                        root.active-tab = 3;
+                    }
+                    open-category(id, name) => {
+                        root.categories-view-mode = 1;
+                        root.active-tab = 3;
+                        root.open-category(id, name);
+                    }
+                    open-album(id, name) => {
+                        root.categories-view-mode = 1;
+                        root.active-tab = 3;
+                        root.open-album(id, name);
+                    }
+                    create-album(name) => { root.create-album(name); }
+                    navigate(tab) => { root.active-tab = tab; }
+                }
+            }
+        }
+    }
+
+    // ReFra-style floating bottom pill + circular Search FAB (Compact screens only)
+    if is-compact && !viewer-open: FloatingBottomNav {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - 14px;
+        width: 246px;
+        active-tab: root.active-tab;
+        navigate(tab) => { root.active-tab = tab; }
+    }
+
+    if viewer-open: ViewerOverlay {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        is-compact: root.is-compact;
+        asset-id: root.viewer-asset-id;
+        filename: root.viewer-filename;
+        meta: root.viewer-meta;
+        favorite: root.viewer-favorite;
+        has-image: root.viewer-has-image;
+        preview: root.viewer-image;
+        barcodes: root.viewer-barcodes;
+        scale <=> root.viewer-scale;
+        rotation <=> root.viewer-rotation;
+        close => { root.close-viewer(); }
+        prev => { root.viewer-prev(); }
+        next => { root.viewer-next(); }
+        toggle-favorite(id) => { root.toggle-favorite(id); }
+        trash(id) => { root.trash-asset(id); }
+    }
+}

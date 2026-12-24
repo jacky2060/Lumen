@@ -1,0 +1,39 @@
+[package]
+name = "lumen-media"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# Optional native decoders (requires libheif / libraw installed in build env).
+heif = []
+raw = []
+
+[dependencies]
+chrono.workspace = true
+crossbeam-channel.workspace = true
+globset.workspace = true
+hex.workspace = true
+image.workspace = true
+jxl-oxide.workspace = true
+kamadak-exif.workspace = true
+lru.workspace = true
+lumen-core.workspace = true
+notify.workspace = true
+parking_lot.workspace = true
+rayon.workspace = true
+rxing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+trash.workspace = true
+walkdir.workspace = true
+zenavif.workspace = true
+zenpixels-convert.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

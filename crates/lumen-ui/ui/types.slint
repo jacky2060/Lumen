@@ -1,0 +1,85 @@
+export struct AssetTile {
+    id: int,
+    filename: string,
+    path: string,
+    meta-label: string,
+    date-key: string,
+    is-video: bool,
+    is-favorite: bool,
+    badge: string,
+    has-thumb: bool,
+    thumb: image,
+}
+
+export struct AssetGridRow {
+    is-header: bool,
+    is-major-header: bool,
+    header-title: string,
+    header-count: string,
+    items: [AssetTile],
+}
+
+export struct SearchHitRow {
+    id: int,
+    filename: string,
+    path: string,
+    score-label: string,
+    channels: string,
+    is-favorite: bool,
+    has-thumb: bool,
+    thumb: image,
+}
+
+export struct SearchGridRow {
+    items: [SearchHitRow],
+}
+
+export struct PersonRow {
+    id: string,
+    name: string,
+    face-count: int,
+    is-hidden: bool,
+}
+
+export struct CategoryRow {
+    id: string,
+    name: string,
+    prompt-terms: string,
+    sensitivity: float,
+    is-custom: bool,
+    asset-count: int,
+    has-cover: bool,
+    cover: image,
+}
+
+export struct AlbumRow {
+    id: string,
+    name: string,
+    asset-count: int,
+    has-cover: bool,
+    cover: image,
+}
+
+export struct DuplicateItem {
+    group-label: string,
+    asset-id: int,
+    filename: string,
+    detail: string,
+    is-keeper: bool,
+}
+
+export struct ModelRow {
+    id: string,
+    display-name: string,
+    description: string,
+    category: string,
+    revision-tag: string,
+    installed: bool,
+    is-local-only: bool,
+    engine-index: int, // 0..=4 for Smart Search models, -1 otherwise
+}
+
+export struct BarcodeChip {
+    format: string,
+    payload: string,
+}

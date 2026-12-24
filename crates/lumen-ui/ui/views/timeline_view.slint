@@ -1,0 +1,259 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Icons } from "../icons.slint";
+import { AssetTile, AssetGridRow } from "../types.slint";
+import { FilterChip, M3Button, M3IconButton, M3TextField, SectionCard } from "../components/primitives.slint";
+import { AssetGrid } from "../components/asset_grid.slint";
+
+export component TimelineView inherits VerticalLayout {
+    in property <bool> is-compact: false;
+    in property <length> available-width: 800px;
+    in property <length> bottom-clearance: 12px;
+    in property <[AssetTile]> assets;
+    in property <[AssetGridRow]> asset-rows;
+    in-out property <int> timeline-filter: 0;
+    in-out property <int> timeline-group-mode: 0;
+    in-out property <bool> timeline-grid-mode: true;
+    in-out property <int> timeline-grid-density: 1;
+    in-out property <int> timeline-grid-cols: 5;
+    in property <bool> timeline-has-more: false;
+    in property <string> timeline-count-label: "";
+    in-out property <string> new-watched-dir: "";
+    in property <string> stats-summary: "";
+
+    callback select-timeline-filter(int);
+    callback select-timeline-group-mode(int);
+    callback timeline-layout-changed(int);
+    callback open-viewer(int);
+    callback load-more-timeline();
+    callback run-scan-now();
+    callback add-watched-dir(string);
+    callback browse-watched-dir();
+
+    property <length> pad: is-compact ? 8px : 16px;
+    property <length> grid-inner-width: Math.max(180px, available-width - pad * 2);
+    property <length> cell-target: is-compact
+        ? (timeline-grid-density == 0 ? 92px : (timeline-grid-density == 1 ? 116px : 160px))
+        : (timeline-grid-density == 0 ? 132px : (timeline-grid-density == 1 ? 180px : 240px));
+    property <length> gap: is-compact ? 3px : 6px;
+    property <int> computed-cols: Math.max(is-compact ? 3 : 2, Math.floor((grid-inner-width + gap) / (cell-target + gap)));
+
+    changed computed-cols => {
+        if self.computed-cols != root.timeline-grid-cols {
+            root.timeline-grid-cols = self.computed-cols;
+            root.timeline-layout-changed(self.computed-cols);
+        }
+    }
+
+    padding-left: pad;
+    padding-right: pad;
+    padding-top: is-compact ? 10px : 14px;
+    spacing: is-compact ? 8px : 12px;
+
+    // Minimal M3 top app bar
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+
+        Text {
+            text: is-compact ? "Photos" : "Timeline";
+            color: Theme.on-surface;
+            font-size: is-compact ? 22px : 20px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        if is-compact: Text {
+            text: stats-summary;
+            color: Theme.on-surface-dim;
+            font-size: 11px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Rectangle { horizontal-stretch: 1; }
+
+        if !is-compact: HorizontalLayout {
+            spacing: 4px;
+            FilterChip { label: "Day"; compact: true; active: timeline-group-mode == 0; clicked => { timeline-group-mode = 0; root.select-timeline-group-mode(0); } }
+            FilterChip { label: "Month"; compact: true; active: timeline-group-mode == 1; clicked => { timeline-group-mode = 1; root.select-timeline-group-mode(1); } }
+            FilterChip { label: "Flat"; compact: true; active: timeline-group-mode == 2; clicked => { timeline-group-mode = 2; root.select-timeline-group-mode(2); } }
+        }
+        if timeline-grid-mode && !is-compact: HorizontalLayout {
+            spacing: 4px;
+            FilterChip { label: "S"; compact: true; active: timeline-grid-density == 0; clicked => { timeline-grid-density = 0; } }
+            FilterChip { label: "M"; compact: true; active: timeline-grid-density == 1; clicked => { timeline-grid-density = 1; } }
+            FilterChip { label: "L"; compact: true; active: timeline-grid-density == 2; clicked => { timeline-grid-density = 2; } }
+        }
+        M3IconButton {
+            size: 36px;
+            icon-size: 18px;
+            icon: timeline-grid-mode ? Icons.list : Icons.grid;
+            tint: Theme.on-surface-variant;
+            bg: Theme.surface-container-low;
+            clicked => { timeline-grid-mode = !timeline-grid-mode; }
+        }
+        M3IconButton {
+            size: 36px;
+            icon-size: 18px;
+            icon: Icons.refresh;
+            tint: Theme.on-surface-variant;
+            bg: Theme.surface-container-low;
+            clicked => { root.run-scan-now(); }
+        }
+    }
+
+    // Filter chips row (scrollable horizontally on Compact so nothing overflows)
+    HorizontalLayout {
+        spacing: 6px;
+        alignment: start;
+        FilterChip { label: "All"; compact: is-compact; active: timeline-filter == 0; clicked => { timeline-filter = 0; root.select-timeline-filter(0); } }
+        FilterChip { label: "Favorites"; compact: is-compact; active: timeline-filter == 1; clicked => { timeline-filter = 1; root.select-timeline-filter(1); } }
+        FilterChip { label: "Photos"; compact: is-compact; active: timeline-filter == 2; clicked => { timeline-filter = 2; root.select-timeline-filter(2); } }
+        FilterChip { label: "Videos"; compact: is-compact; active: timeline-filter == 3; clicked => { timeline-filter = 3; root.select-timeline-filter(3); } }
+        if is-compact: Rectangle { horizontal-stretch: 1; }
+        if is-compact: FilterChip {
+            label: timeline-group-mode == 0 ? "Day" : (timeline-group-mode == 1 ? "Month" : "Flat");
+            compact: true;
+            active: true;
+            clicked => {
+                let next = Math.mod(timeline-group-mode + 1, 3);
+                timeline-group-mode = next;
+                root.select-timeline-group-mode(next);
+            }
+        }
+    }
+
+    // Empty state
+    if assets.length == 0: SectionCard {
+        vertical-stretch: 1;
+        VerticalLayout {
+            padding: 24px;
+            alignment: center;
+            spacing: 10px;
+            Image {
+                width: 40px;
+                height: 40px;
+                x: (parent.width - self.width) / 2;
+                source: Icons.photo;
+                colorize: Theme.on-surface-dim;
+            }
+            Text {
+                text: "No media indexed yet";
+                color: Theme.on-surface;
+                font-size: 16px;
+                font-weight: 600;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "Add a watched folder below or in Models & Setup, then refresh.";
+                color: Theme.on-surface-variant;
+                font-size: 12px;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+            if !is-compact: HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                M3TextField {
+                    width: 300px;
+                    placeholder-text: "/home/user/Pictures";
+                    text <=> root.new-watched-dir;
+                    accepted => { root.add-watched-dir(root.new-watched-dir); }
+                }
+                M3Button { btn-height: 38px; variant: 1; text: "Add Folder"; clicked => { root.add-watched-dir(root.new-watched-dir); } }
+                M3Button { btn-height: 38px; variant: 2; text: "Browse..."; clicked => { root.browse-watched-dir(); } }
+            }
+            if is-compact: VerticalLayout {
+                spacing: 8px;
+                M3TextField {
+                    placeholder-text: "/home/user/Pictures";
+                    text <=> root.new-watched-dir;
+                    accepted => { root.add-watched-dir(root.new-watched-dir); }
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    M3Button { btn-height: 36px; variant: 1; text: "Add Folder"; clicked => { root.add-watched-dir(root.new-watched-dir); } }
+                    M3Button { btn-height: 36px; variant: 2; text: "Browse..."; clicked => { root.browse-watched-dir(); } }
+                }
+            }
+        }
+    }
+
+    // Grouped square grid (default)
+    if assets.length > 0 && timeline-grid-mode: AssetGrid {
+        vertical-stretch: 1;
+        rows: asset-rows;
+        grid-width: grid-inner-width;
+        cols: timeline-grid-cols;
+        compact: is-compact;
+        has-more: timeline-has-more;
+        count-label: timeline-count-label;
+        bottom-padding: bottom-clearance;
+        open-viewer(id) => { root.open-viewer(id); }
+        load-more => { root.load-more-timeline(); }
+    }
+
+    // Optional List view
+    if assets.length > 0 && !timeline-grid-mode: ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            spacing: 6px;
+            padding-bottom: bottom-clearance;
+            for tile in assets: Rectangle {
+                height: 68px;
+                background: row-ta.has-hover ? Theme.surface-container-high : Theme.surface-container;
+                border-radius: Theme.radius-md;
+
+                HorizontalLayout {
+                    padding: 8px;
+                    spacing: 12px;
+                    Rectangle {
+                        width: 56px;
+                        height: 52px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.surface-container-highest;
+                        clip: true;
+                        if tile.has-thumb: Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: tile.thumb;
+                            image-fit: cover;
+                        }
+                        if !tile.has-thumb: Text {
+                            text: tile.is-video ? "VID" : "IMG";
+                            color: Theme.on-surface-dim;
+                            font-size: 10px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+                        Text { text: tile.filename; color: Theme.on-surface; font-weight: 500; overflow: elide; }
+                        Text { text: tile.meta-label; color: Theme.on-surface-variant; font-size: 11px; overflow: elide; }
+                    }
+                    if tile.is-favorite: Image {
+                        width: 16px;
+                        height: 16px;
+                        y: (parent.height - self.height) / 2;
+                        source: Icons.heart-filled;
+                        colorize: Theme.error;
+                    }
+                }
+                row-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-viewer(tile.id); }
+                }
+            }
+            if timeline-has-more: HorizontalLayout {
+                alignment: center;
+                padding-top: 8px;
+                spacing: 12px;
+                Text { text: timeline-count-label; color: Theme.on-surface-variant; vertical-alignment: center; font-size: 12px; }
+                M3Button { btn-height: 32px; variant: 0; text: "Load More"; clicked => { root.load-more-timeline(); } }
+            }
+        }
+    }
+}
