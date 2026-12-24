@@ -2,16 +2,24 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { Icons } from "../icons.slint";
 import { PersonRow } from "../types.slint";
-import { M3Button, M3IconButton, SectionCard } from "../components/primitives.slint";
+import { M3Button, M3IconButton, M3TextField, SectionCard } from "../components/primitives.slint";
 
 export component PeopleView inherits VerticalLayout {
     in property <bool> is-compact: false;
     in property <length> bottom-clearance: 12px;
     in property <[PersonRow]> people;
+    in property <bool> face-model-installed: false;
+    in property <bool> scan-active: false;
+
+    property <string> editing-person-id: "";
+    property <string> editing-person-name: "";
 
     callback recluster-people();
+    callback run-face-index();
+    callback rename-person(string, string);
     callback toggle-person-hidden(string, bool);
     callback delete-person(string);
+    callback open-models();
     callback go-back();
 
     padding-left: is-compact ? 10px : 16px;
@@ -21,9 +29,11 @@ export component PeopleView inherits VerticalLayout {
 
     HorizontalLayout {
         spacing: 8px;
+        height: 40px;
         if is-compact: M3IconButton {
             size: 36px;
             icon: Icons.arrow-back;
+            tooltip: "Back";
             tint: Theme.on-surface;
             bg: Theme.surface-container;
             clicked => { root.go-back(); }
@@ -36,10 +46,16 @@ export component PeopleView inherits VerticalLayout {
             vertical-alignment: center;
         }
         Rectangle { horizontal-stretch: 1; }
+        if face-model-installed && !scan-active: M3Button {
+            btn-height: 34px;
+            variant: 1;
+            text: is-compact ? "Scan Faces" : "Run Face Scan";
+            clicked => { root.run-face-index(); }
+        }
         M3Button {
             btn-height: 34px;
             variant: 0;
-            text: is-compact ? "Recluster" : "Recluster Deterministically";
+            text: is-compact ? "Recluster" : "Recluster";
             clicked => { root.recluster-people(); }
         }
     }
@@ -47,11 +63,22 @@ export component PeopleView inherits VerticalLayout {
     if people.length == 0: SectionCard {
         HorizontalLayout {
             padding: 16px;
+            spacing: 12px;
             Text {
-                text: "No faces clustered yet. Install face-balanced or face-accurate models and run indexing.";
+                text: face-model-installed
+                    ? "No faces clustered yet. Click Run Face Scan to detect and group faces across your photos."
+                    : "No Face Grouping model installed. Download Faces Balanced or Faces Accurate in Models & Setup.";
                 color: Theme.on-surface-variant;
                 font-size: 13px;
                 wrap: word-wrap;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            if !face-model-installed: M3Button {
+                btn-height: 34px;
+                variant: 1;
+                text: "Setup";
+                clicked => { root.open-models(); }
             }
         }
     }
@@ -63,7 +90,7 @@ export component PeopleView inherits VerticalLayout {
             spacing: 8px;
             padding-bottom: bottom-clearance;
             for p in people: SectionCard {
-                height: 62px;
+                height: 64px;
                 HorizontalLayout {
                     y: (parent.height - self.height) / 2;
                     width: parent.width;
@@ -86,7 +113,8 @@ export component PeopleView inherits VerticalLayout {
                             colorize: Theme.on-secondary-container;
                         }
                     }
-                    VerticalLayout {
+
+                    if editing-person-id != p.id: VerticalLayout {
                         horizontal-stretch: 1;
                         alignment: center;
                         Text {
@@ -101,29 +129,58 @@ export component PeopleView inherits VerticalLayout {
                             font-size: 11px;
                         }
                     }
-                    Rectangle {
-                        width: 78px;
-                        height: 32px;
-                        y: (parent.height - self.height) / 2;
+                    if editing-person-id == p.id: HorizontalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 6px;
+                        M3TextField {
+                            horizontal-stretch: 1;
+                            field-height: 34px;
+                            placeholder-text: "Person name";
+                            text <=> root.editing-person-name;
+                            accepted => {
+                                root.rename-person(p.id, root.editing-person-name);
+                                root.editing-person-id = "";
+                            }
+                        }
                         M3Button {
-                            width: parent.width;
+                            btn-height: 32px;
+                            variant: 1;
+                            text: "Save";
+                            clicked => {
+                                root.rename-person(p.id, root.editing-person-name);
+                                root.editing-person-id = "";
+                            }
+                        }
+                        M3Button {
                             btn-height: 32px;
                             variant: 2;
-                            text: p.is-hidden ? "Unhide" : "Hide";
-                            clicked => { root.toggle-person-hidden(p.id, !p.is-hidden); }
+                            text: "Cancel";
+                            clicked => { root.editing-person-id = ""; }
                         }
                     }
-                    Rectangle {
-                        width: 36px;
-                        height: 36px;
-                        y: (parent.height - self.height) / 2;
-                        M3IconButton {
-                            size: 36px;
-                            icon-size: 18px;
-                            icon: Icons.delete;
-                            tint: Theme.error;
-                            clicked => { root.delete-person(p.id); }
+
+                    if editing-person-id != p.id: M3Button {
+                        btn-height: 32px;
+                        variant: 0;
+                        text: "Rename";
+                        clicked => {
+                            root.editing-person-id = p.id;
+                            root.editing-person-name = p.name == "Unnamed" ? "" : p.name;
                         }
+                    }
+                    if editing-person-id != p.id: M3Button {
+                        btn-height: 32px;
+                        variant: 2;
+                        text: p.is-hidden ? "Unhide" : "Hide";
+                        clicked => { root.toggle-person-hidden(p.id, !p.is-hidden); }
+                    }
+                    M3IconButton {
+                        size: 36px;
+                        icon-size: 18px;
+                        icon: Icons.delete;
+                        tooltip: "Delete person";
+                        tint: Theme.error;
+                        clicked => { root.delete-person(p.id); }
                     }
                 }
             }

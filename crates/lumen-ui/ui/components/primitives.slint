@@ -233,6 +233,7 @@ export component M3IconButton inherits Rectangle {
     in property <color> bg: transparent;
     in property <length> size: 40px;
     in property <length> icon-size: 20px;
+    in property <string> tooltip: "";
     callback clicked;
 
     width: size;
@@ -249,6 +250,25 @@ export component M3IconButton inherits Rectangle {
         y: (parent.height - self.height) / 2;
         source: icon;
         colorize: tint;
+    }
+
+    if tooltip != "" && ta.has-hover: Rectangle {
+        y: parent.height + 4px;
+        x: (parent.width - self.width) / 2;
+        width: tip-lbl.preferred-width + 14px;
+        height: 22px;
+        border-radius: 6px;
+        background: Theme.surface-container-highest;
+        border-width: 1px;
+        border-color: Theme.outline-variant;
+        z: 50;
+        tip-lbl := Text {
+            text: tooltip;
+            color: Theme.on-surface;
+            font-size: 10px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
     }
 
     ta := TouchArea {

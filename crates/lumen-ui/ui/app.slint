@@ -85,6 +85,9 @@ export component MainWindow inherits Window {
     in-out property <string> index-coverage-text: "0 / 0 embedded";
     in-out property <bool> has-active-embeddings: false;
     in-out property <bool> active-engine-installed: false;
+    in-out property <bool> face-model-installed: false;
+    in-out property <bool> ocr-model-installed: false;
+    in-out property <string> selected-face-id: "face-balanced";
 
     // Live background progress (scan/index and download isolated)
     in-out property <bool> scan-active: false;
@@ -155,6 +158,7 @@ export component MainWindow inherits Window {
     in-out property <bool> handover-hmac: false;
     in-out property <bool> handover-remote-search: false;
     in-out property <string> handover-status: "";
+    in-out property <int> handover-status-kind: 0;
 
     // Viewer overlay state
     in-out property <bool> viewer-open: false;
@@ -203,6 +207,8 @@ export component MainWindow inherits Window {
     callback refresh-all();
     callback run-scan-now();
     callback run-index-now();
+    callback run-face-index();
+    callback run-ocr-index();
     callback cancel-scan();
     callback load-more-timeline();
     callback rename-person(string, string);
@@ -219,6 +225,7 @@ export component MainWindow inherits Window {
     callback category-grid-layout-changed(int);
     callback toggle-dupes-mode(bool);
     callback set-engine-config(int, int, int);
+    callback set-face-model(string);
     callback set-theme-mode(int);
     callback add-watched-dir(string);
     callback remove-watched-dir(string);
@@ -252,6 +259,10 @@ export component MainWindow inherits Window {
             status-text: root.status-text;
             status-is-error: root.status-is-error;
             navigate(tab) => {
+                if tab == 0 && root.timeline-filter == 1 {
+                    root.timeline-filter = 0;
+                    root.select-timeline-filter(0);
+                }
                 if tab == 3 {
                     root.collection-is-album = false;
                     root.categories-view-mode = 0;
@@ -428,7 +439,11 @@ export component MainWindow inherits Window {
                     is-compact: root.is-compact;
                     bottom-clearance: root.bottom-clearance;
                     people: root.people;
+                    face-model-installed: root.face-model-installed;
+                    scan-active: root.scan-active;
                     recluster-people => { root.recluster-people(); }
+                    run-face-index => { root.run-face-index(); }
+                    rename-person(id, name) => { root.rename-person(id, name); }
                     toggle-person-hidden(id, h) => { root.toggle-person-hidden(id, h); }
                     delete-person(id) => {
                         root.confirm-kind = 1;
@@ -438,6 +453,7 @@ export component MainWindow inherits Window {
                         root.confirm-target-str = id;
                         root.confirm-open = true;
                     }
+                    open-models => { root.active-tab = 5; }
                     go-back => { root.active-tab = 6; }
                 }
 
@@ -511,6 +527,7 @@ export component MainWindow inherits Window {
                     index-coverage-text: root.index-coverage-text;
                     toggle-dupes-mode(m) => { root.toggle-dupes-mode(m); }
                     run-index-now => { root.run-index-now(); }
+                    open-models => { root.active-tab = 5; }
                     open-viewer(id) => { root.open-viewer(id); }
                     trash-asset(id) => {
                         root.confirm-kind = 0;
@@ -527,6 +544,7 @@ export component MainWindow inherits Window {
                     width: parent.width;
                     height: parent.height;
                     is-compact: root.is-compact;
+                    is-expanded: root.is-expanded;
                     bottom-clearance: root.bottom-clearance;
                     watcher-status: root.watcher-status;
                     watched-dirs: root.watched-dirs;
@@ -537,6 +555,9 @@ export component MainWindow inherits Window {
                     ep-pref-index <=> root.ep-pref-index;
                     index-coverage-text: root.index-coverage-text;
                     active-engine-installed: root.active-engine-installed;
+                    face-model-installed: root.face-model-installed;
+                    ocr-model-installed: root.ocr-model-installed;
+                    selected-face-id <=> root.selected-face-id;
                     scan-active: root.scan-active;
                     scan-phase: root.scan-phase;
                     search-models: root.search-models;
@@ -548,12 +569,16 @@ export component MainWindow inherits Window {
                     handover-hmac <=> root.handover-hmac;
                     handover-remote-search <=> root.handover-remote-search;
                     handover-status: root.handover-status;
+                    handover-status-kind: root.handover-status-kind;
                     set-theme-mode(m) => { root.set-theme-mode(m); }
                     add-watched-dir(d) => { root.add-watched-dir(d); }
                     remove-watched-dir(d) => { root.remove-watched-dir(d); }
                     browse-watched-dir => { root.browse-watched-dir(); }
                     set-engine-config(e, m, p) => { root.set-engine-config(e, m, p); }
+                    set-face-model(id) => { root.set-face-model(id); }
                     run-index-now => { root.run-index-now(); }
+                    run-face-index => { root.run-face-index(); }
+                    run-ocr-index => { root.run-ocr-index(); }
                     run-scan-now => { root.run-scan-now(); }
                     cancel-scan => { root.cancel-scan(); }
                     download-model(id) => { root.download-model(id); }
@@ -624,7 +649,13 @@ export component MainWindow inherits Window {
         y: parent.height - self.height - 14px;
         width: 246px;
         active-tab: root.active-tab;
-        navigate(tab) => { root.active-tab = tab; }
+        navigate(tab) => {
+            if tab == 0 && root.timeline-filter == 1 {
+                root.timeline-filter = 0;
+                root.select-timeline-filter(0);
+            }
+            root.active-tab = tab;
+        }
     }
 
     if viewer-open: ViewerOverlay {

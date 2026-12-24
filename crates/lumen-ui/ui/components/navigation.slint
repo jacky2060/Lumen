@@ -104,8 +104,15 @@ export component NavRail inherits Rectangle {
 
     width: expanded ? Theme.rail-expanded-width : Theme.rail-medium-width;
     background: Theme.surface-container-low;
-    border-width: 1px;
-    border-color: Theme.outline-variant;
+
+    // Single right-edge divider instead of a 4-sided box border
+    Rectangle {
+        x: parent.width - 1px;
+        y: 0;
+        width: 1px;
+        height: parent.height;
+        background: Theme.outline-variant;
+    }
 
     VerticalLayout {
         padding-left: expanded ? 12px : 6px;
@@ -184,6 +191,14 @@ export component NavRail inherits Rectangle {
             show-cancel: true;
             cancel-label: scan-phase == "Indexing" ? "Stop Indexing" : "Cancel Scan";
             cancel => { root.cancel-scan(); }
+        }
+
+        if !expanded && !scan-active: RailItem {
+            icon: Icons.refresh;
+            label: "Rescan";
+            active: false;
+            expanded: false;
+            clicked => { root.rescan(); }
         }
 
         if expanded && !scan-active: M3Button {

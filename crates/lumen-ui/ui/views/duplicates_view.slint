@@ -16,6 +16,7 @@ export component DuplicatesView inherits VerticalLayout {
 
     callback toggle-dupes-mode(bool);
     callback run-index-now();
+    callback open-models();
     callback open-viewer(int);
     callback trash-asset(int);
     callback go-back();
@@ -31,6 +32,7 @@ export component DuplicatesView inherits VerticalLayout {
         if is-compact: M3IconButton {
             size: 36px;
             icon: Icons.arrow-back;
+            tooltip: "Back";
             tint: Theme.on-surface;
             bg: Theme.surface-container;
             clicked => { root.go-back(); }
@@ -52,7 +54,9 @@ export component DuplicatesView inherits VerticalLayout {
             padding: 12px;
             spacing: 10px;
             Text {
-                text: "Near-duplicate grouping needs embeddings (" + index-coverage-text + ").";
+                text: active-engine-installed
+                    ? "Near-duplicate grouping needs embeddings (" + index-coverage-text + ")."
+                    : "No search model installed yet. Download one in Models & Setup.";
                 color: Theme.on-surface-variant;
                 font-size: 12px;
                 horizontal-stretch: 1;
@@ -64,6 +68,12 @@ export component DuplicatesView inherits VerticalLayout {
                 variant: 1;
                 text: "Generate";
                 clicked => { root.run-index-now(); }
+            }
+            if !active-engine-installed: M3Button {
+                btn-height: 32px;
+                variant: 0;
+                text: "Setup";
+                clicked => { root.open-models(); }
             }
         }
     }
@@ -93,7 +103,7 @@ export component DuplicatesView inherits VerticalLayout {
                 padding-bottom: bottom-clearance;
 
                 for d in duplicates: Rectangle {
-                    height: 60px;
+                    height: 68px;
                     vertical-stretch: 0;
                     border-radius: Theme.radius-md;
                     background: d.is-keeper ? Theme.surface-container : Theme.surface-container-low;
@@ -103,10 +113,34 @@ export component DuplicatesView inherits VerticalLayout {
                     HorizontalLayout {
                         y: (parent.height - self.height) / 2;
                         width: parent.width;
-                        height: 44px;
-                        padding-left: 12px;
+                        height: 52px;
+                        padding-left: 10px;
                         padding-right: 10px;
-                        spacing: 12px;
+                        spacing: 10px;
+
+                        // Visual thumbnail preview so users can compare before trashing
+                        Rectangle {
+                            width: 48px;
+                            height: 48px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.surface-container-highest;
+                            clip: true;
+                            if d.has-thumb: Image {
+                                width: parent.width;
+                                height: parent.height;
+                                source: d.thumb;
+                                image-fit: ImageFit.cover;
+                            }
+                            if !d.has-thumb: Image {
+                                width: 18px;
+                                height: 18px;
+                                x: 15px;
+                                y: 15px;
+                                source: Icons.photo;
+                                colorize: Theme.on-surface-dim;
+                            }
+                        }
 
                         // KEEP / DUPE pill badge
                         Rectangle {
@@ -146,7 +180,7 @@ export component DuplicatesView inherits VerticalLayout {
                             }
                         }
 
-                        // Fixed trailing slot so every View button aligns vertically!
+                        // Fixed trailing slot so every View button aligns vertically
                         Rectangle {
                             width: 34px;
                             height: 34px;
@@ -155,6 +189,7 @@ export component DuplicatesView inherits VerticalLayout {
                                 size: 34px;
                                 icon-size: 17px;
                                 icon: Icons.delete;
+                                tooltip: "Move to Trash";
                                 tint: Theme.error;
                                 clicked => { root.trash-asset(d.asset-id); }
                             }

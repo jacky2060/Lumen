@@ -349,6 +349,7 @@ pub fn run_desktop_ui(
     window.set_theme_mode(theme_to_idx(config.theme_mode));
     window.set_watched_dirs(dirs_model(&config.watched_dirs));
     window.set_active_engine_index(engine_to_idx(config.active_search_engine));
+    window.set_selected_face_id(config.active_face_model.clone().into());
     window.set_eg2_mrl_index(mrl_to_idx(config.eg2_mrl_dim));
     window.set_ep_pref_index(ep_to_idx(config.default_execution_provider));
     window.set_handover_url(config.handover.server_url.clone().into());
@@ -357,6 +358,7 @@ pub fn run_desktop_ui(
     window.set_handover_remote_search(config.handover.remote_search);
     if config.handover.server_url.starts_with("http://") {
         window.set_handover_status("Warning: Handover URL uses unencrypted http://".into());
+        window.set_handover_status_kind(0);
     }
 
     // Wire callbacks (all heavy work dispatched off the Slint event loop).
@@ -1056,6 +1058,26 @@ pub fn run_desktop_ui(
     {
         let weak = window.as_weak();
         let c = ctx.clone();
+        window.on_set_face_model(move |model_id| {
+            let id = model_id.trim().to_string();
+            if id.is_empty() {
+                return;
+            }
+            let mut cfg = c.config.lock();
+            cfg.active_face_model = id.clone();
+            let err = cfg.save(&c.config_path).err().map(|e| e.to_string());
+            drop(cfg);
+            if let Some(e) = err {
+                set_error(&weak, format!("Config save error: {e}"));
+            } else {
+                set_status(&weak, format!("Selected face model: {id}"));
+            }
+            refresh_all_async(weak.clone(), c.clone());
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let c = ctx.clone();
         window.on_add_watched_dir(move |raw| {
             add_watched_dir_impl(&weak, &c, raw.trim());
         });
@@ -1195,6 +1217,18 @@ pub fn run_desktop_ui(
     }
     {
         let weak = window.as_weak();
+        window.on_run_face_index(move || {
+            set_toast(&weak, "Face scanning pipeline will be wired next.".into());
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_run_ocr_index(move || {
+            set_toast(&weak, "OCR scanning pipeline will be wired next.".into());
+        });
+    }
+    {
+        let weak = window.as_weak();
         let c = ctx.clone();
         window.on_load_more_timeline(move || {
             c.timeline_limit.fetch_add(500, Ordering::AcqRel);
@@ -1245,13 +1279,14 @@ pub fn run_desktop_ui(
                 set_error(&weak, format!("Handover config save error: {e}"));
                 return;
             }
-            let warn = if url_s.starts_with("http://") {
-                "Saved (warning: plain http:// is unencrypted)"
+            let (warn, kind) = if url_s.starts_with("http://") {
+                ("Saved (warning: plain http:// is unencrypted)", 0)
             } else {
-                "Handover configuration saved"
+                ("Handover configuration saved", 1)
             };
             if let Some(w) = weak.upgrade() {
                 w.set_handover_status(warn.into());
+                w.set_handover_status_kind(kind);
             }
         });
     }
@@ -1262,16 +1297,20 @@ pub fn run_desktop_ui(
             let cfg = c.config.lock().handover.clone();
             let weak2 = weak.clone();
             thread::spawn(move || {
-                let status = match HandoverClient::new(cfg) {
+                let (status, kind) = match HandoverClient::new(cfg) {
                     Ok(client) => match client.test_connection() {
-                        Ok(h) => format!("Connected: status={:?} engines={:?}", h.status, h.engines),
-                        Err(e) => format!("Failed: {e}"),
+                        Ok(h) => (
+                            format!("Connected: status={:?} engines={:?}", h.status, h.engines),
+                            1,
+                        ),
+                        Err(e) => (format!("Failed: {e}"), 2),
                     },
-                    Err(e) => format!("Config error: {e}"),
+                    Err(e) => (format!("Config error: {e}"), 2),
                 };
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = weak2.upgrade() {
                         w.set_handover_status(status.into());
+                        w.set_handover_status_kind(kind);
                     }
                 });
             });
@@ -1354,38 +1393,43 @@ fn refresh_all_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
         let (embedded_cnt, total_embeddable) = store
             .embedding_coverage(&active_desc.id.0, &active_desc.revision_tag.0)
             .unwrap_or((0, stats.total_assets));
-        let (models_info, active_installed) = ModelManager::new(ctx.cache_dir.join("models"))
-            .ok()
-            .map(|mgr| {
-                let installed = mgr.is_group_ready(active_group);
-                let rows = mgr
-                    .manifest()
-                    .groups
-                    .iter()
-                    .map(|g| {
-                        let engine_index = match g.id.as_str() {
-                            "siglip2-naflex-base" => 0,
-                            "siglip2-naflex-so400m" => 1,
-                            "embeddinggemma-2" => 2,
-                            "clip-vit-b32" => 3,
-                            "siglip2-naflex-base-int8" => 4,
-                            _ => -1,
-                        };
-                        ModelRow {
-                            id: g.id.clone().into(),
-                            display_name: g.display_name.clone().into(),
-                            description: g.description.clone().into(),
-                            category: g.category.clone().into(),
-                            revision_tag: g.revision_tag.clone().into(),
-                            installed: mgr.is_group_ready(&g.id),
-                            is_local_only: g.artifacts.iter().all(|a| a.url.is_none()),
-                            engine_index,
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                (Some(rows), installed)
-            })
-            .unwrap_or((None, false));
+        let (models_info, active_installed, face_installed, ocr_installed) =
+            ModelManager::new(ctx.cache_dir.join("models"))
+                .ok()
+                .map(|mgr| {
+                    let installed = mgr.is_group_ready(active_group);
+                    let face_ready = mgr.is_group_ready(&cfg.active_face_model)
+                        || mgr.is_group_ready("face-balanced")
+                        || mgr.is_group_ready("face-accurate");
+                    let ocr_ready = mgr.is_group_ready("ocr-core");
+                    let rows = mgr
+                        .manifest()
+                        .groups
+                        .iter()
+                        .map(|g| {
+                            let engine_index = match g.id.as_str() {
+                                "siglip2-naflex-base" => 0,
+                                "siglip2-naflex-so400m" => 1,
+                                "embeddinggemma-2" => 2,
+                                "clip-vit-b32" => 3,
+                                "siglip2-naflex-base-int8" => 4,
+                                _ => -1,
+                            };
+                            ModelRow {
+                                id: g.id.clone().into(),
+                                display_name: g.display_name.clone().into(),
+                                description: g.description.clone().into(),
+                                category: g.category.clone().into(),
+                                revision_tag: g.revision_tag.clone().into(),
+                                installed: mgr.is_group_ready(&g.id),
+                                is_local_only: g.artifacts.iter().all(|a| a.url.is_none()),
+                                engine_index,
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    (Some(rows), installed, face_ready, ocr_ready)
+                })
+                .unwrap_or((None, false, false, false));
 
         let coverage_label = format!(
             "{embedded_cnt} / {total_embeddable} embedded • {}",
@@ -1409,6 +1453,8 @@ fn refresh_all_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
                 w.set_index_coverage_text(coverage_label.into());
                 w.set_has_active_embeddings(embedded_cnt > 0);
                 w.set_active_engine_installed(active_installed);
+                w.set_face_model_installed(face_installed);
+                w.set_ocr_model_installed(ocr_installed);
                 let p_rows: Vec<PersonRow> = people_db
                     .into_iter()
                     .map(|p| PersonRow {
@@ -1564,7 +1610,8 @@ fn refresh_dupes_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
         let Ok(store) = LumenStore::open(&ctx.db_path) else {
             return;
         };
-        let mut rows = Vec::new();
+        let thumb_root = ctx.cache_dir.join("thumbs");
+        let mut raw_rows: Vec<(String, Asset, String, bool)> = Vec::new();
         if near {
             let cfg = ctx.config.lock().clone();
             let desc = engine_descriptor(cfg.active_search_engine, "cpu");
@@ -1578,13 +1625,13 @@ fn refresh_dupes_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
                     for (gi, g) in groups.into_iter().enumerate() {
                         let label = format!("Near Group {} (sim ≥ {:.3})", gi + 1, g.min_pair_similarity);
                         for (i, a) in g.assets.into_iter().enumerate() {
-                            rows.push(DuplicateItem {
-                                group_label: label.clone().into(),
-                                asset_id: a.id.0 as i32,
-                                filename: a.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into(),
-                                detail: format!("{}×{} • {}", a.width.unwrap_or(0), a.height.unwrap_or(0), format_bytes(a.size_bytes)).into(),
-                                is_keeper: i == 0,
-                            });
+                            let detail = format!(
+                                "{}×{} • {}",
+                                a.width.unwrap_or(0),
+                                a.height.unwrap_or(0),
+                                format_bytes(a.size_bytes)
+                            );
+                            raw_rows.push((label.clone(), a, detail, i == 0));
                         }
                     }
                 }
@@ -1593,19 +1640,41 @@ fn refresh_dupes_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
             for (gi, g) in groups.into_iter().enumerate() {
                 let label = format!("Group {} ({} reclaim)", gi + 1, format_bytes(g.reclaimable_bytes));
                 for (i, a) in g.assets.into_iter().enumerate() {
-                    rows.push(DuplicateItem {
-                        group_label: label.clone().into(),
-                        asset_id: a.id.0 as i32,
-                        filename: a.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into(),
-                        detail: format!("{} • {}", format_bytes(a.size_bytes), a.path.display()).into(),
-                        is_keeper: i == 0,
-                    });
+                    let detail = format!("{} • {}", format_bytes(a.size_bytes), a.path.display());
+                    raw_rows.push((label.clone(), a, detail, i == 0));
                 }
             }
         }
-        let visible_dupe_ids: Vec<i64> = rows.iter().map(|r| r.asset_id as i64).collect();
+        let prepared: Vec<(String, Asset, String, bool, Option<Arc<DecodedThumb>>)> = raw_rows
+            .into_par_iter()
+            .map(|(label, a, detail, is_keeper)| {
+                let thumb = load_cached_thumb_rgba(&ctx, &thumb_root, &a.sha256, 512);
+                (label, a, detail, is_keeper, thumb)
+            })
+            .collect();
+        let visible_dupe_ids: Vec<i64> = prepared.iter().map(|(_, a, _, _, _)| a.id.0).collect();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(w) = weak.upgrade() {
+                let rows: Vec<DuplicateItem> = prepared
+                    .into_iter()
+                    .map(|(label, a, detail, is_keeper, thumb_opt)| {
+                        let thumb = thumb_opt.map(|d| thumb_to_slint_image(&d));
+                        DuplicateItem {
+                            group_label: label.into(),
+                            asset_id: a.id.0 as i32,
+                            filename: a
+                                .path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default()
+                                .into(),
+                            detail: detail.into(),
+                            is_keeper,
+                            has_thumb: thumb.is_some(),
+                            thumb: thumb.unwrap_or_default(),
+                        }
+                    })
+                    .collect();
                 if w.get_active_tab() == 4 {
                     *ctx.visible_asset_ids.lock() = visible_dupe_ids;
                 }

@@ -17,7 +17,8 @@ export component AssetGrid inherits ScrollView {
     callback load-more();
 
     property <length> gap: compact ? 3px : 6px;
-    property <length> tile-size: Math.max(64px, (grid-width - (Math.max(1, cols) - 1) * gap) / Math.max(1, cols));
+    property <length> usable-w: Math.max(120px, Math.min(grid-width, self.visible-width));
+    property <length> tile-size: Math.max(64px, (usable-w - (Math.max(1, cols) - 1) * gap) / Math.max(1, cols));
 
     VerticalLayout {
         spacing: gap;

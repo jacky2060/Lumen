@@ -398,4 +398,64 @@ impl LumenStore {
         tx.commit().map_err(|e| LumenError::Database(e.to_string()))?;
         Ok(created)
     }
+
+    pub fn list_person_assets(&self, person_id: &str) -> Result<Vec<lumen_core::Asset>> {
+        let mut stmt = self
+            .conn_ref()
+            .prepare(
+                "SELECT DISTINCT a.id, a.path, a.sha256, a.kind, a.mime_type, a.size_bytes, a.mtime_ms,
+                        a.width, a.height, a.duration_ms, a.orientation, a.captured_at,
+                        a.camera_make, a.camera_model, a.gps_lat, a.gps_lon,
+                        a.is_favorite, a.is_corrupt, a.last_error
+                 FROM faces f
+                 JOIN assets a ON a.id = f.asset_id
+                 WHERE f.person_id = ?1
+                 ORDER BY COALESCE(a.captured_at, a.mtime_ms / 1000) DESC, a.id DESC",
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![person_id], crate::db::row_to_asset)
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| LumenError::Database(e.to_string()))?);
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::AssetUpsert;
+    use lumen_core::{AssetKind, MediaMetadata};
+    use std::path::PathBuf;
+
+    #[test]
+    fn list_person_assets_returns_distinct_assets_newest_first() {
+        let store = LumenStore::open_in_memory().unwrap();
+        let make = |p: &str, h: &str, mtime: i64| AssetUpsert {
+            path: PathBuf::from(p),
+            sha256: h.into(),
+            kind: AssetKind::Image,
+            mime_type: "image/jpeg".into(),
+            size_bytes: 123,
+            mtime_ms: mtime,
+            metadata: MediaMetadata::default(),
+            is_corrupt: false,
+            last_error: None,
+        };
+        let a1 = store.upsert_asset(&make("/tmp/p1.jpg", "h1", 1_000_000)).unwrap();
+        let a2 = store.upsert_asset(&make("/tmp/p2.jpg", "h2", 2_000_000)).unwrap();
+        store.create_person("p-alice", Some("Alice")).unwrap();
+        let f1 = store.insert_face(a1, "face-v1", 0.1, 0.1, 0.3, 0.3, 0.9, &[1.0, 0.0]).unwrap();
+        let f2 = store.insert_face(a2, "face-v1", 0.1, 0.1, 0.3, 0.3, 0.9, &[1.0, 0.0]).unwrap();
+        let f3 = store.insert_face(a2, "face-v1", 0.5, 0.1, 0.7, 0.3, 0.85, &[1.0, 0.0]).unwrap();
+        store.apply_face_clusters(&[("p-alice".into(), vec![f1, f2, f3])], &[], &[]).unwrap();
+
+        let assets = store.list_person_assets("p-alice").unwrap();
+        assert_eq!(assets.len(), 2);
+        assert_eq!(assets[0].id, a2);
+        assert_eq!(assets[1].id, a1);
+    }
 }

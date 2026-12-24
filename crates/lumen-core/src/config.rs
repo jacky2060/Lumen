@@ -126,6 +126,7 @@ pub struct LumenConfig {
     pub model_ep_overrides: BTreeMap<String, ExecutionPreference>,
     pub near_duplicate_threshold: f32,
     pub theme_mode: ThemeMode,
+    pub active_face_model: String,
     pub handover: HandoverConfig,
 }
 
@@ -145,6 +146,7 @@ impl Default for LumenConfig {
             model_ep_overrides: BTreeMap::new(),
             near_duplicate_threshold: 0.94,
             theme_mode: ThemeMode::System,
+            active_face_model: "face-balanced".to_string(),
             handover: HandoverConfig::default(),
         }
     }
@@ -180,6 +182,7 @@ mod tests {
     fn theme_mode_defaults_to_system_and_roundtrips() {
         let legacy: LumenConfig = toml::from_str("thumbnail_max_edge = 512\n").unwrap();
         assert_eq!(legacy.theme_mode, ThemeMode::System);
+        assert_eq!(legacy.active_face_model, "face-balanced");
 
         for mode in [
             ThemeMode::System,
