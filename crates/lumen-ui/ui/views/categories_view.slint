@@ -143,9 +143,8 @@ export component CategoriesView inherits VerticalLayout {
     property <length> cell-target: is-compact ? 112px : 176px;
     property <int> computed-cols: Math.max(is-compact ? 3 : 2, Math.floor((grid-inner-width + gap) / (cell-target + gap)));
 
-    // Category cover card sizing (unlimited rows, chunked cleanly in Rust)
+    // Category cover card column count (actual card width uses ScrollView.visible-width below)
     property <int> cat-cols: is-compact ? 2 : (grid-inner-width >= 900px ? 4 : 3);
-    property <length> cat-card-w: Math.max(110px, (grid-inner-width - (cat-cols - 1) * 12px) / cat-cols);
 
     changed cat-cols => {
         if self.cat-cols != root.category-cards-per-row {
@@ -254,20 +253,22 @@ export component CategoriesView inherits VerticalLayout {
             height: parent.height;
             horizontal-scrollbar-policy: always-off;
 
-            VerticalLayout {
-                width: cat-scroll.visible-width;
+            cat-list := VerticalLayout {
+                property <length> usable-w: Math.max(120px, Math.min(root.grid-inner-width, cat-scroll.visible-width));
+                property <length> card-w: Math.max(100px, (usable-w - (root.cat-cols - 1) * 12px - 2px) / root.cat-cols);
+                width: usable-w;
                 alignment: start;
                 spacing: 14px;
                 padding-bottom: bottom-clearance;
 
                 // Chunked rows from Rust: unlimited categories, zero phantom vertical gaps
                 for grow in category-grid-rows: HorizontalLayout {
-                    width: cat-scroll.visible-width;
-                    height: cat-card-w + 46px;
+                    width: cat-list.usable-w;
+                    height: cat-list.card-w + 46px;
                     spacing: 12px;
                     alignment: start;
                     for cat in grow.items: CategoryGridCard {
-                        card-width: cat-card-w;
+                        card-width: cat-list.card-w;
                         cat: cat;
                         clicked => {
                             root.view-mode = 1;
@@ -287,19 +288,21 @@ export component CategoriesView inherits VerticalLayout {
             height: parent.height;
             horizontal-scrollbar-policy: always-off;
 
-            VerticalLayout {
-                width: alb-scroll.visible-width;
+            alb-list := VerticalLayout {
+                property <length> usable-w: Math.max(120px, Math.min(root.grid-inner-width, alb-scroll.visible-width));
+                property <length> card-w: Math.max(100px, (usable-w - (root.cat-cols - 1) * 12px - 2px) / root.cat-cols);
+                width: usable-w;
                 alignment: start;
                 spacing: 14px;
                 padding-bottom: bottom-clearance;
 
                 for arow in album-grid-rows: HorizontalLayout {
-                    width: alb-scroll.visible-width;
-                    height: cat-card-w + 46px;
+                    width: alb-list.usable-w;
+                    height: alb-list.card-w + 46px;
                     spacing: 12px;
                     alignment: start;
                     for alb in arow.items: AlbumGridCard {
-                        card-width: cat-card-w;
+                        card-width: alb-list.card-w;
                         alb: alb;
                         clicked => {
                             root.view-mode = 1;
