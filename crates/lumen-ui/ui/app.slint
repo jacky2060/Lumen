@@ -180,6 +180,12 @@ export component MainWindow inherits Window {
     in-out property <bool> handover-remote-search: false;
     in-out property <string> handover-status: "";
     in-out property <int> handover-status-kind: 0;
+    in-out property <bool> auto-run-on-startup: true;
+    in-out property <bool> auto-embed-enabled: true;
+    in-out property <bool> auto-face-enabled: true;
+    in-out property <bool> auto-ocr-enabled: true;
+    in-out property <int> auto-max-pending: 0;
+    in-out property <string> auto-paused-summary: "";
 
     // Viewer overlay state
     in-out property <bool> viewer-open: false;
@@ -227,6 +233,8 @@ export component MainWindow inherits Window {
     callback exclude-from-category(int);
     callback refresh-all();
     callback run-scan-now();
+    callback run-scan-all();
+    callback set-auto-scan-config(bool, bool, bool, bool, int);
     callback run-index-now();
     callback run-face-index();
     callback run-ocr-index();
@@ -297,7 +305,7 @@ export component MainWindow inherits Window {
                 }
                 root.active-tab = tab;
             }
-            rescan => { root.run-scan-now(); }
+            rescan => { root.run-scan-all(); }
             cancel-scan => { root.cancel-scan(); }
         }
 
@@ -353,7 +361,7 @@ export component MainWindow inherits Window {
                         progress: root.scan-progress;
                         current-file: root.scan-current-file;
                         show-cancel: true;
-                        cancel-label: (root.scan-phase == "Indexing" || root.scan-phase == "Faces" || root.scan-phase == "OCR") ? "Stop" : "Cancel";
+                        cancel-label: (root.scan-phase == "Indexing" || root.scan-phase == "Faces" || root.scan-phase == "OCR" || root.scan-phase == "Categorizing") ? "Stop" : "Cancel";
                         cancel => { root.cancel-scan(); }
                     }
                 }
@@ -619,12 +627,20 @@ export component MainWindow inherits Window {
                     handover-remote-search <=> root.handover-remote-search;
                     handover-status: root.handover-status;
                     handover-status-kind: root.handover-status-kind;
+                    auto-run-on-startup <=> root.auto-run-on-startup;
+                    auto-embed-enabled <=> root.auto-embed-enabled;
+                    auto-face-enabled <=> root.auto-face-enabled;
+                    auto-ocr-enabled <=> root.auto-ocr-enabled;
+                    auto-max-pending <=> root.auto-max-pending;
+                    auto-paused-summary: root.auto-paused-summary;
                     set-theme-mode(m) => { root.set-theme-mode(m); }
                     add-watched-dir(d) => { root.add-watched-dir(d); }
                     remove-watched-dir(d) => { root.remove-watched-dir(d); }
                     browse-watched-dir => { root.browse-watched-dir(); }
                     set-engine-config(e, m, p) => { root.set-engine-config(e, m, p); }
                     set-face-model(id) => { root.set-face-model(id); }
+                    set-auto-scan-config(rs, ee, fe, oe, mp) => { root.set-auto-scan-config(rs, ee, fe, oe, mp); }
+                    run-scan-all => { root.run-scan-all(); }
                     run-index-now => { root.run-index-now(); }
                     run-face-index => { root.run-face-index(); }
                     run-ocr-index => { root.run-ocr-index(); }

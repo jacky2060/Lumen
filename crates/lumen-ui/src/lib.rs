@@ -3,8 +3,8 @@ slint::include_modules!();
 use chrono::{Datelike, Local, NaiveDate, TimeZone};
 use lru::LruCache;
 use lumen_core::{
-    Asset, AssetId, AssetKind, ExecutionPreference, HandoverAuthMode, LumenConfig, MediaMetadata,
-    MrlDim, ScanPhase, ScanStatus, SearchEngineKind, ThemeMode,
+    Asset, AssetId, AssetKind, AutoScanConfig, ExecutionPreference, HandoverAuthMode, LumenConfig,
+    MediaMetadata, MrlDim, ScanPhase, ScanStatus, SearchEngineKind, ThemeMode,
 };
 use lumen_indexer::{
     ensure_builtin_categories, rescore_categories, HandoverClient, SmartScanDag,
@@ -77,6 +77,7 @@ pub struct UiContext {
     pub active_person: Mutex<Option<(String, String, bool)>>,
     pub scan_running: AtomicBool,
     pub download_running: AtomicBool,
+    pub user_cancelled: AtomicBool,
     pub scan_cancel: Mutex<Arc<AtomicBool>>,
     pub watcher_stop: Mutex<Option<Arc<AtomicBool>>>,
     pub thumb_cache: Mutex<LruCache<String, Arc<DecodedThumb>>>,
@@ -267,6 +268,79 @@ pub fn scan_progress_fraction(done: usize, total: usize) -> f32 {
 
 pub const MAX_CONSECUTIVE_FAILURES: usize = 5;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PipelineKind {
+    Embed,
+    Face,
+    Ocr,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PipelineSkipReason {
+    Disabled,
+    ModelMissing,
+    Paused,
+    NothingPending,
+    TooManyPending { pending: usize, cap: usize },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PipelineDecision {
+    Run { pending: usize },
+    Skip(PipelineSkipReason),
+}
+
+/// Decides whether an AI indexing pipeline should execute during startup or manual `Scan All`.
+pub fn decide_pipeline_run(
+    is_manual_all: bool,
+    enabled: bool,
+    model_installed: bool,
+    paused: bool,
+    pending: usize,
+    max_auto_pending: usize,
+) -> PipelineDecision {
+    if !enabled {
+        return PipelineDecision::Skip(PipelineSkipReason::Disabled);
+    }
+    if !model_installed {
+        return PipelineDecision::Skip(PipelineSkipReason::ModelMissing);
+    }
+    if pending == 0 {
+        return PipelineDecision::Skip(PipelineSkipReason::NothingPending);
+    }
+    if !is_manual_all && paused {
+        return PipelineDecision::Skip(PipelineSkipReason::Paused);
+    }
+    if !is_manual_all && max_auto_pending > 0 && pending > max_auto_pending {
+        return PipelineDecision::Skip(PipelineSkipReason::TooManyPending {
+            pending,
+            cap: max_auto_pending,
+        });
+    }
+    PipelineDecision::Run { pending }
+}
+
+pub fn format_paused_summary(auto: &AutoScanConfig) -> String {
+    let mut paused = Vec::new();
+    if auto.embed_enabled && auto.embed_paused {
+        paused.push("Embeddings");
+    }
+    if auto.face_enabled && auto.face_paused {
+        paused.push("Faces");
+    }
+    if auto.ocr_enabled && auto.ocr_paused {
+        paused.push("OCR");
+    }
+    if paused.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "Auto-scan paused after stop/error: {} — click Scan All to resume",
+            paused.join(", ")
+        )
+    }
+}
+
 /// Returns true for fatal inference/runtime errors (e.g., WebGPU device lost or GPU reset)
 /// where continuing to index subsequent assets will only cascade-fail.
 pub fn is_fatal_inference_error(err: &str) -> bool {
@@ -396,6 +470,7 @@ pub fn run_desktop_ui(
         active_person: Mutex::new(None),
         scan_running: AtomicBool::new(false),
         download_running: AtomicBool::new(false),
+        user_cancelled: AtomicBool::new(false),
         scan_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
         watcher_stop: Mutex::new(None),
         thumb_cache: Mutex::new(LruCache::new(NonZeroUsize::new(600).unwrap())),
@@ -412,6 +487,12 @@ pub fn run_desktop_ui(
     window.set_handover_secret(config.handover.access_secret.clone().into());
     window.set_handover_hmac(config.handover.auth_mode == HandoverAuthMode::Hmac);
     window.set_handover_remote_search(config.handover.remote_search);
+    window.set_auto_run_on_startup(config.auto_scan.run_on_startup);
+    window.set_auto_embed_enabled(config.auto_scan.embed_enabled);
+    window.set_auto_face_enabled(config.auto_scan.face_enabled);
+    window.set_auto_ocr_enabled(config.auto_scan.ocr_enabled);
+    window.set_auto_max_pending(config.auto_scan.max_auto_pending as i32);
+    window.set_auto_paused_summary(format_paused_summary(&config.auto_scan).into());
     if config.handover.server_url.starts_with("http://") {
         window.set_handover_status("Warning: Handover URL uses unencrypted http://".into());
         window.set_handover_status_kind(0);
@@ -1468,6 +1549,33 @@ pub fn run_desktop_ui(
     {
         let weak = window.as_weak();
         let c = ctx.clone();
+        window.on_set_auto_scan_config(move |run_on_startup, embed, face, ocr, max_pending| {
+            let mut cfg = c.config.lock();
+            cfg.auto_scan.run_on_startup = run_on_startup;
+            cfg.auto_scan.embed_enabled = embed;
+            cfg.auto_scan.face_enabled = face;
+            cfg.auto_scan.ocr_enabled = ocr;
+            cfg.auto_scan.max_auto_pending = max_pending.max(0) as usize;
+            let summary = format_paused_summary(&cfg.auto_scan);
+            let err = cfg.save(&c.config_path).err().map(|e| e.to_string());
+            drop(cfg);
+            if let Some(e) = err {
+                set_error(&weak, format!("Config save error: {e}"));
+            } else if let Some(w) = weak.upgrade() {
+                w.set_auto_paused_summary(summary.into());
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let c = ctx.clone();
+        window.on_run_scan_all(move || {
+            start_background_scan_all(weak.clone(), c.clone(), false);
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let c = ctx.clone();
         window.on_run_scan_now(move || {
             start_background_scan(weak.clone(), c.clone());
         });
@@ -1476,16 +1584,17 @@ pub fn run_desktop_ui(
         let c = ctx.clone();
         let weak = window.as_weak();
         window.on_cancel_scan(move || {
+            c.user_cancelled.store(true, Ordering::Release);
             c.scan_cancel.lock().store(true, Ordering::Relaxed);
-            set_status(&weak, "Cancelling scan...".into());
+            set_status(&weak, "Stopping scan...".into());
         });
     }
 
-    // Load cached rows immediately, then auto-scan & start live filesystem watcher.
+    // Load cached rows immediately, then run smart startup sync/AI scan & start watcher.
     refresh_all_async(window.as_weak(), ctx.clone());
     restart_watcher(window.as_weak(), ctx.clone());
     if !config.watched_dirs.is_empty() {
-        start_background_scan(window.as_weak(), ctx.clone());
+        start_background_scan_all(window.as_weak(), ctx.clone(), true);
     }
     let result = window.run();
     if let Some(stop) = ctx.watcher_stop.lock().take() {
@@ -1596,9 +1705,11 @@ fn refresh_all_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
             "{embedded_cnt} / {total_embeddable} embedded • {}",
             active_desc.id.0
         );
+        let auto_summary = format_paused_summary(&cfg.auto_scan);
 
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(w) = weak.upgrade() {
+                w.set_auto_paused_summary(auto_summary.into());
                 w.set_stats_summary(
                     format!(
                         "{} items • {} fav • {} dup",
@@ -2107,185 +2218,62 @@ fn update_scan_progress(
     });
 }
 
-fn start_background_index(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
-    if ctx
-        .scan_running
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        set_status(&weak, "Another scan or indexing job is already running".into());
-        return;
-    }
-    let cancel = Arc::new(AtomicBool::new(false));
-    *ctx.scan_cancel.lock() = cancel.clone();
-    clear_error(&weak);
-    update_scan_progress(&weak, true, "Indexing", 0, 0, "Loading model...");
-
-    thread::spawn(move || {
-        let outcome = (|| -> Result<String, String> {
-            let cfg = ctx.config.lock().clone();
-            let mgr = ModelManager::new(ctx.cache_dir.join("models")).map_err(|e| e.to_string())?;
-            let engine = open_embedding_engine(
-                &mgr,
-                cfg.active_search_engine,
-                cfg.default_execution_provider,
-                &cfg.model_ep_overrides,
-                true,
-            )
-            .map_err(|e| e.to_string())?;
-            let desc = engine.descriptor().clone();
-            let store = LumenStore::open(&ctx.db_path).map_err(|e| e.to_string())?;
-            let pending = store
-                .assets_needing_embedding(&desc.id.0, &desc.revision_tag.0)
-                .map_err(|e| e.to_string())?;
-            let total = pending.len();
-            if total == 0 {
-                return Ok(format!("All items already embedded ({})", desc.id.0));
-            }
-
-            let mut indexed = 0usize;
-            let mut failed = 0usize;
-            let mut cancelled_early = false;
-            let mut consecutive_failures = 0usize;
-            let mut first_error: Option<String> = None;
-            let mut last_emit = Instant::now() - Duration::from_secs(1);
-
-            for (i, asset) in pending.iter().enumerate() {
-                if cancel.load(Ordering::Relaxed) {
-                    cancelled_early = true;
-                    break;
-                }
-                let fname = asset
-                    .path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                if last_emit.elapsed() >= Duration::from_millis(100) || i + 1 == total {
-                    update_scan_progress(&weak, true, "Indexing", i + 1, total, &fname);
-                    last_emit = Instant::now();
-                }
-
-                let emb_res: Result<Vec<f32>, String> = match asset.kind {
-                    AssetKind::Image => decode_image(&asset.path, asset.orientation)
-                        .map_err(|e| e.to_string())
-                        .and_then(|dec| {
-                            let rgb = dec.image.to_rgb8();
-                            let (w, h) = rgb.dimensions();
-                            RgbFrame::new(w, h, rgb.into_raw())
-                                .map_err(|e| e.to_string())
-                                .and_then(|f| engine.embed_image(&f).map_err(|e| e.to_string()))
-                        }),
-                    AssetKind::Video => {
-                        extract_video_frames(&asset.path, asset.duration_ms, cfg.video_max_frames.max(1), 768)
-                            .map_err(|e| e.to_string())
-                            .and_then(|frames| {
-                                if frames.is_empty() {
-                                    return Err("no video frames extracted".into());
-                                }
-                                let mut rgb_frames = Vec::with_capacity(frames.len());
-                                for fr in frames {
-                                    let rgb = fr.to_rgb8();
-                                    let (w, h) = rgb.dimensions();
-                                    rgb_frames.push(
-                                        RgbFrame::new(w, h, rgb.into_raw()).map_err(|e| e.to_string())?,
-                                    );
-                                }
-                                engine.embed_video(&rgb_frames).map_err(|e| e.to_string())
-                            })
-                    }
-                };
-
-                let step_err: Option<String> = match emb_res {
-                    Ok(vec) => match store.upsert_embedding(
-                        asset.id,
-                        &desc.id.0,
-                        &desc.revision_tag.0,
-                        &vec,
-                    ) {
-                        Ok(()) => {
-                            indexed += 1;
-                            consecutive_failures = 0;
-                            None
-                        }
-                        Err(err) => Some(format!("DB write failed: {err}")),
-                    },
-                    Err(err) => Some(err),
-                };
-
-                if let Some(err) = step_err {
-                    tracing::warn!(path = %asset.path.display(), error = %err, "embedding failed");
-                    failed += 1;
-                    consecutive_failures += 1;
-                    if first_error.is_none() {
-                        first_error = Some(err.clone());
-                    }
-                    if should_abort_after_error(&err, consecutive_failures) {
-                        let ep_hint = if desc.active_ep == "webgpu" {
-                            " Try switching EP to CPU Only in Models & Setup."
-                        } else {
-                            ""
-                        };
-                        let reason = if is_fatal_inference_error(&err) {
-                            "fatal error"
-                        } else {
-                            "repeated errors"
-                        };
-                        return Err(format!(
-                            "Indexing stopped due to {reason} on '{fname}' ({indexed} saved, {failed} failed): {err}.{ep_hint}"
-                        ));
-                    }
-                }
-
-                if (i + 1) % 25 == 0 {
-                    refresh_all_async(weak.clone(), ctx.clone());
-                }
-            }
-
-            // Auto-rescore smart categories over the warm engine whenever new embeddings were saved.
-            let cat_note = if indexed > 0 {
-                update_scan_progress(&weak, true, "Categorizing", 0, 0, "Rescoring categories...");
-                let _ = ensure_builtin_categories(&store);
-                match store
-                    .load_vector_index(&desc.id.0, &desc.revision_tag.0, None)
-                    .ok()
-                    .and_then(|idx| rescore_categories(&store, engine.as_ref(), &idx).ok())
-                {
-                    Some(res) => format!(" • rescored {} categories", res.len()),
-                    None => String::new(),
-                }
-            } else {
-                String::new()
-            };
-
-            if cancelled_early {
-                Ok(format!(
-                    "Indexing stopped ({indexed} embedded, {failed} failed) — progress saved{cat_note}"
-                ))
-            } else if failed > 0 {
-                let sample = first_error.as_deref().unwrap_or("unknown error");
-                Ok(format!(
-                    "Embedded {indexed}/{total} with {} ({}) • failed={failed} (first error: {sample}){cat_note}",
-                    desc.id.0, desc.active_ep
-                ))
-            } else {
-                Ok(format!(
-                    "Embedded {indexed}/{total} with {} ({}){cat_note}",
-                    desc.id.0, desc.active_ep
-                ))
-            }
-        })();
-
-        ctx.scan_running.store(false, Ordering::Release);
-        update_scan_progress(&weak, false, "", 0, 0, "");
-        match outcome {
-            Ok(msg) => set_status(&weak, msg),
-            Err(err) => set_error(&weak, err),
+fn persist_pipeline_paused(weak: &slint::Weak<MainWindow>, ctx: &Arc<UiContext>, kind: PipelineKind, paused: bool) {
+    let (changed, summary) = {
+        let mut cfg = ctx.config.lock();
+        let slot = match kind {
+            PipelineKind::Embed => &mut cfg.auto_scan.embed_paused,
+            PipelineKind::Face => &mut cfg.auto_scan.face_paused,
+            PipelineKind::Ocr => &mut cfg.auto_scan.ocr_paused,
+        };
+        if *slot == paused {
+            (false, String::new())
+        } else {
+            *slot = paused;
+            let _ = cfg.save(&ctx.config_path);
+            (true, format_paused_summary(&cfg.auto_scan))
         }
-        refresh_all_async(weak, ctx);
-    });
+    };
+    if changed {
+        let weak = weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(w) = weak.upgrade() {
+                w.set_auto_paused_summary(summary.into());
+            }
+        });
+    }
+}
+
+fn resolve_face_tier(mgr: &ModelManager, preferred_id: &str) -> Option<FaceTier> {
+    let preferred = if preferred_id == "face-accurate" {
+        FaceTier::Accurate
+    } else {
+        FaceTier::Balanced
+    };
+    if mgr.is_group_ready(preferred.group_id()) {
+        Some(preferred)
+    } else if mgr.is_group_ready(FaceTier::Balanced.group_id()) {
+        Some(FaceTier::Balanced)
+    } else if mgr.is_group_ready(FaceTier::Accurate.group_id()) {
+        Some(FaceTier::Accurate)
+    } else {
+        None
+    }
+}
+
+fn start_background_index(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
+    start_single_ai_phase(weak, ctx, PipelineKind::Embed);
 }
 
 fn start_background_face_index(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
+    start_single_ai_phase(weak, ctx, PipelineKind::Face);
+}
+
+fn start_background_ocr_index(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
+    start_single_ai_phase(weak, ctx, PipelineKind::Ocr);
+}
+
+fn start_single_ai_phase(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>, kind: PipelineKind) {
     if ctx
         .scan_running
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -2295,285 +2283,587 @@ fn start_background_face_index(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext
         return;
     }
     let cancel = Arc::new(AtomicBool::new(false));
+    ctx.user_cancelled.store(false, Ordering::Release);
     *ctx.scan_cancel.lock() = cancel.clone();
     clear_error(&weak);
-    update_scan_progress(&weak, true, "Faces", 0, 0, "Loading face models...");
+    // Manual single-phase start explicitly resumes this pipeline.
+    persist_pipeline_paused(&weak, &ctx, kind, false);
 
     thread::spawn(move || {
-        let outcome = (|| -> Result<String, String> {
-            let cfg = ctx.config.lock().clone();
-            let mgr = ModelManager::new(ctx.cache_dir.join("models")).map_err(|e| e.to_string())?;
-            let preferred = if cfg.active_face_model == "face-accurate" {
-                FaceTier::Accurate
-            } else {
-                FaceTier::Balanced
-            };
-            let tier = if mgr.is_group_ready(preferred.group_id()) {
-                preferred
-            } else if mgr.is_group_ready(FaceTier::Balanced.group_id()) {
-                FaceTier::Balanced
-            } else if mgr.is_group_ready(FaceTier::Accurate.group_id()) {
-                FaceTier::Accurate
-            } else {
-                return Err(
-                    "No Face Grouping model installed. Download 'Faces Balanced' or 'Faces Accurate' in Models & Setup."
-                        .into(),
-                );
-            };
-            let rev = tier.revision_tag();
-            let detector = YuNetFaceDetector::load(&mgr, tier, cfg.default_execution_provider)
-                .map_err(|e| e.to_string())?;
-            let embedder = SFaceEmbedder::load(&mgr, tier, cfg.default_execution_provider)
-                .map_err(|e| e.to_string())?;
-            let store = LumenStore::open(&ctx.db_path).map_err(|e| e.to_string())?;
-            let pending = store
-                .assets_needing_scan_phase(ScanPhase::FaceIndex, rev, true)
-                .map_err(|e| e.to_string())?;
-            let total = pending.len();
-            let mut processed = 0usize;
-            let mut faces_found = 0usize;
-            let mut failed = 0usize;
-            let mut cancelled_early = false;
-            let mut consecutive_failures = 0usize;
-            let mut last_emit = Instant::now() - Duration::from_secs(1);
-
-            for (i, asset) in pending.iter().enumerate() {
-                if cancel.load(Ordering::Relaxed) {
-                    cancelled_early = true;
-                    break;
-                }
-                let fname = asset
-                    .path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                if last_emit.elapsed() >= Duration::from_millis(100) || i + 1 == total {
-                    update_scan_progress(&weak, true, "Faces", i + 1, total, &fname);
-                    last_emit = Instant::now();
-                }
-
-                let step_res: Result<usize, String> = decode_image(&asset.path, asset.orientation)
-                    .map_err(|e| e.to_string())
-                    .and_then(|dec| {
-                        let rgb = dec.image.to_rgb8();
-                        let (w, h) = rgb.dimensions();
-                        let frame = RgbFrame::new(w, h, rgb.into_raw()).map_err(|e| e.to_string())?;
-                        let detected = detector
-                            .detect(&frame, YUNET_DEFAULT_SCORE_THRESHOLD)
-                            .map_err(|e| e.to_string())?;
-                        let mut stored = Vec::with_capacity(detected.len());
-                        for f in detected {
-                            let aligned = align_face_arcface(&frame, &f.landmarks);
-                            let emb = embedder.embed_aligned(&aligned).map_err(|e| e.to_string())?;
-                            stored.push((f.left, f.top, f.right, f.bottom, f.confidence, emb));
-                        }
-                        let count = stored.len();
-                        store
-                            .replace_faces_for_asset(asset.id, rev, &stored)
-                            .map_err(|e| e.to_string())?;
-                        store
-                            .set_scan_phase(asset.id, ScanPhase::FaceIndex, rev, ScanStatus::Done, None)
-                            .map_err(|e| e.to_string())?;
-                        Ok(count)
-                    });
-
-                match step_res {
-                    Ok(c) => {
-                        processed += 1;
-                        faces_found += c;
-                        consecutive_failures = 0;
-                    }
-                    Err(err) => {
-                        tracing::warn!(path = %asset.path.display(), error = %err, "face indexing failed");
-                        failed += 1;
-                        consecutive_failures += 1;
-                        let _ = store.set_scan_phase(
-                            asset.id,
-                            ScanPhase::FaceIndex,
-                            rev,
-                            ScanStatus::Failed,
-                            Some(&err),
-                        );
-                        if should_abort_after_error(&err, consecutive_failures) {
-                            return Err(format!(
-                                "Face scan stopped on '{fname}' ({processed} done, {failed} failed): {err}"
-                            ));
-                        }
-                    }
-                }
-            }
-
-            update_scan_progress(&weak, true, "Faces", total, total, "Clustering people...");
-            let dag = SmartScanDag::new(Arc::new(AtomicBool::new(false)));
-            let (resolved, fresh, unassigned) =
-                dag.run_face_cluster(&store).map_err(|e| e.to_string())?;
-            if cancelled_early {
-                Ok(format!(
-                    "Face scan stopped ({processed}/{total} images, {faces_found} faces) • People: {resolved} resolved, {fresh} new"
-                ))
-            } else if failed > 0 {
-                Ok(format!(
-                    "Face scan complete: {processed}/{total} images ({faces_found} faces, {failed} failed) • People: {resolved} resolved, {fresh} new, {unassigned} unassigned"
-                ))
-            } else {
-                Ok(format!(
-                    "Face scan complete: {processed}/{total} images ({faces_found} faces) • People: {resolved} resolved, {fresh} new, {unassigned} unassigned"
-                ))
-            }
-        })();
-
+        let res = match kind {
+            PipelineKind::Embed => run_embed_phase(&weak, &ctx, &cancel),
+            PipelineKind::Face => run_face_phase(&weak, &ctx, &cancel),
+            PipelineKind::Ocr => run_ocr_phase(&weak, &ctx, &cancel),
+        };
+        let user_stopped = ctx.user_cancelled.load(Ordering::Acquire);
         ctx.scan_running.store(false, Ordering::Release);
         update_scan_progress(&weak, false, "", 0, 0, "");
-        match outcome {
-            Ok(msg) => set_status(&weak, msg),
-            Err(err) => set_error(&weak, err),
+        match res {
+            Ok((msg, cancelled_early)) => {
+                if cancelled_early && user_stopped {
+                    persist_pipeline_paused(&weak, &ctx, kind, true);
+                }
+                set_status(&weak, msg);
+            }
+            Err(err) => {
+                persist_pipeline_paused(&weak, &ctx, kind, true);
+                set_error(&weak, err);
+            }
         }
         refresh_all_async(weak, ctx);
     });
 }
 
-fn start_background_ocr_index(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
+fn start_background_scan_all(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>, is_startup: bool) {
     if ctx
         .scan_running
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
     {
-        set_status(&weak, "Another scan or indexing job is already running".into());
+        if !is_startup {
+            set_status(&weak, "Another scan or indexing job is already running".into());
+        }
         return;
     }
     let cancel = Arc::new(AtomicBool::new(false));
+    ctx.user_cancelled.store(false, Ordering::Release);
     *ctx.scan_cancel.lock() = cancel.clone();
     clear_error(&weak);
-    update_scan_progress(&weak, true, "OCR", 0, 0, "Loading OCR model...");
+    update_scan_progress(&weak, true, "Discovering", 0, 0, "");
 
     thread::spawn(move || {
-        let outcome = (|| -> Result<String, String> {
+        let mut summaries = Vec::new();
+        let mut skipped_notes = Vec::new();
+        let mut had_error: Option<String> = None;
+
+        // 1. Always run filesystem SourceSync first so pending counts reflect current disk state.
+        match run_source_sync_phase(&weak, &ctx, &cancel) {
+            Ok((msg, cancelled_early)) => {
+                summaries.push(msg);
+                if cancelled_early {
+                    ctx.scan_running.store(false, Ordering::Release);
+                    update_scan_progress(&weak, false, "", 0, 0, "");
+                    set_status(&weak, summaries.join(" • "));
+                    refresh_all_async(weak, ctx);
+                    return;
+                }
+            }
+            Err(err) => {
+                had_error = Some(err);
+            }
+        }
+
+        if had_error.is_none() {
             let cfg = ctx.config.lock().clone();
-            let mgr = ModelManager::new(ctx.cache_dir.join("models")).map_err(|e| e.to_string())?;
-            if !mgr.is_group_ready("ocr-core") {
-                return Err(
-                    "OCR model pack 'ocr-core' is not installed. Download it in Models & Setup first."
-                        .into(),
-                );
-            }
-            let rev = mgr
-                .manifest()
-                .find_group("ocr-core")
-                .map(|g| g.revision_tag.clone())
-                .unwrap_or_else(|| "ocr-core-v1".into());
-            let engine = PpOcrEngine::load(&mgr, cfg.default_execution_provider)
-                .map_err(|e| e.to_string())?;
-            let store = LumenStore::open(&ctx.db_path).map_err(|e| e.to_string())?;
-            let pending = store
-                .assets_needing_scan_phase(ScanPhase::OcrIndex, &rev, true)
-                .map_err(|e| e.to_string())?;
-            let total = pending.len();
-            if total == 0 {
-                return Ok("All images already OCR-indexed".into());
-            }
+            let auto = cfg.auto_scan.clone();
+            let should_check_ai = !is_startup || auto.run_on_startup;
 
-            let mut processed = 0usize;
-            let mut with_text = 0usize;
-            let mut failed = 0usize;
-            let mut cancelled_early = false;
-            let mut consecutive_failures = 0usize;
-            let mut last_emit = Instant::now() - Duration::from_secs(1);
+            if should_check_ai {
+                let mgr_opt = ModelManager::new(ctx.cache_dir.join("models")).ok();
+                let store_opt = LumenStore::open(&ctx.db_path).ok();
 
-            for (i, asset) in pending.iter().enumerate() {
-                if cancel.load(Ordering::Relaxed) {
-                    cancelled_early = true;
-                    break;
-                }
-                let fname = asset
-                    .path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                if last_emit.elapsed() >= Duration::from_millis(100) || i + 1 == total {
-                    update_scan_progress(&weak, true, "OCR", i + 1, total, &fname);
-                    last_emit = Instant::now();
-                }
-
-                let step_res: Result<bool, String> = decode_image(&asset.path, asset.orientation)
-                    .map_err(|e| e.to_string())
-                    .and_then(|dec| {
-                        let rgb = dec.image.to_rgb8();
-                        let (w, h) = rgb.dimensions();
-                        let frame = RgbFrame::new(w, h, rgb.into_raw()).map_err(|e| e.to_string())?;
-                        let lines = engine
-                            .recognize_tile(&frame, &[])
-                            .map_err(|e| e.to_string())?;
-                        let plain_text = lines
-                            .iter()
-                            .map(|l| l.text.trim())
-                            .filter(|s| !s.is_empty())
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        let has_text = !plain_text.is_empty();
-                        if has_text {
-                            let lines_json =
-                                serde_json::to_string(&lines).unwrap_or_else(|_| "[]".into());
+                if let (Some(mgr), Some(store)) = (mgr_opt, store_opt) {
+                    // Sequential order guarantees only one ONNX session sits in RAM at a time.
+                    let plan: [(PipelineKind, &str, bool, bool, bool, usize); 3] = {
+                        let emb_desc = engine_descriptor(cfg.active_search_engine, "cpu");
+                        let emb_group = engine_group_id(cfg.active_search_engine);
+                        let emb_installed = mgr.is_group_ready(emb_group);
+                        let emb_pending = if emb_installed {
                             store
-                                .upsert_ocr_document(asset.id, &rev, "primary", &plain_text, &lines_json)
-                                .map_err(|e| e.to_string())?;
-                        }
-                        store
-                            .set_scan_phase(asset.id, ScanPhase::OcrIndex, &rev, ScanStatus::Done, None)
-                            .map_err(|e| e.to_string())?;
-                        Ok(has_text)
-                    });
+                                .assets_needing_embedding(&emb_desc.id.0, &emb_desc.revision_tag.0)
+                                .map(|v| v.len())
+                                .unwrap_or(0)
+                        } else {
+                            0
+                        };
 
-                match step_res {
-                    Ok(has_text) => {
-                        processed += 1;
-                        if has_text {
-                            with_text += 1;
+                        let face_tier = resolve_face_tier(&mgr, &cfg.active_face_model);
+                        let face_installed = face_tier.is_some();
+                        let face_pending = match face_tier {
+                            Some(t) => store
+                                .assets_needing_scan_phase(ScanPhase::FaceIndex, t.revision_tag(), true)
+                                .map(|v| v.len())
+                                .unwrap_or(0),
+                            None => 0,
+                        };
+
+                        let ocr_installed = mgr.is_group_ready("ocr-core");
+                        let ocr_rev = mgr
+                            .manifest()
+                            .find_group("ocr-core")
+                            .map(|g| g.revision_tag.clone())
+                            .unwrap_or_else(|| "ocr-core-v1".into());
+                        let ocr_pending = if ocr_installed {
+                            store
+                                .assets_needing_scan_phase(ScanPhase::OcrIndex, &ocr_rev, true)
+                                .map(|v| v.len())
+                                .unwrap_or(0)
+                        } else {
+                            0
+                        };
+
+                        [
+                            (PipelineKind::Embed, "Embeddings", auto.embed_enabled, emb_installed, auto.embed_paused, emb_pending),
+                            (PipelineKind::Face, "Faces", auto.face_enabled, face_installed, auto.face_paused, face_pending),
+                            (PipelineKind::Ocr, "OCR", auto.ocr_enabled, ocr_installed, auto.ocr_paused, ocr_pending),
+                        ]
+                    };
+                    drop(store);
+
+                    for (kind, label, enabled, installed, paused, pending) in plan {
+                        if cancel.load(Ordering::Relaxed) {
+                            break;
                         }
-                        consecutive_failures = 0;
-                    }
-                    Err(err) => {
-                        tracing::warn!(path = %asset.path.display(), error = %err, "ocr indexing failed");
-                        failed += 1;
-                        consecutive_failures += 1;
-                        let _ = store.set_scan_phase(
-                            asset.id,
-                            ScanPhase::OcrIndex,
-                            &rev,
-                            ScanStatus::Failed,
-                            Some(&err),
-                        );
-                        if should_abort_after_error(&err, consecutive_failures) {
-                            return Err(format!(
-                                "OCR scan stopped on '{fname}' ({processed} done, {failed} failed): {err}"
-                            ));
+                        match decide_pipeline_run(!is_startup, enabled, installed, paused, pending, auto.max_auto_pending) {
+                            PipelineDecision::Run { .. } => {
+                                if !is_startup {
+                                    persist_pipeline_paused(&weak, &ctx, kind, false);
+                                }
+                                let phase_res = match kind {
+                                    PipelineKind::Embed => run_embed_phase(&weak, &ctx, &cancel),
+                                    PipelineKind::Face => run_face_phase(&weak, &ctx, &cancel),
+                                    PipelineKind::Ocr => run_ocr_phase(&weak, &ctx, &cancel),
+                                };
+                                match phase_res {
+                                    Ok((msg, cancelled_early)) => {
+                                        summaries.push(msg);
+                                        if cancelled_early {
+                                            if ctx.user_cancelled.load(Ordering::Acquire) {
+                                                persist_pipeline_paused(&weak, &ctx, kind, true);
+                                            }
+                                            break;
+                                        } else {
+                                            persist_pipeline_paused(&weak, &ctx, kind, false);
+                                        }
+                                    }
+                                    Err(err) => {
+                                        persist_pipeline_paused(&weak, &ctx, kind, true);
+                                        had_error = Some(err);
+                                        break;
+                                    }
+                                }
+                            }
+                            PipelineDecision::Skip(PipelineSkipReason::Paused) if is_startup => {
+                                skipped_notes.push(format!("{label} (paused)"));
+                            }
+                            PipelineDecision::Skip(PipelineSkipReason::TooManyPending { pending, cap }) if is_startup => {
+                                skipped_notes.push(format!("{label} ({pending} pending > {cap})"));
+                            }
+                            PipelineDecision::Skip(_) => {}
                         }
                     }
                 }
             }
-
-            if cancelled_early {
-                Ok(format!(
-                    "OCR scan stopped ({processed}/{total} images, {with_text} with text) — progress saved"
-                ))
-            } else if failed > 0 {
-                Ok(format!(
-                    "OCR scan complete: {processed}/{total} images ({with_text} with text, {failed} failed)"
-                ))
-            } else {
-                Ok(format!(
-                    "OCR scan complete: {processed}/{total} images ({with_text} with text)"
-                ))
-            }
-        })();
+        }
 
         ctx.scan_running.store(false, Ordering::Release);
         update_scan_progress(&weak, false, "", 0, 0, "");
-        match outcome {
-            Ok(msg) => set_status(&weak, msg),
-            Err(err) => set_error(&weak, err),
+        if let Some(err) = had_error {
+            set_error(&weak, err);
+        } else if !skipped_notes.is_empty() {
+            let msg = format!(
+                "{} • Skipped auto-scan: {} — click Scan All to run",
+                summaries.join(" • "),
+                skipped_notes.join(", ")
+            );
+            set_toast(&weak, msg);
+        } else {
+            set_status(&weak, summaries.join(" • "));
         }
         refresh_all_async(weak, ctx);
     });
+}
+
+fn run_embed_phase(
+    weak: &slint::Weak<MainWindow>,
+    ctx: &Arc<UiContext>,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(String, bool), String> {
+    update_scan_progress(weak, true, "Indexing", 0, 0, "Loading model...");
+    let cfg = ctx.config.lock().clone();
+    let mgr = ModelManager::new(ctx.cache_dir.join("models")).map_err(|e| e.to_string())?;
+    let engine = open_embedding_engine(
+        &mgr,
+        cfg.active_search_engine,
+        cfg.default_execution_provider,
+        &cfg.model_ep_overrides,
+        true,
+    )
+    .map_err(|e| e.to_string())?;
+    let desc = engine.descriptor().clone();
+    let store = LumenStore::open(&ctx.db_path).map_err(|e| e.to_string())?;
+    let pending = store
+        .assets_needing_embedding(&desc.id.0, &desc.revision_tag.0)
+        .map_err(|e| e.to_string())?;
+    let total = pending.len();
+    if total == 0 {
+        return Ok((format!("All items already embedded ({})", desc.id.0), false));
+    }
+
+    let mut indexed = 0usize;
+    let mut failed = 0usize;
+    let mut cancelled_early = false;
+    let mut consecutive_failures = 0usize;
+    let mut first_error: Option<String> = None;
+    let mut last_emit = Instant::now() - Duration::from_secs(1);
+
+    for (i, asset) in pending.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            cancelled_early = true;
+            break;
+        }
+        let fname = asset
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if last_emit.elapsed() >= Duration::from_millis(100) || i + 1 == total {
+            update_scan_progress(weak, true, "Indexing", i + 1, total, &fname);
+            last_emit = Instant::now();
+        }
+
+        let emb_res: Result<Vec<f32>, String> = match asset.kind {
+            AssetKind::Image => decode_image(&asset.path, asset.orientation)
+                .map_err(|e| e.to_string())
+                .and_then(|dec| {
+                    let rgb = dec.image.to_rgb8();
+                    let (w, h) = rgb.dimensions();
+                    RgbFrame::new(w, h, rgb.into_raw())
+                        .map_err(|e| e.to_string())
+                        .and_then(|f| engine.embed_image(&f).map_err(|e| e.to_string()))
+                }),
+            AssetKind::Video => {
+                extract_video_frames(&asset.path, asset.duration_ms, cfg.video_max_frames.max(1), 768)
+                    .map_err(|e| e.to_string())
+                    .and_then(|frames| {
+                        if frames.is_empty() {
+                            return Err("no video frames extracted".into());
+                        }
+                        let mut rgb_frames = Vec::with_capacity(frames.len());
+                        for fr in frames {
+                            let rgb = fr.to_rgb8();
+                            let (w, h) = rgb.dimensions();
+                            rgb_frames.push(
+                                RgbFrame::new(w, h, rgb.into_raw()).map_err(|e| e.to_string())?,
+                            );
+                        }
+                        engine.embed_video(&rgb_frames).map_err(|e| e.to_string())
+                    })
+            }
+        };
+
+        let step_err: Option<String> = match emb_res {
+            Ok(vec) => match store.upsert_embedding(
+                asset.id,
+                &desc.id.0,
+                &desc.revision_tag.0,
+                &vec,
+            ) {
+                Ok(()) => {
+                    indexed += 1;
+                    consecutive_failures = 0;
+                    None
+                }
+                Err(err) => Some(format!("DB write failed: {err}")),
+            },
+            Err(err) => Some(err),
+        };
+
+        if let Some(err) = step_err {
+            tracing::warn!(path = %asset.path.display(), error = %err, "embedding failed");
+            failed += 1;
+            consecutive_failures += 1;
+            if first_error.is_none() {
+                first_error = Some(err.clone());
+            }
+            if should_abort_after_error(&err, consecutive_failures) {
+                let ep_hint = if desc.active_ep == "webgpu" {
+                    " Try switching EP to CPU Only in Models & Setup."
+                } else {
+                    ""
+                };
+                let reason = if is_fatal_inference_error(&err) {
+                    "fatal error"
+                } else {
+                    "repeated errors"
+                };
+                return Err(format!(
+                    "Indexing stopped due to {reason} on '{fname}' ({indexed} saved, {failed} failed): {err}.{ep_hint}"
+                ));
+            }
+        }
+
+        if (i + 1) % 25 == 0 {
+            refresh_all_async(weak.clone(), ctx.clone());
+        }
+    }
+
+    let cat_note = if indexed > 0 {
+        update_scan_progress(weak, true, "Categorizing", 0, 0, "Rescoring categories...");
+        let _ = ensure_builtin_categories(&store);
+        match store
+            .load_vector_index(&desc.id.0, &desc.revision_tag.0, None)
+            .ok()
+            .and_then(|idx| rescore_categories(&store, engine.as_ref(), &idx).ok())
+        {
+            Some(res) => format!(" • rescored {} categories", res.len()),
+            None => String::new(),
+        }
+    } else {
+        String::new()
+    };
+
+    let msg = if cancelled_early {
+        format!("Indexing stopped ({indexed} embedded, {failed} failed) — progress saved{cat_note}")
+    } else if failed > 0 {
+        let sample = first_error.as_deref().unwrap_or("unknown error");
+        format!(
+            "Embedded {indexed}/{total} with {} ({}) • failed={failed} (first error: {sample}){cat_note}",
+            desc.id.0, desc.active_ep
+        )
+    } else {
+        format!(
+            "Embedded {indexed}/{total} with {} ({}){cat_note}",
+            desc.id.0, desc.active_ep
+        )
+    };
+    Ok((msg, cancelled_early))
+}
+
+fn run_face_phase(
+    weak: &slint::Weak<MainWindow>,
+    ctx: &Arc<UiContext>,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(String, bool), String> {
+    update_scan_progress(weak, true, "Faces", 0, 0, "Loading face models...");
+    let cfg = ctx.config.lock().clone();
+    let mgr = ModelManager::new(ctx.cache_dir.join("models")).map_err(|e| e.to_string())?;
+    let Some(tier) = resolve_face_tier(&mgr, &cfg.active_face_model) else {
+        return Err(
+            "No Face Grouping model installed. Download 'Faces Balanced' or 'Faces Accurate' in Models & Setup."
+                .into(),
+        );
+    };
+    let rev = tier.revision_tag();
+    let detector = YuNetFaceDetector::load(&mgr, tier, cfg.default_execution_provider)
+        .map_err(|e| e.to_string())?;
+    let embedder = SFaceEmbedder::load(&mgr, tier, cfg.default_execution_provider)
+        .map_err(|e| e.to_string())?;
+    let store = LumenStore::open(&ctx.db_path).map_err(|e| e.to_string())?;
+    let pending = store
+        .assets_needing_scan_phase(ScanPhase::FaceIndex, rev, true)
+        .map_err(|e| e.to_string())?;
+    let total = pending.len();
+    let mut processed = 0usize;
+    let mut faces_found = 0usize;
+    let mut failed = 0usize;
+    let mut cancelled_early = false;
+    let mut consecutive_failures = 0usize;
+    let mut last_emit = Instant::now() - Duration::from_secs(1);
+
+    for (i, asset) in pending.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            cancelled_early = true;
+            break;
+        }
+        let fname = asset
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if last_emit.elapsed() >= Duration::from_millis(100) || i + 1 == total {
+            update_scan_progress(weak, true, "Faces", i + 1, total, &fname);
+            last_emit = Instant::now();
+        }
+
+        let step_res: Result<usize, String> = decode_image(&asset.path, asset.orientation)
+            .map_err(|e| e.to_string())
+            .and_then(|dec| {
+                let rgb = dec.image.to_rgb8();
+                let (w, h) = rgb.dimensions();
+                let frame = RgbFrame::new(w, h, rgb.into_raw()).map_err(|e| e.to_string())?;
+                let detected = detector
+                    .detect(&frame, YUNET_DEFAULT_SCORE_THRESHOLD)
+                    .map_err(|e| e.to_string())?;
+                let mut stored = Vec::with_capacity(detected.len());
+                for f in detected {
+                    let aligned = align_face_arcface(&frame, &f.landmarks);
+                    let emb = embedder.embed_aligned(&aligned).map_err(|e| e.to_string())?;
+                    stored.push((f.left, f.top, f.right, f.bottom, f.confidence, emb));
+                }
+                let count = stored.len();
+                store
+                    .replace_faces_for_asset(asset.id, rev, &stored)
+                    .map_err(|e| e.to_string())?;
+                store
+                    .set_scan_phase(asset.id, ScanPhase::FaceIndex, rev, ScanStatus::Done, None)
+                    .map_err(|e| e.to_string())?;
+                Ok(count)
+            });
+
+        match step_res {
+            Ok(c) => {
+                processed += 1;
+                faces_found += c;
+                consecutive_failures = 0;
+            }
+            Err(err) => {
+                tracing::warn!(path = %asset.path.display(), error = %err, "face indexing failed");
+                failed += 1;
+                consecutive_failures += 1;
+                let _ = store.set_scan_phase(
+                    asset.id,
+                    ScanPhase::FaceIndex,
+                    rev,
+                    ScanStatus::Failed,
+                    Some(&err),
+                );
+                if should_abort_after_error(&err, consecutive_failures) {
+                    return Err(format!(
+                        "Face scan stopped on '{fname}' ({processed} done, {failed} failed): {err}"
+                    ));
+                }
+            }
+        }
+    }
+
+    update_scan_progress(weak, true, "Faces", total, total, "Clustering people...");
+    let dag = SmartScanDag::new(Arc::new(AtomicBool::new(false)));
+    let (resolved, fresh, unassigned) =
+        dag.run_face_cluster(&store).map_err(|e| e.to_string())?;
+    let msg = if cancelled_early {
+        format!(
+            "Face scan stopped ({processed}/{total} images, {faces_found} faces) • People: {resolved} resolved, {fresh} new"
+        )
+    } else if failed > 0 {
+        format!(
+            "Face scan complete: {processed}/{total} images ({faces_found} faces, {failed} failed) • People: {resolved} resolved, {fresh} new, {unassigned} unassigned"
+        )
+    } else {
+        format!(
+            "Face scan complete: {processed}/{total} images ({faces_found} faces) • People: {resolved} resolved, {fresh} new, {unassigned} unassigned"
+        )
+    };
+    Ok((msg, cancelled_early))
+}
+
+fn run_ocr_phase(
+    weak: &slint::Weak<MainWindow>,
+    ctx: &Arc<UiContext>,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(String, bool), String> {
+    update_scan_progress(weak, true, "OCR", 0, 0, "Loading OCR model...");
+    let cfg = ctx.config.lock().clone();
+    let mgr = ModelManager::new(ctx.cache_dir.join("models")).map_err(|e| e.to_string())?;
+    if !mgr.is_group_ready("ocr-core") {
+        return Err(
+            "OCR model pack 'ocr-core' is not installed. Download it in Models & Setup first."
+                .into(),
+        );
+    }
+    let rev = mgr
+        .manifest()
+        .find_group("ocr-core")
+        .map(|g| g.revision_tag.clone())
+        .unwrap_or_else(|| "ocr-core-v1".into());
+    let engine = PpOcrEngine::load(&mgr, cfg.default_execution_provider)
+        .map_err(|e| e.to_string())?;
+    let store = LumenStore::open(&ctx.db_path).map_err(|e| e.to_string())?;
+    let pending = store
+        .assets_needing_scan_phase(ScanPhase::OcrIndex, &rev, true)
+        .map_err(|e| e.to_string())?;
+    let total = pending.len();
+    if total == 0 {
+        return Ok(("All images already OCR-indexed".into(), false));
+    }
+
+    let mut processed = 0usize;
+    let mut with_text = 0usize;
+    let mut failed = 0usize;
+    let mut cancelled_early = false;
+    let mut consecutive_failures = 0usize;
+    let mut last_emit = Instant::now() - Duration::from_secs(1);
+
+    for (i, asset) in pending.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            cancelled_early = true;
+            break;
+        }
+        let fname = asset
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if last_emit.elapsed() >= Duration::from_millis(100) || i + 1 == total {
+            update_scan_progress(weak, true, "OCR", i + 1, total, &fname);
+            last_emit = Instant::now();
+        }
+
+        let step_res: Result<bool, String> = decode_image(&asset.path, asset.orientation)
+            .map_err(|e| e.to_string())
+            .and_then(|dec| {
+                let rgb = dec.image.to_rgb8();
+                let (w, h) = rgb.dimensions();
+                let frame = RgbFrame::new(w, h, rgb.into_raw()).map_err(|e| e.to_string())?;
+                let lines = engine
+                    .recognize_tile(&frame, &[])
+                    .map_err(|e| e.to_string())?;
+                let plain_text = lines
+                    .iter()
+                    .map(|l| l.text.trim())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let has_text = !plain_text.is_empty();
+                if has_text {
+                    let lines_json =
+                        serde_json::to_string(&lines).unwrap_or_else(|_| "[]".into());
+                    store
+                        .upsert_ocr_document(asset.id, &rev, "primary", &plain_text, &lines_json)
+                        .map_err(|e| e.to_string())?;
+                }
+                store
+                    .set_scan_phase(asset.id, ScanPhase::OcrIndex, &rev, ScanStatus::Done, None)
+                    .map_err(|e| e.to_string())?;
+                Ok(has_text)
+            });
+
+        match step_res {
+            Ok(has_text) => {
+                processed += 1;
+                if has_text {
+                    with_text += 1;
+                }
+                consecutive_failures = 0;
+            }
+            Err(err) => {
+                tracing::warn!(path = %asset.path.display(), error = %err, "ocr indexing failed");
+                failed += 1;
+                consecutive_failures += 1;
+                let _ = store.set_scan_phase(
+                    asset.id,
+                    ScanPhase::OcrIndex,
+                    &rev,
+                    ScanStatus::Failed,
+                    Some(&err),
+                );
+                if should_abort_after_error(&err, consecutive_failures) {
+                    return Err(format!(
+                        "OCR scan stopped on '{fname}' ({processed} done, {failed} failed): {err}"
+                    ));
+                }
+            }
+        }
+    }
+
+    let msg = if cancelled_early {
+        format!("OCR scan stopped ({processed}/{total} images, {with_text} with text) — progress saved")
+    } else if failed > 0 {
+        format!("OCR scan complete: {processed}/{total} images ({with_text} with text, {failed} failed)")
+    } else {
+        format!("OCR scan complete: {processed}/{total} images ({with_text} with text)")
+    };
+    Ok((msg, cancelled_early))
 }
 
 fn start_background_scan(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
@@ -2585,130 +2875,135 @@ fn start_background_scan(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
         return; // Scan already running.
     }
     let cancel = Arc::new(AtomicBool::new(false));
+    ctx.user_cancelled.store(false, Ordering::Release);
     *ctx.scan_cancel.lock() = cancel.clone();
     clear_error(&weak);
     update_scan_progress(&weak, true, "Discovering", 0, 0, "");
 
     thread::spawn(move || {
-        let outcome = (|| -> Result<String, String> {
-            let cfg = ctx.config.lock().clone();
-            if cfg.watched_dirs.is_empty() {
-                return Ok("No watched folders configured".into());
-            }
-            let discovered = lumen_media::walk_media_dirs(&cfg.watched_dirs, &cfg.ignore_globs)
-                .map_err(|e| e.to_string())?;
-            let store = LumenStore::open(&ctx.db_path).map_err(|e| e.to_string())?;
-            let tc = ThumbnailCache::new(ctx.cache_dir.join("thumbs"), 128)
-                .map_err(|e| e.to_string())?;
-
-            // Fast pre-filter: skip unchanged files immediately before spawning parallel work.
-            let pending: Vec<_> = discovered
-                .into_iter()
-                .filter(|f| {
-                    store
-                        .needs_source_sync(&f.path, f.size_bytes, f.mtime_ms)
-                        .unwrap_or(false)
-                })
-                .collect();
-            let total = pending.len();
-            let mut processed = 0usize;
-            let mut synced = 0usize;
-            let mut failed_upserts = 0usize;
-            let mut consecutive_db_errors = 0usize;
-            let mut last_emit = Instant::now() - Duration::from_secs(1);
-
-            if total > 0 {
-                let start = Instant::now();
-                // Process in parallel chunks using rayon so cancel stays responsive and the grid fills live.
-                for chunk in pending.chunks(32) {
-                    if cancel.load(Ordering::Relaxed) {
-                        return Ok(format!("Scan cancelled ({processed}/{total}, synced {synced})"));
-                    }
-                    let results: Vec<lumen_store::AssetUpsert> = chunk
-                        .par_iter()
-                        .filter_map(|f| {
-                            if cancel.load(Ordering::Relaxed) {
-                                return None;
-                            }
-                            process_file_for_scan(
-                                &tc,
-                                &f.path,
-                                f.format,
-                                f.size_bytes,
-                                f.mtime_ms,
-                                cfg.thumbnail_max_edge,
-                            )
-                        })
-                        .collect();
-
-                    for upsert in &results {
-                        match store.upsert_asset(upsert) {
-                            Ok(_) => {
-                                synced += 1;
-                                consecutive_db_errors = 0;
-                            }
-                            Err(err) => {
-                                failed_upserts += 1;
-                                consecutive_db_errors += 1;
-                                tracing::warn!(path = %upsert.path.display(), error = %err, "DB upsert failed");
-                                if consecutive_db_errors >= MAX_CONSECUTIVE_FAILURES {
-                                    return Err(format!(
-                                        "Scan stopped after repeated database errors ({synced} synced, {failed_upserts} failed): {err}"
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    processed += chunk.len();
-                    if last_emit.elapsed() >= Duration::from_millis(66) || processed >= total {
-                        let fname = chunk
-                            .last()
-                            .and_then(|f| f.path.file_name())
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        update_scan_progress(&weak, true, "Scanning", processed, total, &fname);
-                        last_emit = Instant::now();
-                    }
-                    refresh_timeline_async(weak.clone(), ctx.clone());
-                }
-                tracing::info!(
-                    synced,
-                    total,
-                    elapsed_ms = start.elapsed().as_millis(),
-                    "parallel background scan finished"
-                );
-            }
-
-            // Prune missing rows only for roots that are currently mounted/accessible.
-            let online_roots: Vec<PathBuf> = cfg
-                .watched_dirs
-                .iter()
-                .filter(|d| d.exists())
-                .cloned()
-                .collect();
-            let pruned = if !online_roots.is_empty() {
-                store.prune_missing_under(&online_roots).unwrap_or(0)
-            } else {
-                0
-            };
-
-            if failed_upserts > 0 {
-                Ok(format!(
-                    "Synced {synced} new/updated • pruned {pruned} • {failed_upserts} failed"
-                ))
-            } else {
-                Ok(format!("Synced {synced} new/updated • pruned {pruned}"))
-            }
-        })();
-
+        let outcome = run_source_sync_phase(&weak, &ctx, &cancel);
         ctx.scan_running.store(false, Ordering::Release);
         update_scan_progress(&weak, false, "", 0, 0, "");
         match outcome {
-            Ok(msg) => set_status(&weak, msg),
+            Ok((msg, _)) => set_status(&weak, msg),
             Err(err) => set_error(&weak, err),
         }
         refresh_all_async(weak, ctx);
     });
+}
+
+fn run_source_sync_phase(
+    weak: &slint::Weak<MainWindow>,
+    ctx: &Arc<UiContext>,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(String, bool), String> {
+    let cfg = ctx.config.lock().clone();
+    if cfg.watched_dirs.is_empty() {
+        return Ok(("No watched folders configured".into(), false));
+    }
+    let discovered = lumen_media::walk_media_dirs(&cfg.watched_dirs, &cfg.ignore_globs)
+        .map_err(|e| e.to_string())?;
+    let store = LumenStore::open(&ctx.db_path).map_err(|e| e.to_string())?;
+    let tc = ThumbnailCache::new(ctx.cache_dir.join("thumbs"), 128)
+        .map_err(|e| e.to_string())?;
+
+    let pending: Vec<_> = discovered
+        .into_iter()
+        .filter(|f| {
+            store
+                .needs_source_sync(&f.path, f.size_bytes, f.mtime_ms)
+                .unwrap_or(false)
+        })
+        .collect();
+    let total = pending.len();
+    let mut processed = 0usize;
+    let mut synced = 0usize;
+    let mut failed_upserts = 0usize;
+    let mut consecutive_db_errors = 0usize;
+    let mut last_emit = Instant::now() - Duration::from_secs(1);
+
+    if total > 0 {
+        let start = Instant::now();
+        for chunk in pending.chunks(32) {
+            if cancel.load(Ordering::Relaxed) {
+                return Ok((
+                    format!("Scan cancelled ({processed}/{total}, synced {synced})"),
+                    true,
+                ));
+            }
+            let results: Vec<lumen_store::AssetUpsert> = chunk
+                .par_iter()
+                .filter_map(|f| {
+                    if cancel.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    process_file_for_scan(
+                        &tc,
+                        &f.path,
+                        f.format,
+                        f.size_bytes,
+                        f.mtime_ms,
+                        cfg.thumbnail_max_edge,
+                    )
+                })
+                .collect();
+
+            for upsert in &results {
+                match store.upsert_asset(upsert) {
+                    Ok(_) => {
+                        synced += 1;
+                        consecutive_db_errors = 0;
+                    }
+                    Err(err) => {
+                        failed_upserts += 1;
+                        consecutive_db_errors += 1;
+                        tracing::warn!(path = %upsert.path.display(), error = %err, "DB upsert failed");
+                        if consecutive_db_errors >= MAX_CONSECUTIVE_FAILURES {
+                            return Err(format!(
+                                "Scan stopped after repeated database errors ({synced} synced, {failed_upserts} failed): {err}"
+                            ));
+                        }
+                    }
+                }
+            }
+            processed += chunk.len();
+            if last_emit.elapsed() >= Duration::from_millis(66) || processed >= total {
+                let fname = chunk
+                    .last()
+                    .and_then(|f| f.path.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                update_scan_progress(weak, true, "Scanning", processed, total, &fname);
+                last_emit = Instant::now();
+            }
+            refresh_timeline_async(weak.clone(), ctx.clone());
+        }
+        tracing::info!(
+            synced,
+            total,
+            elapsed_ms = start.elapsed().as_millis(),
+            "parallel background scan finished"
+        );
+    }
+
+    let online_roots: Vec<PathBuf> = cfg
+        .watched_dirs
+        .iter()
+        .filter(|d| d.exists())
+        .cloned()
+        .collect();
+    let pruned = if !online_roots.is_empty() {
+        store.prune_missing_under(&online_roots).unwrap_or(0)
+    } else {
+        0
+    };
+
+    let msg = if failed_upserts > 0 {
+        format!("Synced {synced} new/updated • pruned {pruned} • {failed_upserts} failed")
+    } else {
+        format!("Synced {synced} new/updated • pruned {pruned}")
+    };
+    Ok((msg, false))
 }
 
 fn process_file_for_scan(
@@ -3500,5 +3795,70 @@ mod tests {
         // Degenerate inputs return None.
         assert!(compute_padded_square_crop(0, 300, 0.1, 0.1, 0.5, 0.5, 1.45).is_none());
         assert!(compute_padded_square_crop(300, 300, 0.5, 0.1, 0.5, 0.5, 1.45).is_none());
+    }
+
+    #[test]
+    fn decide_pipeline_run_handles_startup_manual_pause_and_caps() {
+        // Disabled skips on both startup and manual Scan All.
+        assert_eq!(
+            decide_pipeline_run(false, false, true, false, 10, 0),
+            PipelineDecision::Skip(PipelineSkipReason::Disabled)
+        );
+        assert_eq!(
+            decide_pipeline_run(true, false, true, false, 10, 0),
+            PipelineDecision::Skip(PipelineSkipReason::Disabled)
+        );
+
+        // Missing model or nothing pending skips cleanly.
+        assert_eq!(
+            decide_pipeline_run(true, true, false, false, 10, 0),
+            PipelineDecision::Skip(PipelineSkipReason::ModelMissing)
+        );
+        assert_eq!(
+            decide_pipeline_run(false, true, true, false, 0, 100),
+            PipelineDecision::Skip(PipelineSkipReason::NothingPending)
+        );
+
+        // Paused skips on startup, runs on manual Scan All.
+        assert_eq!(
+            decide_pipeline_run(false, true, true, true, 5, 0),
+            PipelineDecision::Skip(PipelineSkipReason::Paused)
+        );
+        assert_eq!(
+            decide_pipeline_run(true, true, true, true, 5, 0),
+            PipelineDecision::Run { pending: 5 }
+        );
+
+        // Cap skips on startup when exceeded, unlimited (0) always runs, manual always runs.
+        assert_eq!(
+            decide_pipeline_run(false, true, true, false, 101, 100),
+            PipelineDecision::Skip(PipelineSkipReason::TooManyPending { pending: 101, cap: 100 })
+        );
+        assert_eq!(
+            decide_pipeline_run(false, true, true, false, 100, 100),
+            PipelineDecision::Run { pending: 100 }
+        );
+        assert_eq!(
+            decide_pipeline_run(false, true, true, false, 5000, 0),
+            PipelineDecision::Run { pending: 5000 }
+        );
+        assert_eq!(
+            decide_pipeline_run(true, true, true, false, 5000, 100),
+            PipelineDecision::Run { pending: 5000 }
+        );
+    }
+
+    #[test]
+    fn format_paused_summary_lists_only_enabled_paused_pipelines() {
+        let mut auto = AutoScanConfig::default();
+        assert_eq!(format_paused_summary(&auto), "");
+        auto.embed_paused = true;
+        auto.face_paused = true;
+        auto.face_enabled = false;
+        auto.ocr_paused = true;
+        assert_eq!(
+            format_paused_summary(&auto),
+            "Auto-scan paused after stop/error: Embeddings, OCR — click Scan All to resume"
+        );
     }
 }

@@ -114,6 +114,40 @@ pub enum ThemeMode {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+pub struct AutoScanConfig {
+    /// Run enabled & installed AI pipelines automatically after startup SourceSync.
+    pub run_on_startup: bool,
+    /// Include Smart Search embeddings (+ category rescore) in startup & Scan All.
+    pub embed_enabled: bool,
+    /// Include Face detection & clustering in startup & Scan All.
+    pub face_enabled: bool,
+    /// Include OCR text extraction (FTS5) in startup & Scan All.
+    pub ocr_enabled: bool,
+    /// Skip auto-running a pipeline on startup when pending count exceeds this (0 = unlimited).
+    pub max_auto_pending: usize,
+    /// Paused flags set ONLY on explicit user Stop/Cancel or fatal error (never on app exit).
+    pub embed_paused: bool,
+    pub face_paused: bool,
+    pub ocr_paused: bool,
+}
+
+impl Default for AutoScanConfig {
+    fn default() -> Self {
+        Self {
+            run_on_startup: true,
+            embed_enabled: true,
+            face_enabled: true,
+            ocr_enabled: true,
+            max_auto_pending: 0,
+            embed_paused: false,
+            face_paused: false,
+            ocr_paused: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LumenConfig {
     pub watched_dirs: Vec<PathBuf>,
     pub ignore_globs: Vec<String>,
@@ -126,6 +160,7 @@ pub struct LumenConfig {
     pub near_duplicate_threshold: f32,
     pub theme_mode: ThemeMode,
     pub active_face_model: String,
+    pub auto_scan: AutoScanConfig,
     pub handover: HandoverConfig,
 }
 
@@ -146,6 +181,7 @@ impl Default for LumenConfig {
             near_duplicate_threshold: 0.94,
             theme_mode: ThemeMode::System,
             active_face_model: "face-balanced".to_string(),
+            auto_scan: AutoScanConfig::default(),
             handover: HandoverConfig::default(),
         }
     }
@@ -195,5 +231,28 @@ mod tests {
             let parsed: LumenConfig = toml::from_str(&raw).unwrap();
             assert_eq!(parsed.theme_mode, mode);
         }
+    }
+
+    #[test]
+    fn auto_scan_config_defaults_and_roundtrips() {
+        let legacy: LumenConfig = toml::from_str("thumbnail_max_edge = 512\n").unwrap();
+        assert!(legacy.auto_scan.run_on_startup);
+        assert!(legacy.auto_scan.embed_enabled);
+        assert!(legacy.auto_scan.face_enabled);
+        assert!(legacy.auto_scan.ocr_enabled);
+        assert_eq!(legacy.auto_scan.max_auto_pending, 0);
+        assert!(!legacy.auto_scan.embed_paused);
+        assert!(!legacy.auto_scan.face_paused);
+        assert!(!legacy.auto_scan.ocr_paused);
+
+        let mut cfg = LumenConfig::default();
+        cfg.auto_scan.ocr_enabled = false;
+        cfg.auto_scan.face_paused = true;
+        cfg.auto_scan.max_auto_pending = 250;
+        let raw = toml::to_string_pretty(&cfg).unwrap();
+        let parsed: LumenConfig = toml::from_str(&raw).unwrap();
+        assert!(!parsed.auto_scan.ocr_enabled);
+        assert!(parsed.auto_scan.face_paused);
+        assert_eq!(parsed.auto_scan.max_auto_pending, 250);
     }
 }

@@ -189,13 +189,13 @@ export component NavRail inherits Rectangle {
             progress: scan-progress;
             current-file: scan-current-file;
             show-cancel: true;
-            cancel-label: scan-phase == "Indexing" ? "Stop Indexing" : "Cancel Scan";
+            cancel-label: (scan-phase == "Indexing" || scan-phase == "Faces" || scan-phase == "OCR" || scan-phase == "Categorizing") ? "Stop" : "Cancel Scan";
             cancel => { root.cancel-scan(); }
         }
 
         if !expanded && !scan-active: RailItem {
             icon: Icons.refresh;
-            label: "Rescan";
+            label: "Scan All";
             active: false;
             expanded: false;
             clicked => { root.rescan(); }
@@ -204,7 +204,7 @@ export component NavRail inherits Rectangle {
         if expanded && !scan-active: M3Button {
             btn-height: 34px;
             variant: 0;
-            text: "Rescan Library";
+            text: "Scan All";
             clicked => { root.rescan(); }
         }
 

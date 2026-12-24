@@ -4,8 +4,8 @@ pub mod paths;
 pub mod types;
 
 pub use config::{
-    ExecutionPreference, HandoverAuthMode, HandoverConfig, HandoverSinkMode, LumenConfig, MrlDim,
-    SearchEngineKind, ThemeMode, DEFAULT_IGNORE_GLOBS,
+    AutoScanConfig, ExecutionPreference, HandoverAuthMode, HandoverConfig, HandoverSinkMode,
+    LumenConfig, MrlDim, SearchEngineKind, ThemeMode, DEFAULT_IGNORE_GLOBS,
 };
 pub use error::{LumenError, Result};
 pub use paths::LumenPaths;

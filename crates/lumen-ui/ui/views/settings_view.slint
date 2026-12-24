@@ -165,6 +165,12 @@ export component SettingsView inherits Rectangle {
     in-out property <bool> handover-remote-search: false;
     in property <string> handover-status: "";
     in property <int> handover-status-kind: 0; // 0=warn/neutral, 1=ok, 2=error
+    in-out property <bool> auto-run-on-startup: true;
+    in-out property <bool> auto-embed-enabled: true;
+    in-out property <bool> auto-face-enabled: true;
+    in-out property <bool> auto-ocr-enabled: true;
+    in-out property <int> auto-max-pending: 0;
+    in property <string> auto-paused-summary: "";
 
     callback set-theme-mode(int);
     callback add-watched-dir(string);
@@ -172,6 +178,8 @@ export component SettingsView inherits Rectangle {
     callback browse-watched-dir();
     callback set-engine-config(int, int, int);
     callback set-face-model(string);
+    callback set-auto-scan-config(bool, bool, bool, bool, int);
+    callback run-scan-all();
     callback run-index-now();
     callback run-face-index();
     callback run-ocr-index();
@@ -259,7 +267,24 @@ export component SettingsView inherits Rectangle {
                 VerticalLayout {
                     padding: 14px;
                     spacing: 10px;
-                    Text { text: "Watched Directories  •  " + watcher-status; color: Theme.primary; font-weight: 600; font-size: 12px; overflow: elide; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "Watched Directories  •  " + watcher-status;
+                            color: Theme.primary;
+                            font-weight: 600;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                        if !scan-active: M3Button {
+                            btn-height: 30px;
+                            variant: 2;
+                            text: is-compact ? "Rescan" : "Rescan Library";
+                            clicked => { root.run-scan-now(); }
+                        }
+                    }
 
                     if !is-compact: HorizontalLayout {
                         spacing: 8px;
@@ -319,6 +344,75 @@ export component SettingsView inherits Rectangle {
                 }
             }
 
+            // ── Smart Scan & Startup Controls ──
+            SectionCard {
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "Smart Scan & Startup";
+                            color: Theme.primary;
+                            font-weight: 600;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        if !scan-active: M3Button {
+                            btn-height: 34px;
+                            variant: 1;
+                            text: "Scan All";
+                            clicked => { root.run-scan-all(); }
+                        }
+                        if scan-active: M3Button {
+                            btn-height: 34px;
+                            variant: 2;
+                            text: "Stop";
+                            clicked => { root.cancel-scan(); }
+                        }
+                    }
+                    CheckBox {
+                        text: "Auto-run enabled AI scans on startup";
+                        checked <=> root.auto-run-on-startup;
+                        toggled => {
+                            root.set-auto-scan-config(root.auto-run-on-startup, root.auto-embed-enabled, root.auto-face-enabled, root.auto-ocr-enabled, root.auto-max-pending);
+                        }
+                    }
+                    if is-expanded: HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        Text {
+                            text: "Max auto items per task:";
+                            color: Theme.on-surface-variant;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                        FilterChip { label: "50"; compact: true; active: auto-max-pending == 50; clicked => { auto-max-pending = 50; root.set-auto-scan-config(auto-run-on-startup, auto-embed-enabled, auto-face-enabled, auto-ocr-enabled, 50); } }
+                        FilterChip { label: "100"; compact: true; active: auto-max-pending == 100; clicked => { auto-max-pending = 100; root.set-auto-scan-config(auto-run-on-startup, auto-embed-enabled, auto-face-enabled, auto-ocr-enabled, 100); } }
+                        FilterChip { label: "250"; compact: true; active: auto-max-pending == 250; clicked => { auto-max-pending = 250; root.set-auto-scan-config(auto-run-on-startup, auto-embed-enabled, auto-face-enabled, auto-ocr-enabled, 250); } }
+                        FilterChip { label: "Unlimited"; compact: true; active: auto-max-pending == 0; clicked => { auto-max-pending = 0; root.set-auto-scan-config(auto-run-on-startup, auto-embed-enabled, auto-face-enabled, auto-ocr-enabled, 0); } }
+                    }
+                    if !is-expanded: VerticalLayout {
+                        spacing: 6px;
+                        Text { text: "Max auto items per task:"; color: Theme.on-surface-variant; font-size: 12px; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            FilterChip { horizontal-stretch: 1; label: "50"; compact: true; active: auto-max-pending == 50; clicked => { auto-max-pending = 50; root.set-auto-scan-config(auto-run-on-startup, auto-embed-enabled, auto-face-enabled, auto-ocr-enabled, 50); } }
+                            FilterChip { horizontal-stretch: 1; label: "100"; compact: true; active: auto-max-pending == 100; clicked => { auto-max-pending = 100; root.set-auto-scan-config(auto-run-on-startup, auto-embed-enabled, auto-face-enabled, auto-ocr-enabled, 100); } }
+                            FilterChip { horizontal-stretch: 1; label: "250"; compact: true; active: auto-max-pending == 250; clicked => { auto-max-pending = 250; root.set-auto-scan-config(auto-run-on-startup, auto-embed-enabled, auto-face-enabled, auto-ocr-enabled, 250); } }
+                            FilterChip { horizontal-stretch: 1; label: "All"; compact: true; active: auto-max-pending == 0; clicked => { auto-max-pending = 0; root.set-auto-scan-config(auto-run-on-startup, auto-embed-enabled, auto-face-enabled, auto-ocr-enabled, 0); } }
+                        }
+                    }
+                    if auto-paused-summary != "": Text {
+                        text: auto-paused-summary;
+                        color: Theme.warn;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
             // ── Task Card 1: Smart Search (Radio-selectable models + EP + MRL + Generate) ──
             SectionCard {
                 VerticalLayout {
@@ -329,6 +423,13 @@ export component SettingsView inherits Rectangle {
                         spacing: 8px;
                         Text { text: "Smart Search"; color: Theme.primary; font-weight: 600; font-size: 13px; vertical-alignment: center; }
                         Text { text: "Choose one embedding engine"; color: Theme.on-surface-dim; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                        CheckBox {
+                            text: is-compact ? "Auto" : "Include";
+                            checked <=> root.auto-embed-enabled;
+                            toggled => {
+                                root.set-auto-scan-config(root.auto-run-on-startup, root.auto-embed-enabled, root.auto-face-enabled, root.auto-ocr-enabled, root.auto-max-pending);
+                            }
+                        }
                     }
                     Rectangle { height: 4px; }
 
@@ -419,6 +520,13 @@ export component SettingsView inherits Rectangle {
                         spacing: 8px;
                         Text { text: "Face Grouping"; color: Theme.primary; font-weight: 600; font-size: 13px; vertical-alignment: center; }
                         Text { text: "YuNet detection + SFace recognition"; color: Theme.on-surface-dim; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                        CheckBox {
+                            text: is-compact ? "Auto" : "Include";
+                            checked <=> root.auto-face-enabled;
+                            toggled => {
+                                root.set-auto-scan-config(root.auto-run-on-startup, root.auto-embed-enabled, root.auto-face-enabled, root.auto-ocr-enabled, root.auto-max-pending);
+                            }
+                        }
                     }
                     Rectangle { height: 4px; }
                     for m[idx] in face-models: TaskModelRow {
@@ -473,6 +581,13 @@ export component SettingsView inherits Rectangle {
                         spacing: 8px;
                         Text { text: "Text Recognition (OCR)"; color: Theme.primary; font-weight: 600; font-size: 13px; vertical-alignment: center; }
                         Text { text: "Extract searchable text from images"; color: Theme.on-surface-dim; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                        CheckBox {
+                            text: is-compact ? "Auto" : "Include";
+                            checked <=> root.auto-ocr-enabled;
+                            toggled => {
+                                root.set-auto-scan-config(root.auto-run-on-startup, root.auto-embed-enabled, root.auto-face-enabled, root.auto-ocr-enabled, root.auto-max-pending);
+                            }
+                        }
                     }
                     Rectangle { height: 4px; }
                     for m[idx] in ocr-models: TaskModelRow {
