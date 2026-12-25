@@ -3,7 +3,6 @@ use image::{imageops::FilterType, DynamicImage, GenericImageView, ImageReader, L
 use jxl_oxide::JxlImage;
 use lumen_core::{LumenError, Result};
 use std::path::Path;
-use zenpixels_convert::PixelConvertExt;
 
 /// Maximum decoded image allocation (512 MiB) to guard against malformed decompression bombs.
 const MAX_DECODE_ALLOC_BYTES: u64 = 512 * 1024 * 1024;
@@ -131,66 +130,16 @@ fn decode_standard(path: &Path) -> Result<DynamicImage> {
 }
 
 fn decode_avif(path: &Path) -> Result<DynamicImage> {
-    let bytes = std::fs::read(path).map_err(|e| LumenError::io_path(path, e))?;
-    let decoded = zenavif::decode(&bytes).map_err(|e| LumenError::MediaDecode {
-        path: path.to_path_buf(),
-        message: format!("AVIF decode failed: {e}"),
-    })?;
-    if let Ok(rgba) = decoded.to_rgba8() {
-        let width = rgba.width();
-        let height = rgba.height();
-        let raw_bytes = if let Some(flat) = rgba.as_contiguous_bytes() {
-            flat.to_vec()
-        } else {
-            let row_bytes = width as usize * 4;
-            let mut out = Vec::with_capacity(row_bytes * height as usize);
-            for y in 0..height {
-                out.extend_from_slice(&rgba.row(y)[..row_bytes]);
-            }
-            out
-        };
-        let buf = RgbaImage::from_raw(width, height, raw_bytes).ok_or_else(|| {
-            LumenError::MediaDecode {
-                path: path.to_path_buf(),
-                message: format!("AVIF buffer shape mismatch for {width}x{height}"),
-            }
-        })?;
-        return Ok(DynamicImage::ImageRgba8(buf));
-    }
-
-    // Handle raw 8-bit RGB/RGBA buffers when color conversion lacks an explicit CICP route
-    // (e.g., encoders omitting color_space tags).
-    let width = decoded.width();
-    let height = decoded.height();
-    let bpp = decoded.format().bytes_per_pixel();
-    if width > 0 && height > 0 && (bpp == 3 || bpp == 4) {
-        let mut out = Vec::with_capacity(width as usize * height as usize * 4);
-        for y in 0..height {
-            let row = decoded.row(y);
-            if row.len() >= width as usize * bpp {
-                for px in row[..width as usize * bpp].chunks_exact(bpp) {
-                    if bpp == 3 {
-                        out.extend_from_slice(&[px[0], px[1], px[2], 255]);
-                    } else {
-                        out.extend_from_slice(px);
-                    }
-                }
-            }
-        }
-        if out.len() == width as usize * height as usize * 4 {
-            if let Some(buf) = RgbaImage::from_raw(width, height, out) {
-                return Ok(DynamicImage::ImageRgba8(buf));
-            }
+    #[cfg(not(target_os = "android"))]
+    {
+        match decode_standard(path) {
+            Ok(img) => return Ok(img),
+            Err(LumenError::MediaDecode { message, .. })
+                if message.contains("not supported") || message.contains("Unsupported") => {}
+            Err(e) => return Err(e),
         }
     }
-
-    Err(LumenError::MediaDecode {
-        path: path.to_path_buf(),
-        message: format!(
-            "AVIF conversion unsupported for pixel format {:?}",
-            decoded.format()
-        ),
-    })
+    decode_via_ffmpeg_image(path)
 }
 
 fn decode_jxl(path: &Path) -> Result<DynamicImage> {
@@ -292,7 +241,7 @@ fn decode_via_ffmpeg_image(path: &Path) -> Result<DynamicImage> {
         return res;
     }
     let output = std::process::Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
+        .args(["-v", "error", "-protocol_whitelist", "file,pipe", "-i"])
         .arg(path)
         .args(["-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"])
         .output()

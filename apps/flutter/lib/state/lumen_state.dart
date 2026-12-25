@@ -19,6 +19,7 @@ class LumenState extends ChangeNotifier {
   StreamSubscription<rust.FrbEvent>? _eventSub;
   Timer? _thumbFlushTimer;
   final Map<int, String> _pendingThumbs = {};
+  int _searchGen = 0;
 
   bool initialized = false;
   bool mediaPermissionGranted = true;
@@ -250,19 +251,20 @@ class LumenState extends ChangeNotifier {
           changed = true;
         }
       }
-      _patchListThumb(personAssets, entry.key, entry.value);
-      _patchListThumb(collectionAssets, entry.key, entry.value);
+      if (_patchListThumb(personAssets, entry.key, entry.value)) changed = true;
+      if (_patchListThumb(collectionAssets, entry.key, entry.value)) changed = true;
     }
     if (changed) notifyListeners();
   }
 
-  void _patchListThumb(List<rust.FrbAsset> list, int id, String path) {
+  bool _patchListThumb(List<rust.FrbAsset> list, int id, String path) {
     for (var i = 0; i < list.length; i++) {
       if (list[i].id == id && list[i].thumbPath != path) {
         list[i] = _copyAssetThumb(list[i], path);
-        break;
+        return true;
       }
     }
+    return false;
   }
 
   rust.FrbAsset _copyAssetThumb(rust.FrbAsset a, String thumbPath) {
@@ -596,6 +598,7 @@ class LumenState extends ChangeNotifier {
   // ---- Search ----
 
   Future<void> runSearch(String query) async {
+    final gen = ++_searchGen;
     searchQuery = query.trim();
     searchLoading = true;
     searchHasRun = true;
@@ -607,22 +610,28 @@ class LumenState extends ChangeNotifier {
         hasTextOnly: searchHasTextOnly,
         videosOnly: searchVideosOnly,
       );
+      if (gen != _searchGen) return;
       searchHits = resp.hits;
       searchModelMissing = resp.searchModelMissing;
       statusText = resp.statusMessage;
     } catch (e) {
+      if (gen != _searchGen) return;
       errorBanner = 'Search error: $e';
     } finally {
-      searchLoading = false;
-      notifyListeners();
+      if (gen == _searchGen) {
+        searchLoading = false;
+        notifyListeners();
+      }
     }
   }
 
   void clearSearch() {
+    ++_searchGen;
     searchQuery = '';
     searchHits = [];
     searchHasRun = false;
     searchModelMissing = false;
+    searchLoading = false;
     notifyListeners();
   }
 

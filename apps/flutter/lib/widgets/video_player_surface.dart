@@ -1,9 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:media_kit/media_kit.dart';
-import 'package:media_kit_video/media_kit_video.dart';
 
 String formatDuration(Duration d) {
   final totalSecs = d.inSeconds.clamp(0, 359999);
@@ -21,27 +20,33 @@ class _PlaybackState {
     this.muted = false,
     this.position = Duration.zero,
     this.duration = Duration.zero,
+    this.aspectRatio = 16 / 9,
   });
 
   final bool playing;
   final bool muted;
   final Duration position;
   final Duration duration;
+  final double aspectRatio;
 
   _PlaybackState copyWith({
     bool? playing,
     bool? muted,
     Duration? position,
     Duration? duration,
+    double? aspectRatio,
   }) =>
       _PlaybackState(
         playing: playing ?? this.playing,
         muted: muted ?? this.muted,
         position: position ?? this.position,
         duration: duration ?? this.duration,
+        aspectRatio: aspectRatio ?? this.aspectRatio,
       );
 }
 
+/// Unified native video surface backed by direct libmpv (Linux FlTextureGL)
+/// and Media3 ExoPlayer (Android SurfaceTexture) over a shared channel.
 class VideoPlayerSurface extends StatefulWidget {
   const VideoPlayerSurface({
     super.key,
@@ -63,10 +68,14 @@ class VideoPlayerSurface extends StatefulWidget {
 }
 
 class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
-  Player? _player;
-  VideoController? _controller;
-  final List<StreamSubscription> _subs = [];
-  // Isolate high-frequency playback updates so the Video widget itself never rebuilds per frame.
+  static const MethodChannel _method = MethodChannel('io.github.jacky2060.lumen/video');
+  static const EventChannel _events = EventChannel('io.github.jacky2060.lumen/video_events');
+
+  static int _globalGen = 0;
+
+  int? _textureId;
+  int _myGen = 0;
+  StreamSubscription? _eventSub;
   final ValueNotifier<_PlaybackState> _state = ValueNotifier(const _PlaybackState());
   String? _error;
 
@@ -74,7 +83,7 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
   void initState() {
     super.initState();
     if (widget.isActive) {
-      _initPlayer();
+      unawaited(_initPlayer());
     }
   }
 
@@ -82,85 +91,104 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
   void didUpdateWidget(covariant VideoPlayerSurface oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.isActive && !oldWidget.isActive) {
-      _initPlayer();
+      unawaited(_initPlayer());
     } else if (!widget.isActive && oldWidget.isActive) {
       _disposePlayer();
     } else if (widget.isActive && widget.path != oldWidget.path) {
       _disposePlayer();
-      _initPlayer();
+      unawaited(_initPlayer());
     }
   }
 
-  void _initPlayer() {
-    final player = Player(
-      configuration: const PlayerConfiguration(
-        osc: false,
-      ),
-    );
-    // Disable unused mpv Lua/ytdl hooks for local gallery media.
-    final platform = player.platform;
-    if (platform is NativePlayer) {
-      unawaited(platform.setProperty('ytdl', 'no'));
-      unawaited(platform.setProperty('load-scripts', 'no'));
+  Future<void> _initPlayer() async {
+    _disposePlayer();
+    final gen = ++_globalGen;
+    _myGen = gen;
+    if (mounted) {
+      setState(() => _error = null);
+    } else {
+      _error = null;
     }
-    final controller = VideoController(
-      player,
-      configuration: VideoControllerConfiguration(
-        // Zero-copy VAAPI on isolated GDK EGL context, with copy-back fallback.
-        hwdec: Platform.isLinux ? 'vaapi,vaapi-copy,auto-copy' : null,
-      ),
-    );
-    _player = player;
-    _controller = controller;
-    _error = null;
     _state.value = const _PlaybackState();
-
-    _subs.addAll([
-      player.stream.playing.listen((v) {
-        _state.value = _state.value.copyWith(playing: v);
-      }),
-      player.stream.position.listen((v) {
-        _state.value = _state.value.copyWith(position: v);
-      }),
-      player.stream.duration.listen((v) {
-        _state.value = _state.value.copyWith(duration: v);
-      }),
-      player.stream.volume.listen((v) {
-        _state.value = _state.value.copyWith(muted: v <= 0.01);
-      }),
-      player.stream.error.listen((err) {
-        if (mounted && err.isNotEmpty) {
-          setState(() => _error = err);
+    _eventSub = _events.receiveBroadcastStream().listen((raw) {
+      if (_myGen == gen) _onEvent(raw);
+    }, onError: (Object err) {
+      if (mounted && _myGen == gen) setState(() => _error = err.toString());
+    });
+    try {
+      final texId = await _method.invokeMethod<int>('create');
+      if (!mounted || !widget.isActive || _myGen != gen || _globalGen != gen) {
+        if (_globalGen == gen) {
+          await _method.invokeMethod('dispose').catchError((_) {});
         }
-      }),
-    ]);
+        return;
+      }
+      setState(() => _textureId = texId);
+      await _method.invokeMethod('open', {'path': widget.path, 'play': true});
+      widget.onControlsReady?.call(togglePlay, toggleMute);
+    } catch (e) {
+      if (mounted && _myGen == gen) setState(() => _error = e.toString());
+    }
+  }
 
-    unawaited(player.open(Media(widget.path), play: true));
-    widget.onControlsReady?.call(togglePlay, toggleMute);
+  void _onEvent(dynamic raw) {
+    if (raw is! Map) return;
+    final type = raw['type'] as String?;
+    final value = raw['value'];
+    final cur = _state.value;
+    switch (type) {
+      case 'playing':
+        if (value is bool) _state.value = cur.copyWith(playing: value);
+      case 'position':
+        if (value is num) {
+          _state.value = cur.copyWith(position: Duration(milliseconds: value.toInt()));
+        }
+      case 'duration':
+        if (value is num) {
+          _state.value = cur.copyWith(duration: Duration(milliseconds: value.toInt()));
+        }
+      case 'volume':
+        if (value is num) _state.value = cur.copyWith(muted: value <= 0.01);
+      case 'size':
+        if (value is Map) {
+          final w = (value['w'] as num?)?.toDouble() ?? 0;
+          final h = (value['h'] as num?)?.toDouble() ?? 0;
+          if (w > 0 && h > 0) {
+            _state.value = cur.copyWith(aspectRatio: w / h);
+          }
+        }
+      case 'error':
+        if (mounted && value != null) {
+          setState(() => _error = value.toString());
+        }
+    }
   }
 
   void _disposePlayer() {
-    for (final s in _subs) {
-      unawaited(s.cancel());
+    unawaited(_eventSub?.cancel());
+    _eventSub = null;
+    final wasOwner = _myGen == _globalGen;
+    _myGen = 0;
+    if (_textureId != null) {
+      _textureId = null;
+      if (wasOwner) {
+        unawaited(_method.invokeMethod('dispose').catchError((_) {}));
+      }
     }
-    _subs.clear();
-    final p = _player;
-    _player = null;
-    _controller = null;
     _state.value = const _PlaybackState();
-    if (p != null) {
-      unawaited(p.dispose());
-    }
   }
 
   void togglePlay() {
-    final p = _player;
-    if (p != null) unawaited(p.playOrPause());
+    if (_textureId != null) {
+      unawaited(_method.invokeMethod('playOrPause').catchError((_) {}));
+    }
   }
 
   void toggleMute() {
-    final p = _player;
-    if (p != null) unawaited(p.setVolume(_state.value.muted ? 100.0 : 0.0));
+    if (_textureId != null) {
+      final nextVol = _state.value.muted ? 100.0 : 0.0;
+      unawaited(_method.invokeMethod('setVolume', {'volume': nextVol}).catchError((_) {}));
+    }
   }
 
   @override
@@ -205,9 +233,20 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
                   style: const TextStyle(color: Colors.white70, fontSize: 11),
                 ),
                 const SizedBox(height: 12),
-                FilledButton(
-                  onPressed: widget.onOpenExternal,
-                  child: const Text('Open externally'),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    OutlinedButton(
+                      onPressed: () => unawaited(_initPlayer()),
+                      child: const Text('Retry'),
+                    ),
+                    FilledButton(
+                      onPressed: widget.onOpenExternal,
+                      child: const Text('Open externally'),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -216,12 +255,18 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
       );
     }
 
-    final controller = _controller;
-    if (!widget.isActive || controller == null) {
-      return Center(
-        child: widget.fallbackThumbPath.isNotEmpty
-            ? Image.file(File(widget.fallbackThumbPath), fit: BoxFit.contain)
-            : const Icon(Icons.play_circle_outline_rounded, size: 64, color: Colors.white54),
+    final texId = _textureId;
+    if (!widget.isActive || texId == null) {
+      return Stack(
+        alignment: Alignment.center,
+        children: [
+          if (widget.fallbackThumbPath.isNotEmpty)
+            Image.file(File(widget.fallbackThumbPath), fit: BoxFit.contain)
+          else
+            const Icon(Icons.play_circle_outline_rounded, size: 64, color: Colors.white54),
+          if (widget.isActive)
+            const CircularProgressIndicator(strokeWidth: 2.5),
+        ],
       );
     }
 
@@ -231,9 +276,12 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
           child: GestureDetector(
             onTap: togglePlay,
             child: Center(
-              child: Video(
-                controller: controller,
-                controls: NoVideoControls,
+              child: ValueListenableBuilder<_PlaybackState>(
+                valueListenable: _state,
+                builder: (context, st, _) => AspectRatio(
+                  aspectRatio: st.aspectRatio,
+                  child: Texture(textureId: texId),
+                ),
               ),
             ),
           ),
@@ -283,7 +331,9 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
                               max: maxMs > 0 ? maxMs : 1.0,
                               onChanged: maxMs > 0
                                   ? (v) => unawaited(
-                                        _player?.seek(Duration(milliseconds: v.round())),
+                                        _method
+                                            .invokeMethod('seek', {'ms': v.round()})
+                                            .catchError((_) {}),
                                       )
                                   : null,
                             ),

@@ -1,0 +1,78 @@
+# Reproducible Ubuntu 24.04 AppImage builder for Lumen
+# Compiles a minimal codec-only FFmpeg + libmpv (no Lua/JS/dvd/bluray/sixel/ass)
+# so the AppImage plays videos on any Linux distro without requiring host mpv.
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV RUSTUP_HOME=/opt/rustup \
+    CARGO_HOME=/opt/cargo \
+    FLUTTER_HOME=/opt/flutter \
+    PATH="/opt/cargo/bin:/opt/flutter/bin:/usr/local/bin:${PATH}"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential ca-certificates curl git xz-utils unzip python3 python3-pip \
+    meson ninja-build cmake pkg-config nasm yasm clang lld \
+    libgtk-3-dev libepoxy-dev libdav1d-dev \
+    libva-dev libdrm-dev libwayland-dev libwayland-egl-backend-dev \
+    libx11-dev libxext-dev libxfixes-dev libxrandr-dev libxkbcommon-dev \
+    libpulse-dev libpipewire-0.3-dev libasound2-dev \
+    libgl-dev libegl-dev libvulkan-dev \
+    libfuse2 librsvg2-bin file \
+    && rm -rf /var/lib/apt/lists/*
+
+# Minimal codec-only FFmpeg (shared, VAAPI + dav1d, GPLv3-compatible with Lumen)
+ARG FFMPEG_VERSION=7.1
+RUN curl -fsSL "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" -o /tmp/ffmpeg.tar.xz \
+    && tar -xf /tmp/ffmpeg.tar.xz -C /tmp \
+    && cd "/tmp/ffmpeg-${FFMPEG_VERSION}" \
+    && ./configure \
+        --prefix=/opt/lumen-mpv \
+        --enable-shared --disable-static \
+        --disable-programs --disable-doc --disable-debug \
+        --disable-avdevice --disable-postproc --disable-encoders --disable-muxers \
+        --enable-gpl --enable-version3 --disable-nonfree \
+        --enable-libdav1d --enable-vaapi \
+    && make -j"$(nproc)" \
+    && make install \
+    && rm -rf /tmp/ffmpeg*
+
+# Minimal libmpv (no LuaJIT, JS, libass, bluray, dvd, cdda, sixel, uchardet, archive, rubberband)
+ARG MPV_VERSION=0.39.0
+RUN curl -fsSL "https://github.com/mpv-player/mpv/archive/refs/tags/v${MPV_VERSION}.tar.gz" -o /tmp/mpv.tar.gz \
+    && tar -xf /tmp/mpv.tar.gz -C /tmp \
+    && cd "/tmp/mpv-${MPV_VERSION}" \
+    && PKG_CONFIG_PATH=/opt/lumen-mpv/lib/pkgconfig meson setup build \
+        --prefix=/opt/lumen-mpv \
+        -Dgpl=true -Dlibmpv=true -Dcplayer=false \
+        -Dlua=disabled -Djavascript=disabled -Dlibass=disabled \
+        -Dcdda=disabled -Ddvdnav=disabled -Dlibbluray=disabled \
+        -Dlibarchive=disabled -Dsixel=disabled -Duchardet=disabled \
+        -Drubberband=disabled -Dlcms2=disabled -Dmanpage-build=disabled \
+        -Dvaapi=enabled -Dwayland=enabled -Dx11=enabled -Degl=enabled \
+        -Dpipewire=enabled -Dpulse=enabled -Dalsa=enabled \
+    && ninja -C build \
+    && ninja -C build install \
+    && rm -rf /tmp/mpv*
+
+ENV PKG_CONFIG_PATH="/opt/lumen-mpv/lib/pkgconfig" \
+    LD_LIBRARY_PATH="/opt/lumen-mpv/lib"
+
+# Rust stable
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+
+# Flutter 3.50.4
+ARG FLUTTER_VERSION=3.50.4
+RUN curl -fsSL "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${FLUTTER_VERSION}-stable.tar.xz" -o /tmp/flutter.tar.xz \
+    && tar -xf /tmp/flutter.tar.xz -C /opt \
+    && rm -f /tmp/flutter.tar.xz \
+    && git config --global --add safe.directory /opt/flutter \
+    && flutter --disable-analytics \
+    && flutter precache --linux
+
+# appimagetool
+RUN curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" \
+    -o /usr/local/bin/appimagetool \
+    && chmod +x /usr/local/bin/appimagetool
+
+WORKDIR /workspace
+CMD ["/workspace/scripts/build-appimage.sh"]

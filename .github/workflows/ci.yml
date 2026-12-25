@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux native build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libdav1d-dev pkg-config nasm clang libgtk-3-dev libmpv-dev libepoxy-dev
+      - name: Run Rust workspace tests
+        run: cargo test --workspace --exclude lumen-ffi
+
+  flutter-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: 'stable'
+          cache: true
+      - name: Analyze & test Flutter app
+        working-directory: apps/flutter
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+
+  linux-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: 'stable'
+          cache: true
+      - name: Install Linux build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev libmpv-dev libepoxy-dev libdav1d-dev cmake ninja-build clang pkg-config nasm
+      - name: Build Rust lumen-ffi & Flutter Linux release
+        run: |
+          cargo build --release -p lumen-ffi
+          cd apps/flutter
+          flutter pub get
+          flutter build linux --release
+      - name: Verify DT_NEEDED libgcc_s ordering
+        run: |
+          ORDER=$(readelf -d apps/flutter/build/linux/x64/release/bundle/lumen_app | grep NEEDED | head -n 6)
+          echo "$ORDER"
+          echo "$ORDER" | head -n 1 | grep -q libgcc_s.so.1
+
+  android-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: 'stable'
+          cache: true
+      - name: Install Android SDK components & cargo-ndk
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "cmake;3.22.1" "ndk;30.0.16248370"
+          cargo install cargo-ndk --locked
+      - name: Build Android lumen-ffi & release APK
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/30.0.16248370
+        run: |
+          cargo ndk -t arm64-v8a --platform 29 \
+            -o apps/flutter/android/app/src/main/jniLibs \
+            build --release -p lumen-ffi --no-default-features --features android
+          ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm -D --defined-only \
+            apps/flutter/android/app/src/main/jniLibs/arm64-v8a/liblumen_ffi.so | grep -q nativeInitHooks
+          cd apps/flutter
+          flutter pub get
+          flutter build apk --release --target-platform android-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lumen-android-arm64-apk
+          path: apps/flutter/build/app/outputs/flutter-apk/app-release.apk

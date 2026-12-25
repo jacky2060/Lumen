@@ -120,7 +120,34 @@ class DuplicatesView extends StatelessWidget {
                                   IconButton(
                                     tooltip: 'Move to Trash',
                                     icon: Icon(Icons.delete_outline_rounded, color: scheme.error),
-                                    onPressed: () => s.trashAsset(d.asset),
+                                    onPressed: () async {
+                                      final ok = await showDialog<bool>(
+                                        context: context,
+                                        builder: (ctx) => AlertDialog(
+                                          title: Text(
+                                            d.isKeeper
+                                                ? 'Trash the recommended keeper?'
+                                                : 'Move duplicate to Trash?',
+                                          ),
+                                          content: Text(
+                                            d.isKeeper
+                                                ? '"${d.asset.filename}" is currently marked KEEP in this duplicate group. Move it to Trash anyway?'
+                                                : 'Move "${d.asset.filename}" to Trash?',
+                                          ),
+                                          actions: [
+                                            TextButton(
+                                              onPressed: () => Navigator.pop(ctx, false),
+                                              child: const Text('Cancel'),
+                                            ),
+                                            FilledButton(
+                                              onPressed: () => Navigator.pop(ctx, true),
+                                              child: const Text('Trash'),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                      if (ok == true) s.trashAsset(d.asset);
+                                    },
                                   ),
                                 ],
                               ),

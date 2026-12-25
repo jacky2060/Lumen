@@ -47,6 +47,7 @@ class MainActivity : FlutterActivity() {
     private external fun nativeInitHooks()
     private var mediaObserver: ContentObserver? = null
     private var platformChannel: MethodChannel? = null
+    private var videoPlayerPlugin: VideoPlayerPlugin? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -60,6 +61,11 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         platformChannel = ch
+        videoPlayerPlugin = VideoPlayerPlugin(
+            this,
+            flutterEngine.renderer,
+            flutterEngine.dartExecutor.binaryMessenger,
+        )
         ch.setMethodCallHandler { call, result ->
             when (call.method) {
                 "getAppPaths" -> {
@@ -117,6 +123,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        videoPlayerPlugin?.disposePlayer()
+        videoPlayerPlugin = null
         mediaObserver?.let { contentResolver.unregisterContentObserver(it) }
         mediaObserver = null
         super.onDestroy()

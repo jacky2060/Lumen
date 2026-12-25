@@ -492,20 +492,30 @@ pub fn spawn_sha256_backfill(svc: Arc<LumenService>) {
                 svc.sha256_running.store(false, Ordering::Release);
                 return;
             };
+            let mut failed_ids = std::collections::HashSet::<lumen_core::AssetId>::new();
             loop {
                 if svc.shutting_down.load(Ordering::Acquire) {
                     break;
                 }
-                let batch = store.assets_needing_sha256(64).unwrap_or_default();
+                let batch: Vec<_> = store
+                    .assets_needing_sha256(64)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|a| !failed_ids.contains(&a.id))
+                    .collect();
                 if batch.is_empty() {
                     break;
                 }
-                let hashed: Vec<(lumen_core::AssetId, String)> = batch
+                let results: Vec<(lumen_core::AssetId, Option<String>)> = batch
                     .par_iter()
-                    .filter_map(|a| lumen_media::sha256_file(&a.path).ok().map(|h| (a.id, h)))
+                    .map(|a| (a.id, lumen_media::sha256_file(&a.path).ok()))
                     .collect();
-                for (id, sha) in hashed {
-                    let _ = store.update_asset_sha256(id, &sha);
+                for (id, sha) in results {
+                    if let Some(h) = sha {
+                        let _ = store.update_asset_sha256(id, &h);
+                    } else {
+                        failed_ids.insert(id);
+                    }
                 }
                 thread::sleep(Duration::from_millis(50));
             }

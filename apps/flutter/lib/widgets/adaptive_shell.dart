@@ -81,7 +81,7 @@ class AdaptiveShell extends StatelessWidget {
                                 subtitle: s.scanCurrentFile,
                                 onCancel: s.cancelScan,
                               ),
-                            if (!isExpanded && s.toastText.isNotEmpty && s.errorBanner.isEmpty)
+                            if (s.toastText.isNotEmpty && s.errorBanner.isEmpty)
                               _ToastBanner(message: s.toastText, onDismiss: s.clearToast),
                             Expanded(child: content),
                           ],

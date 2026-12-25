@@ -123,11 +123,15 @@ if(EXISTS "${LUMEN_CARGO_OUT}/liblumen_ffi.so")
     COMPONENT Runtime)
 endif()
 file(GLOB LUMEN_ORT_LIBS "${LUMEN_CARGO_OUT}/libonnxruntime*.so*" "${LUMEN_CARGO_OUT}/libwebgpu_dawn.so*")
-if(LUMEN_ORT_LIBS)
-  install(FILES ${LUMEN_ORT_LIBS}
+foreach(ort_lib ${LUMEN_ORT_LIBS})
+  # Resolve symlinks so portable bundles / AppImages never point into build host caches.
+  get_filename_component(ort_real "${ort_lib}" REALPATH)
+  get_filename_component(ort_name "${ort_lib}" NAME)
+  install(FILES "${ort_real}"
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    RENAME "${ort_name}"
     COMPONENT Runtime)
-endif()
+endforeach()
 
 # Fully re-copy the assets directory on each build to avoid having stale files
 # from a previous install.
