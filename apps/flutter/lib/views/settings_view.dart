@@ -287,8 +287,8 @@ class _SettingsViewState extends State<SettingsView> {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 if (s.activeEngineIndex == 2) ...[
-                  const Text('EG2 dim:', style: TextStyle(fontSize: 12)),
-                  for (final (idx, lbl) in [(0, '768'), (1, '512'), (2, '256')])
+                  const Text('Detail:', style: TextStyle(fontSize: 12)),
+                  for (final (idx, lbl) in [(0, 'High'), (1, 'Balanced'), (2, 'Compact')])
                     ChoiceChip(
                       label: Text(lbl),
                       visualDensity: VisualDensity.compact,
@@ -298,8 +298,8 @@ class _SettingsViewState extends State<SettingsView> {
                 ],
                 if (!s.isAndroid) ...[
                   if (s.activeEngineIndex == 2) const SizedBox(width: 6),
-                  const Text('EP:', style: TextStyle(fontSize: 12)),
-                  for (final (idx, lbl) in [(0, 'Auto / WebGPU'), (1, 'CPU Only')])
+                  const Text('Processor:', style: TextStyle(fontSize: 12)),
+                  for (final (idx, lbl) in [(0, 'Auto / GPU'), (1, 'CPU Only')])
                     ChoiceChip(
                       label: Text(lbl),
                       visualDensity: VisualDensity.compact,
@@ -338,7 +338,7 @@ class _SettingsViewState extends State<SettingsView> {
         _buildModelGroup(
           context,
           s,
-          title: 'Subject Cutout (Planned in Viewer — backend ready)',
+          title: 'Subject Cutout (Coming Soon)',
           models: cutoutModels,
         ),
         const SizedBox(height: 12),

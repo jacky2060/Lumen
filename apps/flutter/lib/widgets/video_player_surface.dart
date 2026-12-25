@@ -267,9 +267,11 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
         alignment: Alignment.center,
         children: [
           if (widget.fallbackThumbPath.isNotEmpty)
-            Opacity(
-              opacity: 0.65,
-              child: Image.file(File(widget.fallbackThumbPath), fit: BoxFit.contain),
+            Positioned.fill(
+              child: Opacity(
+                opacity: 0.65,
+                child: Image.file(File(widget.fallbackThumbPath), fit: BoxFit.contain),
+              ),
             ),
           Container(
             padding: const EdgeInsets.all(18),
@@ -347,7 +349,9 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
                 alignment: Alignment.center,
                 children: [
                   if (widget.fallbackThumbPath.isNotEmpty)
-                    Image.file(File(widget.fallbackThumbPath), fit: BoxFit.contain)
+                    Positioned.fill(
+                      child: Image.file(File(widget.fallbackThumbPath), fit: BoxFit.contain),
+                    )
                   else
                     const Icon(Icons.play_circle_outline_rounded, size: 64, color: Colors.white54),
                   if (widget.isActive && !showVideo)
@@ -361,7 +365,9 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
             left: 16,
             right: 16,
             bottom: 84,
-            child: AnimatedOpacity(
+            child: SafeArea(
+              top: false,
+              child: AnimatedOpacity(
               duration: widget.controlsFadeDuration,
               opacity: widget.controlsVisible ? 1.0 : 0.0,
               child: IgnorePointer(
@@ -437,6 +443,7 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
               ),
                 ),
               ),
+            ),
             ),
           ),
       ],

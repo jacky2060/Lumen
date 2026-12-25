@@ -50,7 +50,7 @@ impl LumenService {
     pub fn new(db_path: PathBuf, cache_dir: PathBuf, config_path: PathBuf, config: LumenConfig) -> Arc<Self> {
         let thumb_root = cache_dir.join("thumbs");
         let _ = std::fs::create_dir_all(&thumb_root);
-        let workers = if cfg!(target_os = "android") { 2 } else { 4 };
+        let workers = 4;
 
         // Self-weak pattern so thumb worker threads can emit LumenEvent::ThumbReady
         // and refresh album/category cover grids once requested covers finish.

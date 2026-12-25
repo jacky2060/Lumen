@@ -1,5 +1,5 @@
+use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
-use image::ImageFormat;
 use lumen_core::AssetKind;
 use lumen_media::{decode_image, extract_video_poster, load_os_thumbnail, resolve_thumb_key};
 use lumen_store::PersonCover;
@@ -60,30 +60,48 @@ pub fn find_existing_thumb_path(
     None
 }
 
-/// Generates (or returns cached) padded square JPEG crop for a person cluster avatar.
+/// Generates (or returns cached) high-quality padded square JPEG crop for a person cluster avatar.
+/// Crops from the full-resolution original image when available so faces stay sharp instead of
+/// magnifying macroblocks from tiny 256 px grid thumbnails.
 pub fn ensure_face_cover_path(thumb_root: &Path, cover: &PersonCover) -> Option<PathBuf> {
     let faces_dir = thumb_root.join("faces");
-    let dest = faces_dir.join(format!("{}.jpg", cover.face_id));
+    let dest = faces_dir.join(format!("{}_v2.jpg", cover.face_id));
     if dest.exists() {
         return Some(dest);
     }
-    if cover.asset_sha256.len() < 2 {
-        return None;
-    }
-    let src_path = thumb_root
-        .join(&cover.asset_sha256[..2])
-        .join(format!("{}_512.jpg", cover.asset_sha256));
-    let fallback_path = thumb_root
-        .join(&cover.asset_sha256[..2])
-        .join(format!("{}_256.jpg", cover.asset_sha256));
-    let open_path = if src_path.exists() {
-        src_path
-    } else if fallback_path.exists() {
-        fallback_path
+
+    let orig_img = if !cover.asset_path.is_empty() {
+        let orig_path = Path::new(&cover.asset_path);
+        if orig_path.exists() {
+            decode_image(orig_path, cover.asset_orientation)
+                .ok()
+                .map(|d| d.image)
+        } else {
+            None
+        }
     } else {
-        return None;
+        None
     };
-    let img = image::open(open_path).ok()?;
+
+    let img = orig_img.or_else(|| {
+        if cover.asset_sha256.len() < 2 {
+            return None;
+        }
+        let src_path = thumb_root
+            .join(&cover.asset_sha256[..2])
+            .join(format!("{}_512.jpg", cover.asset_sha256));
+        let fallback_path = thumb_root
+            .join(&cover.asset_sha256[..2])
+            .join(format!("{}_256.jpg", cover.asset_sha256));
+        if src_path.exists() {
+            image::open(src_path).ok()
+        } else if fallback_path.exists() {
+            image::open(fallback_path).ok()
+        } else {
+            None
+        }
+    })?;
+
     let (x, y, side) = crate::helpers::compute_padded_square_crop(
         img.width(),
         img.height(),
@@ -94,13 +112,19 @@ pub fn ensure_face_cover_path(thumb_root: &Path, cover: &PersonCover) -> Option<
         1.45,
     )?;
     let cropped = img.crop_imm(x, y, side, side);
-    let _ = write_jpg_atomic(&dest, &cropped);
+    let avatar = if cropped.width() > 256 || cropped.height() > 256 {
+        cropped.resize(256, 256, FilterType::Lanczos3)
+    } else {
+        cropped
+    };
+    let _ = write_jpg_atomic_quality(&dest, &avatar, 92);
     dest.exists().then_some(dest)
 }
 
 struct QueueState {
     pending: VecDeque<ThumbJob>,
     in_flight: HashSet<i64>,
+    failed: HashSet<(i64, i64)>,
     stopped: bool,
 }
 
@@ -122,6 +146,7 @@ impl DiskThumbLoader {
             Mutex::new(QueueState {
                 pending: VecDeque::new(),
                 in_flight: HashSet::new(),
+                failed: HashSet::new(),
                 stopped: false,
             }),
             Condvar::new(),
@@ -151,7 +176,9 @@ impl DiskThumbLoader {
         let mut s = lock.lock();
         let mut pushed = 0usize;
         for req in items.into_iter().rev() {
-            if s.in_flight.contains(&req.asset_id) {
+            if s.in_flight.contains(&req.asset_id)
+                || s.failed.contains(&(req.asset_id, req.mtime_ms))
+            {
                 continue;
             }
             s.pending.retain(|e| e.asset_id != req.asset_id);
@@ -199,6 +226,9 @@ impl DiskThumbLoader {
                 let (lock, _) = &*self.state;
                 let mut s = lock.lock();
                 s.in_flight.remove(&req.asset_id);
+                if path_opt.is_none() {
+                    s.failed.insert((req.asset_id, req.mtime_ms));
+                }
             }
 
             if let Some(path) = path_opt {
@@ -239,6 +269,14 @@ pub fn ensure_thumb_file(thumb_root: &Path, req: &ThumbJob) -> Option<PathBuf> {
 }
 
 pub fn write_jpg_atomic(dest: &Path, img: &image::DynamicImage) -> std::io::Result<()> {
+    write_jpg_atomic_quality(dest, img, 85)
+}
+
+pub fn write_jpg_atomic_quality(
+    dest: &Path,
+    img: &image::DynamicImage,
+    quality: u8,
+) -> std::io::Result<()> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -249,8 +287,9 @@ pub fn write_jpg_atomic(dest: &Path, img: &image::DynamicImage) -> std::io::Resu
     ));
     {
         let mut f = std::fs::File::create(&tmp)?;
-        rgb.write_to(&mut f, ImageFormat::Jpeg)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        let mut enc = JpegEncoder::new_with_quality(&mut f, quality);
+        enc.encode_image(&rgb)
+            .map_err(std::io::Error::other)?;
     }
     std::fs::rename(&tmp, dest)?;
     Ok(())

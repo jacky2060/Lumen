@@ -50,6 +50,7 @@ class MainActivity : FlutterActivity() {
     private var videoPlayerPlugin: VideoPlayerPlugin? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val mediaQueryInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val uriCache = java.util.concurrent.ConcurrentHashMap<String, Uri>()
     private val mediaChangeRunnable = Runnable {
         if (hasMediaPermission()) {
             platformChannel?.invokeMethod("onMediaChanged", null)
@@ -191,17 +192,18 @@ class MainActivity : FlutterActivity() {
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI to false,
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI to true,
         )
-        val projection = arrayOf(
-            MediaStore.MediaColumns.DATA,
-            MediaStore.MediaColumns.MIME_TYPE,
-            MediaStore.MediaColumns.SIZE,
-            MediaStore.MediaColumns.DATE_MODIFIED,
-            MediaStore.MediaColumns.DATE_TAKEN,
-            MediaStore.MediaColumns.WIDTH,
-            MediaStore.MediaColumns.HEIGHT,
-            MediaStore.MediaColumns.DURATION,
-            MediaStore.MediaColumns.ORIENTATION,
-        )
+            val projection = arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DATA,
+                MediaStore.MediaColumns.MIME_TYPE,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.DATE_MODIFIED,
+                MediaStore.MediaColumns.DATE_TAKEN,
+                MediaStore.MediaColumns.WIDTH,
+                MediaStore.MediaColumns.HEIGHT,
+                MediaStore.MediaColumns.DURATION,
+                MediaStore.MediaColumns.ORIENTATION,
+            )
 
         for ((uri, isVideo) in collections) {
             try {
@@ -212,6 +214,7 @@ class MainActivity : FlutterActivity() {
                     null,
                     "${MediaStore.MediaColumns.DATE_MODIFIED} DESC",
                 )?.use { c ->
+                    val idxId = c.getColumnIndex(MediaStore.MediaColumns._ID)
                     val idxData = c.getColumnIndex(MediaStore.MediaColumns.DATA)
                     val idxMime = c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
                     val idxSize = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
@@ -224,6 +227,9 @@ class MainActivity : FlutterActivity() {
                     while (c.moveToNext()) {
                         val path = if (idxData >= 0) c.getString(idxData) else null
                         if (path.isNullOrBlank()) continue
+                        if (idxId >= 0) {
+                            uriCache[path] = ContentUris.withAppendedId(uri, c.getLong(idxId))
+                        }
                         val mime = (if (idxMime >= 0) c.getString(idxMime) else null)
                             ?: if (isVideo) "video/mp4" else "image/jpeg"
                         val size = if (idxSize >= 0) c.getLong(idxSize).coerceAtLeast(0) else 0L
@@ -286,19 +292,38 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun queryMediaStoreUri(path: String): Uri? {
-        val collections = listOf(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-        )
+        uriCache[path]?.let { return it }
+        val lower = path.lowercase()
+        val isLikelyVideo = lower.endsWith(".mp4") || lower.endsWith(".mkv") ||
+            lower.endsWith(".webm") || lower.endsWith(".mov") || lower.endsWith(".avi") ||
+            lower.endsWith(".m4v") || lower.endsWith(".3gp")
+        val collections = if (isLikelyVideo) {
+            listOf(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            )
+        } else {
+            listOf(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            )
+        }
         for (collection in collections) {
-            contentResolver.query(
-                collection,
-                arrayOf(MediaStore.MediaColumns._ID),
-                "${MediaStore.MediaColumns.DATA} = ?",
-                arrayOf(path),
-                null,
-            )?.use {
-                if (it.moveToFirst()) return ContentUris.withAppendedId(collection, it.getLong(0))
+            try {
+                contentResolver.query(
+                    collection,
+                    arrayOf(MediaStore.MediaColumns._ID),
+                    "${MediaStore.MediaColumns.DATA} = ?",
+                    arrayOf(path),
+                    null,
+                )?.use {
+                    if (it.moveToFirst()) {
+                        val resolved = ContentUris.withAppendedId(collection, it.getLong(0))
+                        uriCache[path] = resolved
+                        return resolved
+                    }
+                }
+            } catch (_: Throwable) {
             }
         }
         return null
@@ -306,11 +331,12 @@ class MainActivity : FlutterActivity() {
 
     // ---- Called from Rust JNI hooks (crates/lumen-ffi/src/android_hooks.rs) ----
 
-    @Suppress("unused")
+    @androidx.annotation.Keep
     fun probeVideo(path: String): IntArray? {
         val mmr = MediaMetadataRetriever()
         return try {
-            mmr.setDataSource(path)
+            val uri = queryMediaStoreUri(path)
+            if (uri != null) mmr.setDataSource(this, uri) else mmr.setDataSource(path)
             val w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
             val h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
             val dur = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toIntOrNull() ?: 0
@@ -323,15 +349,31 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    @Suppress("unused")
+    @androidx.annotation.Keep
     fun extractVideoFramePng(path: String, timeUs: Long, maxEdge: Int): ByteArray? {
         val mmr = MediaMetadataRetriever()
         return try {
-            mmr.setDataSource(path)
-            val bmp = mmr.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                ?: mmr.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                ?: return null
-            encodePng(scaleBitmap(bmp, maxEdge))
+            val uri = queryMediaStoreUri(path)
+            if (uri != null) {
+                try {
+                    mmr.setDataSource(this, uri)
+                } catch (_: Throwable) {
+                    mmr.setDataSource(path)
+                }
+            } else {
+                mmr.setDataSource(path)
+            }
+            val edge = maxEdge.coerceAtLeast(64)
+            val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                mmr.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, edge, edge)
+            } else {
+                mmr.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            } ?: return null
+            val scaled = scaleBitmap(bmp, edge)
+            val bytes = encodeJpeg(scaled)
+            if (scaled !== bmp) scaled.recycle()
+            bmp.recycle()
+            bytes
         } catch (_: Throwable) {
             null
         } finally {
@@ -339,26 +381,36 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    @Suppress("unused")
+    @androidx.annotation.Keep
     fun loadOsThumbnailPng(path: String, maxEdge: Int): ByteArray? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         val uri = queryMediaStoreUri(path) ?: return null
         return try {
             val size = android.util.Size(maxEdge.coerceAtLeast(64), maxEdge.coerceAtLeast(64))
-            encodePng(contentResolver.loadThumbnail(uri, size, null))
+            val raw = contentResolver.loadThumbnail(uri, size, null)
+            val bmp = if (raw.config == Bitmap.Config.HARDWARE) {
+                raw.copy(Bitmap.Config.ARGB_8888, false).also { raw.recycle() }
+            } else {
+                raw
+            }
+            val bytes = encodeJpeg(bmp)
+            bmp.recycle()
+            bytes
         } catch (_: Throwable) {
             null
         }
     }
 
-    @Suppress("unused")
+    @androidx.annotation.Keep
     fun decodeImageFallbackPng(path: String): ByteArray? {
         return try {
             val source = ImageDecoder.createSource(File(path))
             val bmp = ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             }
-            encodePng(bmp)
+            val bytes = encodePng(bmp)
+            bmp.recycle()
+            bytes
         } catch (_: Throwable) {
             null
         }
@@ -374,6 +426,12 @@ class MainActivity : FlutterActivity() {
             (src.height * ratio).toInt().coerceAtLeast(1),
             true,
         )
+    }
+
+    private fun encodeJpeg(bmp: Bitmap): ByteArray {
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+        return out.toByteArray()
     }
 
     private fun encodePng(bmp: Bitmap): ByteArray {

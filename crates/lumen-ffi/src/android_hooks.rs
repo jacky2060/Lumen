@@ -45,10 +45,10 @@ impl AndroidMediaHooks {
     ) -> Option<LumenResult<DynamicImage>> {
         match self.handle.with_env(args) {
             Ok(bytes) if !bytes.is_empty() => Some(
-                image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).map_err(|e| {
+                image::load_from_memory(&bytes).map_err(|e| {
                     LumenError::MediaDecode {
                         path: PathBuf::from(method),
-                        message: format!("Android PNG decode failed: {e}"),
+                        message: format!("Android image decode failed: {e}"),
                     }
                 }),
             ),

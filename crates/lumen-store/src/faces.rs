@@ -33,6 +33,8 @@ pub struct StoredPerson {
 pub struct PersonCover {
     pub face_id: i64,
     pub asset_sha256: String,
+    pub asset_path: String,
+    pub asset_orientation: Option<u32>,
     pub left: f32,
     pub top: f32,
     pub right: f32,
@@ -440,7 +442,7 @@ impl LumenStore {
         let row = self
             .conn_ref()
             .query_row(
-                "SELECT f.id, a.sha256, f.left, f.top, f.right, f.bottom
+                "SELECT f.id, a.sha256, a.path, a.orientation, f.left, f.top, f.right, f.bottom
                  FROM persons p
                  JOIN faces f ON f.person_id = p.id
                  JOIN assets a ON a.id = f.asset_id
@@ -452,10 +454,12 @@ impl LumenStore {
                     Ok(PersonCover {
                         face_id: r.get(0)?,
                         asset_sha256: r.get(1)?,
-                        left: r.get(2)?,
-                        top: r.get(3)?,
-                        right: r.get(4)?,
-                        bottom: r.get(5)?,
+                        asset_path: r.get(2)?,
+                        asset_orientation: r.get::<_, Option<i64>>(3)?.map(|v| v as u32),
+                        left: r.get(4)?,
+                        top: r.get(5)?,
+                        right: r.get(6)?,
+                        bottom: r.get(7)?,
                     })
                 },
             )

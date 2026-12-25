@@ -3,11 +3,11 @@
   "groups": [
     {
       "id": "embeddinggemma-2",
-      "display_name": "EmbeddingGemma 2 (q4, 768-d, MRL + Video)",
+      "display_name": "EmbeddingGemma 2 (Recommended)",
       "category": "search",
       "revision_tag": "eg2-v1",
       "license": "Gemma",
-      "description": "Default multilingual search (~315 MB) with native multi-frame video embeddings and RAM-only MRL truncation (768/512/256).",
+      "description": "Best all-around search for photos and videos in many languages. Balanced size and speed.",
       "artifacts": [
         {
           "file_name": "model_q4.onnx",
@@ -50,11 +50,11 @@
     },
     {
       "id": "siglip2-naflex-base-int8",
-      "display_name": "SigLIP 2 NaFlex (Base INT8, 768-d, 576 patches)",
+      "display_name": "SigLIP 2",
       "category": "search",
       "revision_tag": "siglip2-naflex-base-int8-v1",
       "license": "Apache-2.0",
-      "description": "Compact weight-only INT8 SigLIP 2 NaFlex (~475 MB, 576-patch budget).",
+      "description": "Strong photo search that keeps the full image shape without cropping. Larger download.",
       "artifacts": [
         {
           "file_name": "vision_model_int8.onnx",
@@ -90,11 +90,11 @@
     },
     {
       "id": "clip-vit-b32",
-      "display_name": "CLIP ViT-B/32 (INT8, 512-d)",
+      "display_name": "CLIP (Lightweight)",
       "category": "search",
       "revision_tag": "clip-vit-b32-v2",
       "license": "MIT",
-      "description": "Lightweight OpenAI CLIP ViT-B/32 quantized INT8 from Hugging Face (Xenova/clip-vit-base-patch32, ~155 MB).",
+      "description": "Smallest and fastest option for basic English photo search.",
       "artifacts": [
         {
           "file_name": "vision_model_quantized.onnx",
@@ -124,11 +124,11 @@
     },
     {
       "id": "face-balanced",
-      "display_name": "Faces Balanced (YuNet 640 + SFace INT8)",
+      "display_name": "Faces — Balanced",
       "category": "face",
       "revision_tag": "face-balanced-v1",
       "license": "MIT / Apache-2.0",
-      "description": "OpenCV Zoo YuNet INT8 detector (640x640) + SFace INT8 128-d recognizer (~10 MB).",
+      "description": "Fast, compact face detection and grouping for everyday libraries.",
       "artifacts": [
         {
           "file_name": "face_detection_yunet_2023mar_int8.onnx",
@@ -146,11 +146,11 @@
     },
     {
       "id": "face-accurate",
-      "display_name": "Faces Accurate (YuNet 960 + SFace FP32)",
+      "display_name": "Faces — High Accuracy",
       "category": "face",
       "revision_tag": "face-accurate-v1",
       "license": "MIT / Apache-2.0",
-      "description": "OpenCV Zoo YuNet INT8 detector (960x960) + SFace FP32 128-d recognizer (~39 MB).",
+      "description": "Better at matching faces in tricky angles and lighting. Slightly larger and slower.",
       "artifacts": [
         {
           "file_name": "face_detection_yunet_2023mar_int8.onnx",
@@ -168,11 +168,11 @@
     },
     {
       "id": "ocr-core",
-      "display_name": "OCR Core (PP-OCRv6 Small + Orientation)",
+      "display_name": "Text Recognition (OCR)",
       "category": "ocr",
       "revision_tag": "ppocrv6-small-v1",
       "license": "Apache-2.0",
-      "description": "PP-OCRv6 small DB detector, PP-LCNet 0/180 orientation classifier, and primary recognizer (~17 MB).",
+      "description": "Reads text inside photos and screenshots (including upside-down text) so you can search it.",
       "artifacts": [
         {
           "file_name": "ppocrv6-small-det-f16w.onnx",
@@ -202,11 +202,11 @@
     },
     {
       "id": "mobilesam",
-      "display_name": "MobileSAM Interactive Subject Cutout",
+      "display_name": "Subject Cutout",
       "category": "cutout",
       "revision_tag": "mobilesam-v1",
       "license": "Apache-2.0",
-      "description": "Cached image encoder + single-pass prompt mask decoder for interactive subject cutout (~44 MB).",
+      "description": "Isolates people or objects from the background.",
       "artifacts": [
         {
           "file_name": "vision_encoder.onnx",

@@ -41,6 +41,7 @@ class _ViewerOverlayState extends State<ViewerOverlay>
   DateTime? _tapDownTime;
   Offset _tapDownPos = Offset.zero;
   bool _tapMoved = false;
+  bool _hadMultiTouchInGesture = false;
   DateTime? _lastTapUpTime;
   Offset _lastTapUpPos = Offset.zero;
   Timer? _pendingSingleTapTimer;
@@ -127,8 +128,20 @@ class _ViewerOverlayState extends State<ViewerOverlay>
       });
   }
 
+  void _applySystemUi() {
+    if (!Platform.isAndroid) return;
+    if (_chromeVisible) {
+      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+    } else {
+      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky));
+    }
+  }
+
   @override
   void dispose() {
+    if (Platform.isAndroid) {
+      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+    }
     _pendingSingleTapTimer?.cancel();
     _zoomCtrl.dispose();
     _snapCtrl.dispose();
@@ -141,6 +154,7 @@ class _ViewerOverlayState extends State<ViewerOverlay>
   void _cancelTapState() {
     _pendingSingleTapTimer?.cancel();
     _pendingSingleTapTimer = null;
+    _tapDownTime = null;
     _secondTapActive = false;
     _lastTapUpTime = null;
     if (_isQuickZooming) {
@@ -178,6 +192,7 @@ class _ViewerOverlayState extends State<ViewerOverlay>
   void _toggleChrome() {
     if (!mounted) return;
     setState(() => _chromeVisible = !_chromeVisible);
+    _applySystemUi();
   }
 
   void _animateRotationTo(double fromRad, double targetRad) {
@@ -244,7 +259,7 @@ class _ViewerOverlayState extends State<ViewerOverlay>
     final canNext = s.viewerIndex + 1 < s.viewerList.length;
 
     final progress = dismissProgress(_dismissOffsetY);
-    final scrimAlpha = (0xF2 * (1.0 - progress * 0.85)).round().clamp(0, 0xF2);
+    final scrimAlpha = (0xFF * (1.0 - progress * 0.85)).round().clamp(0, 0xFF);
     final chromeOpacity = _chromeVisible ? (1.0 - progress * 2.2).clamp(0.0, 1.0) : 0.0;
     final chromeFadeDuration = _dismissOffsetY > 0.0
         ? Duration.zero
@@ -261,10 +276,13 @@ class _ViewerOverlayState extends State<ViewerOverlay>
           if (canNext) _pageCtrl.nextPage(duration: const Duration(milliseconds: 220), curve: Curves.easeOut);
         },
         const SingleActivator(LogicalKeyboardKey.keyF): () => s.toggleFavorite(asset.id),
-        const SingleActivator(LogicalKeyboardKey.keyI): () => setState(() {
-          _showInfo = !_showInfo;
-          if (_showInfo) _chromeVisible = true;
-        }),
+        const SingleActivator(LogicalKeyboardKey.keyI): () {
+          setState(() {
+            _showInfo = !_showInfo;
+            if (_showInfo) _chromeVisible = true;
+          });
+          _applySystemUi();
+        },
         const SingleActivator(LogicalKeyboardKey.keyR): _rotate90,
         const SingleActivator(LogicalKeyboardKey.digit0): _resetTransform,
         const SingleActivator(LogicalKeyboardKey.space): () {
@@ -281,15 +299,18 @@ class _ViewerOverlayState extends State<ViewerOverlay>
       child: Focus(
         autofocus: true,
         child: Material(
-          color: Color.fromARGB(scrimAlpha, 0x07, 0x08, 0x0B),
-          child: SafeArea(
-            child: Stack(
-              children: [
-                // Horizontal swipe pager + immediate multi-touch lock + pull-down-to-dismiss
+          color: Color.fromARGB(scrimAlpha, 0x00, 0x00, 0x00),
+          child: Stack(
+            children: [
+              // Horizontal swipe pager (true edge-to-edge full screen) + multi-touch lock + pull-down-to-dismiss
                 Listener(
                   onPointerDown: (e) {
                     final wasLocked = _shouldLockPager;
                     _activePointerIds.add(e.pointer);
+                    if (_activePointerIds.length >= 2) {
+                      _hadMultiTouchInGesture = true;
+                      _cancelTapState();
+                    }
                     if (!wasLocked && _shouldLockPager && mounted) {
                       setState(() {});
                     }
@@ -297,6 +318,9 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                   onPointerUp: (e) {
                     final wasLocked = _shouldLockPager;
                     _activePointerIds.remove(e.pointer);
+                    if (_activePointerIds.isEmpty) {
+                      _hadMultiTouchInGesture = false;
+                    }
                     if (wasLocked != _shouldLockPager && mounted) {
                       setState(() {});
                     }
@@ -304,6 +328,9 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                   onPointerCancel: (e) {
                     final wasLocked = _shouldLockPager;
                     _activePointerIds.remove(e.pointer);
+                    if (_activePointerIds.isEmpty) {
+                      _hadMultiTouchInGesture = false;
+                    }
                     if (wasLocked != _shouldLockPager && mounted) {
                       setState(() {});
                     }
@@ -425,6 +452,7 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                                     if (!isCurrent) return;
                                     _zoomCtrl.stop();
                                     if (d.pointerCount >= 2) {
+                                      _hadMultiTouchInGesture = true;
                                       _cancelTapState();
                                       setState(() => _isMultiTouchGesture = true);
                                     }
@@ -477,7 +505,8 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                                 return Listener(
                                   onPointerDown: (e) {
                                     if (!isCurrent) return;
-                                    if (_activePointerIds.length >= 2) {
+                                    if (_activePointerIds.length >= 2 || _hadMultiTouchInGesture) {
+                                      _hadMultiTouchInGesture = true;
                                       _cancelTapState();
                                       return;
                                     }
@@ -500,7 +529,8 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                                   },
                                   onPointerMove: (e) {
                                     if (!isCurrent) return;
-                                    if (_activePointerIds.length >= 2) {
+                                    if (_activePointerIds.length >= 2 || _hadMultiTouchInGesture) {
+                                      _hadMultiTouchInGesture = true;
                                       _cancelTapState();
                                       return;
                                     }
@@ -535,6 +565,10 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                                   },
                                   onPointerUp: (e) {
                                     if (!isCurrent) return;
+                                    if (_hadMultiTouchInGesture || _activePointerIds.length >= 2) {
+                                      _cancelTapState();
+                                      return;
+                                    }
                                     if (_secondTapActive) {
                                       final wasQuick = _isQuickZooming;
                                       _secondTapActive = false;
@@ -591,6 +625,12 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                   ),
                 ),
 
+                // Floating chrome sits inside SafeArea so buttons clear notches/gesture bars
+                // while images and videos render true edge-to-edge behind system bars.
+                Positioned.fill(
+                  child: SafeArea(
+                    child: Stack(
+                      children: [
                 // Top floating pill
                 Positioned(
                   left: 12,
@@ -647,10 +687,13 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                             Icons.info_outline_rounded,
                             color: _showInfo ? Theme.of(context).colorScheme.primary : const Color(0xFFF0F1F6),
                           ),
-                          onPressed: () => setState(() {
-                            _showInfo = !_showInfo;
-                            if (_showInfo) _chromeVisible = true;
-                          }),
+                          onPressed: () {
+                            setState(() {
+                              _showInfo = !_showInfo;
+                              if (_showInfo) _chromeVisible = true;
+                            });
+                            _applySystemUi();
+                          },
                         ),
                       ],
                     ),
@@ -822,11 +865,14 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                     ),
                   ),
                 ),
+                      ],
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
         ),
-      ),
     );
   }
 }
