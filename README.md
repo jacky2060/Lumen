@@ -16,9 +16,10 @@
 ## Screenshots
 
 <p align="center">
-  <img src="docs/screenshots/desktop-library.png" alt="Lumen desktop Library view showing Albums, Categories, and People" width="900" />
+  <img src="docs/screenshots/desktop-timeline.png" alt="Lumen desktop Timeline view" width="49%" />
+  <img src="docs/screenshots/desktop-search.png" alt="Lumen semantic Smart Search for 'yummy food'" width="49%" />
 </p>
-<p align="center"><em>Desktop Library view using public-domain / CC0 photos from Wikimedia Commons and NASA.</em></p>
+<p align="center"><em>Desktop Timeline (Month view) and local semantic Smart Search (<code>"yummy food"</code>) using public-domain / CC0 photos from Wikimedia Commons and NASA.</em></p>
 
 ## Features
 
