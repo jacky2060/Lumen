@@ -235,7 +235,33 @@ class _SettingsViewState extends State<SettingsView> {
                     trailing: IconButton(
                       tooltip: 'Remove',
                       icon: const Icon(Icons.close_rounded),
-                      onPressed: () => s.removeWatchedDir(dir),
+                      onPressed: () async {
+                        final ok = await showDialog<bool>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: const Text('Remove watched folder?'),
+                            content: Text(
+                              "Remove '$dir' and its indexed data from Lumen? Your files on disk will not be deleted.",
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(ctx, false),
+                                child: const Text('Cancel'),
+                              ),
+                              FilledButton(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: Theme.of(ctx).colorScheme.error,
+                                ),
+                                onPressed: () => Navigator.pop(ctx, true),
+                                child: const Text('Remove'),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (ok == true) {
+                          await s.removeWatchedDir(dir);
+                        }
+                      },
                     ),
                   ),
                 const SizedBox(height: 8),

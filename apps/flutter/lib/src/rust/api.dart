@@ -50,7 +50,13 @@ Future<void> requestVisibleThumbs({required List<FrbThumbRequest> requests}) =>
 
 Future<int> ingestMediastoreEntries({
   required List<FrbMediaStoreEntry> entries,
-}) => RustLib.instance.api.crateApiIngestMediastoreEntries(entries: entries);
+  required bool pruneImages,
+  required bool pruneVideos,
+}) => RustLib.instance.api.crateApiIngestMediastoreEntries(
+  entries: entries,
+  pruneImages: pruneImages,
+  pruneVideos: pruneVideos,
+);
 
 Future<FrbViewerDetail> getViewerDetail({required PlatformInt64 assetId}) =>
     RustLib.instance.api.crateApiGetViewerDetail(assetId: assetId);

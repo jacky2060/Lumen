@@ -25,6 +25,18 @@ use std::time::{Duration, Instant};
 
 pub type EventCallback = Arc<dyn Fn(LumenEvent) + Send + Sync>;
 
+/// Best-effort cleanup of cached cropped face cover JPEGs for deleted faces.
+pub fn cleanup_deleted_face_covers(thumb_root: &Path, face_ids: &[i64]) {
+    if face_ids.is_empty() {
+        return;
+    }
+    let faces_dir = thumb_root.join("faces");
+    for fid in face_ids {
+        let _ = std::fs::remove_file(faces_dir.join(format!("{fid}.jpg")));
+        let _ = std::fs::remove_file(faces_dir.join(format!("{fid}_v2.jpg")));
+    }
+}
+
 pub struct LumenService {
     pub db_path: PathBuf,
     pub cache_dir: PathBuf,
@@ -308,12 +320,19 @@ impl LumenService {
         self.thumb_loader.request_visible(jobs);
     }
 
-    /// Bulk upsert from Android `MediaStore` cursor discovery (incremental; skips unchanged rows).
-    pub fn ingest_mediastore_entries(self: &Arc<Self>, entries: Vec<MediaStoreEntry>) -> Result<usize, String> {
+    /// Incremental sync from Android `MediaStore` cursor discovery (upserts new/changed rows
+    /// and prunes rows that disappeared from `MediaStore` for permitted media kinds).
+    pub fn ingest_mediastore_entries(
+        self: &Arc<Self>,
+        entries: Vec<MediaStoreEntry>,
+        prune_images: bool,
+        prune_videos: bool,
+    ) -> Result<usize, String> {
         if entries.is_empty() {
             return Ok(0);
         }
         let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        let present_paths: HashSet<String> = entries.iter().map(|e| e.path.clone()).collect();
         let fingerprints = store.load_sync_fingerprints().map_err(|e| e.to_string())?;
         let batch: Vec<AssetUpsert> = entries
             .into_iter()
@@ -355,16 +374,30 @@ impl LumenService {
                 }
             })
             .collect();
-        if batch.is_empty() {
-            return Ok(0);
-        }
-        let (ok, _) = store.upsert_assets_batch(&batch).map_err(|e| e.to_string())?;
-        if ok > 0 {
+
+        let upserted = if batch.is_empty() {
+            0
+        } else {
+            let (ok, _) = store.upsert_assets_batch(&batch).map_err(|e| e.to_string())?;
+            ok
+        };
+
+        let (pruned, deleted_face_ids) = store
+            .prune_assets_not_in(&present_paths, prune_images, prune_videos)
+            .map_err(|e| e.to_string())?;
+        cleanup_deleted_face_covers(&self.thumb_root, &deleted_face_ids);
+
+        if upserted > 0 {
             scan::spawn_sha256_backfill(self.clone());
+        }
+        if pruned > 0 {
+            self.emit(LumenEvent::RefreshNeeded(RefreshScope::All));
+            self.emit_stats();
+        } else if upserted > 0 {
             self.emit(LumenEvent::RefreshNeeded(RefreshScope::Timeline));
             self.emit_stats();
         }
-        Ok(ok)
+        Ok(upserted + pruned)
     }
 
     pub fn viewer_detail(&self, asset_id: i64) -> Result<ViewerDetail, String> {
@@ -457,9 +490,10 @@ impl LumenService {
 
     pub fn remove_asset_record(&self, path: &str) -> Result<(), String> {
         let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
-        store
-            .remove_asset_by_path(Path::new(path))
+        let (_, deleted_face_ids) = store
+            .remove_asset_by_path_with_faces(Path::new(path))
             .map_err(|e| e.to_string())?;
+        cleanup_deleted_face_covers(&self.thumb_root, &deleted_face_ids);
         self.emit(LumenEvent::RefreshNeeded(RefreshScope::All));
         self.emit_stats();
         Ok(())
@@ -661,7 +695,7 @@ impl LumenService {
         let mgr = ModelManager::new(self.cache_dir.join("models")).map_err(|e| e.to_string())?;
         if !mgr.is_group_ready("face-balanced") && !mgr.is_group_ready("face-accurate") {
             return Err(
-                "No Face Grouping model installed. Download 'Faces Balanced' or 'Faces Accurate' in Models & Setup."
+                "No Face Grouping model installed. Download 'Faces Balanced' or 'Faces Accurate' in Settings."
                     .into(),
             );
         }
@@ -815,7 +849,7 @@ impl LumenService {
         let active_group = engine_group_id(cfg.active_search_engine);
         if !mgr.is_group_ready(active_group) {
             return Err(format!(
-                "Active search model '{active_group}' is not installed. Download it in Models & Setup first."
+                "Active search model '{active_group}' is not installed. Download it in Settings first."
             ));
         }
         let eng = open_embedding_engine(
@@ -1044,17 +1078,58 @@ impl LumenService {
     }
 
     pub fn remove_watched_dir(self: &Arc<Self>, raw: &str) -> Result<Vec<String>, String> {
-        let target = PathBuf::from(raw);
+        let raw_path = PathBuf::from(raw.trim());
+        let canon = raw_path
+            .canonicalize()
+            .unwrap_or_else(|_| raw_path.clone());
+
+        let mut removed_roots = vec![raw_path.clone()];
+        if canon != raw_path {
+            removed_roots.push(canon.clone());
+        }
+
         let mut cfg = self.config.lock();
-        cfg.watched_dirs.retain(|d| d != &target);
+        cfg.watched_dirs.retain(|d| {
+            let d_canon = d.canonicalize().unwrap_or_else(|_| d.clone());
+            d != &raw_path && d != &canon && d_canon != canon
+        });
         cfg.save(&self.config_path).map_err(|e| e.to_string())?;
+        let mut keep_roots = Vec::new();
+        for d in &cfg.watched_dirs {
+            keep_roots.push(d.clone());
+            if let Ok(dc) = d.canonicalize() {
+                if dc != *d {
+                    keep_roots.push(dc);
+                }
+            }
+        }
         let out: Vec<String> = cfg
             .watched_dirs
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
         drop(cfg);
+
+        if self.scan_running.load(Ordering::Acquire) {
+            self.cancel_scan();
+        }
+
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        let (deleted_count, deleted_face_ids) = store
+            .remove_assets_under(&removed_roots, &keep_roots)
+            .map_err(|e| e.to_string())?;
+
+        cleanup_deleted_face_covers(&self.thumb_root, &deleted_face_ids);
+
         scan::restart_watcher(self.clone());
+        self.emit(LumenEvent::RefreshNeeded(RefreshScope::All));
+        self.emit_stats();
+        let msg = if deleted_count > 0 {
+            format!("Removed folder and {deleted_count} item(s) from library")
+        } else {
+            "Removed folder".to_string()
+        };
+        self.emit(LumenEvent::Toast(msg));
         Ok(out)
     }
 

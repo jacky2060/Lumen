@@ -328,15 +328,79 @@ impl LumenStore {
         Ok(changed > 0)
     }
 
-    pub fn remove_asset_by_path(&self, path: &Path) -> Result<bool> {
-        let deleted = self
+    fn delete_assets_and_cleanup(&self, ids: &[i64]) -> Result<(usize, Vec<i64>)> {
+        if ids.is_empty() {
+            return Ok((0, Vec::new()));
+        }
+
+        let tx = self
             .conn
-            .execute(
-                "DELETE FROM assets WHERE path = ?1",
-                params![path.to_string_lossy()],
-            )
+            .unchecked_transaction()
             .map_err(|e| LumenError::Database(e.to_string()))?;
-        Ok(deleted > 0)
+
+        let mut deleted_face_ids = Vec::new();
+        {
+            let mut face_stmt = tx
+                .prepare("SELECT id FROM faces WHERE asset_id = ?1")
+                .map_err(|e| LumenError::Database(e.to_string()))?;
+            for id in ids {
+                let faces = face_stmt
+                    .query_map(params![id], |r| r.get::<_, i64>(0))
+                    .map_err(|e| LumenError::Database(e.to_string()))?;
+                for fid in faces {
+                    deleted_face_ids.push(fid.map_err(|e| LumenError::Database(e.to_string()))?);
+                }
+            }
+        }
+
+        let mut deleted = 0usize;
+        for id in ids {
+            deleted += tx
+                .execute("DELETE FROM assets WHERE id = ?1", params![id])
+                .map_err(|e| LumenError::Database(e.to_string()))?;
+        }
+
+        tx.execute(
+            "UPDATE persons
+             SET cover_face_id = NULL
+             WHERE cover_face_id IS NOT NULL
+               AND cover_face_id NOT IN (SELECT id FROM faces)",
+            [],
+        )
+        .map_err(|e| LumenError::Database(e.to_string()))?;
+
+        tx.execute(
+            "DELETE FROM persons
+             WHERE display_name IS NULL AND is_hidden = 0
+               AND id NOT IN (SELECT DISTINCT person_id FROM faces WHERE person_id IS NOT NULL)",
+            [],
+        )
+        .map_err(|e| LumenError::Database(e.to_string()))?;
+
+        tx.commit().map_err(|e| LumenError::Database(e.to_string()))?;
+        Ok((deleted, deleted_face_ids))
+    }
+
+    pub fn remove_asset_by_path(&self, path: &Path) -> Result<bool> {
+        let (deleted, _) = self.remove_asset_by_path_with_faces(path)?;
+        Ok(deleted)
+    }
+
+    pub fn remove_asset_by_path_with_faces(&self, path: &Path) -> Result<(bool, Vec<i64>)> {
+        let id: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM assets WHERE path = ?1",
+                params![path.to_string_lossy()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let Some(id) = id else {
+            return Ok((false, Vec::new()));
+        };
+        let (deleted, face_ids) = self.delete_assets_and_cleanup(&[id])?;
+        Ok((deleted > 0, face_ids))
     }
 
     pub fn get_asset(&self, id: AssetId) -> Result<Option<Asset>> {
@@ -409,6 +473,12 @@ impl LumenStore {
 
     /// Removes DB rows under any of `roots` whose files no longer exist on disk.
     pub fn prune_missing_under(&self, roots: &[PathBuf]) -> Result<usize> {
+        let (deleted, _) = self.prune_missing_under_with_faces(roots)?;
+        Ok(deleted)
+    }
+
+    /// Like `prune_missing_under`, returning deleted face IDs for cover cache cleanup.
+    pub fn prune_missing_under_with_faces(&self, roots: &[PathBuf]) -> Result<(usize, Vec<i64>)> {
         let mut stmt = self
             .conn
             .prepare("SELECT id, path FROM assets")
@@ -427,16 +497,82 @@ impl LumenStore {
         }
         drop(stmt);
 
-        let tx = self
-            .conn
-            .unchecked_transaction()
-            .map_err(|e| LumenError::Database(e.to_string()))?;
-        for id in &to_delete {
-            tx.execute("DELETE FROM assets WHERE id = ?1", params![id])
-                .map_err(|e| LumenError::Database(e.to_string()))?;
+        self.delete_assets_and_cleanup(&to_delete)
+    }
+
+    /// Removes all DB rows whose `path` is not present in `present_paths`, gated per media kind.
+    /// Returns `(0, [])` when `present_paths` is empty to guard against failed/overlapping queries.
+    pub fn prune_assets_not_in(
+        &self,
+        present_paths: &std::collections::HashSet<String>,
+        prune_images: bool,
+        prune_videos: bool,
+    ) -> Result<(usize, Vec<i64>)> {
+        if present_paths.is_empty() || (!prune_images && !prune_videos) {
+            return Ok((0, Vec::new()));
         }
-        tx.commit().map_err(|e| LumenError::Database(e.to_string()))?;
-        Ok(to_delete.len())
+
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, path, kind FROM assets")
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+
+        let mut to_delete = Vec::new();
+        for row in rows {
+            let (id, path_str, kind) = row.map_err(|e| LumenError::Database(e.to_string()))?;
+            let kind_allowed = (kind == "image" && prune_images) || (kind == "video" && prune_videos);
+            if kind_allowed && !present_paths.contains(&path_str) {
+                to_delete.push(id);
+            }
+        }
+        drop(stmt);
+
+        self.delete_assets_and_cleanup(&to_delete)
+    }
+
+    /// Removes all DB rows under any of `removed_roots` unless covered by a still-watched
+    /// path in `keep_roots`. Cascades child tables (embeddings, OCR/FTS5, faces, album links,
+    /// categories, duplicates, scan phases), clears dangling `persons.cover_face_id` pointers,
+    /// and deletes empty un-curated persons. Returns `(deleted_assets, deleted_face_ids)`.
+    pub fn remove_assets_under(
+        &self,
+        removed_roots: &[PathBuf],
+        keep_roots: &[PathBuf],
+    ) -> Result<(usize, Vec<i64>)> {
+        if removed_roots.is_empty() {
+            return Ok((0, Vec::new()));
+        }
+
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, path FROM assets")
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+
+        let mut to_delete = Vec::new();
+        for row in rows {
+            let (id, path_str) = row.map_err(|e| LumenError::Database(e.to_string()))?;
+            let path = PathBuf::from(&path_str);
+            if removed_roots.iter().any(|root| path.starts_with(root))
+                && !keep_roots.iter().any(|keep| path.starts_with(keep))
+            {
+                to_delete.push(id);
+            }
+        }
+        drop(stmt);
+
+        self.delete_assets_and_cleanup(&to_delete)
     }
 
     pub fn set_favorite(&self, asset_id: AssetId, favorite: bool) -> Result<bool> {
@@ -1030,5 +1166,171 @@ mod tests {
         assert_eq!(pending.len(), 2);
         store.update_asset_sha256(pending[0].id, "deadbeef").unwrap();
         assert_eq!(store.assets_needing_sha256(10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn remove_assets_under_respects_boundaries_keep_roots_and_orphans() {
+        let store = LumenStore::open_in_memory().unwrap();
+        let a_drop = store.upsert_asset(&sample_upsert("/a/foo/1.jpg", "h1", 10)).unwrap();
+        let a_keep = store.upsert_asset(&sample_upsert("/a/foo/keep/2.jpg", "h2", 10)).unwrap();
+        let a_sibling = store.upsert_asset(&sample_upsert("/a/foobar/3.jpg", "h3", 10)).unwrap();
+
+        // Populate OCR FTS5 row for dropped asset.
+        store
+            .conn_ref()
+            .execute(
+                "INSERT INTO ocr_documents (asset_id, revision_tag, packs_used, plain_text, lines_json, indexed_at)
+                 VALUES (?1, 'v1', 'ocr-core', 'hello world receipt', '[]', 100)",
+                params![a_drop.0],
+            )
+            .unwrap();
+
+        // Unnamed orphan person + named person whose cover face is on the dropped asset.
+        store
+            .conn_ref()
+            .execute(
+                "INSERT INTO persons (id, display_name, is_hidden, cover_face_id) VALUES ('p_unnamed', NULL, 0, NULL)",
+                [],
+            )
+            .unwrap();
+        store
+            .conn_ref()
+            .execute(
+                "INSERT INTO persons (id, display_name, is_hidden, cover_face_id) VALUES ('p_named', 'Alex', 0, NULL)",
+                [],
+            )
+            .unwrap();
+        store
+            .conn_ref()
+            .execute(
+                "INSERT INTO faces (asset_id, revision_tag, left, top, right, bottom, confidence, embedding_f16, person_id)
+                 VALUES (?1, 'f1', 0, 0, 1, 1, 0.9, X'0000', 'p_unnamed')",
+                params![a_drop.0],
+            )
+            .unwrap();
+        let f_unnamed = store.conn_ref().last_insert_rowid();
+        store
+            .conn_ref()
+            .execute(
+                "INSERT INTO faces (asset_id, revision_tag, left, top, right, bottom, confidence, embedding_f16, person_id)
+                 VALUES (?1, 'f1', 0, 0, 1, 1, 0.9, X'0000', 'p_named')",
+                params![a_drop.0],
+            )
+            .unwrap();
+        let f_named = store.conn_ref().last_insert_rowid();
+        store
+            .conn_ref()
+            .execute(
+                "UPDATE persons SET cover_face_id = ?1 WHERE id = 'p_unnamed'",
+                params![f_unnamed],
+            )
+            .unwrap();
+        store
+            .conn_ref()
+            .execute(
+                "UPDATE persons SET cover_face_id = ?1 WHERE id = 'p_named'",
+                params![f_named],
+            )
+            .unwrap();
+
+        let (deleted, face_ids) = store
+            .remove_assets_under(&[PathBuf::from("/a/foo")], &[PathBuf::from("/a/foo/keep")])
+            .unwrap();
+        assert_eq!(deleted, 1);
+        assert_eq!(face_ids.len(), 2);
+        assert!(face_ids.contains(&f_unnamed));
+        assert!(face_ids.contains(&f_named));
+
+        assert!(store.get_asset(a_drop).unwrap().is_none());
+        assert!(store.get_asset(a_keep).unwrap().is_some());
+        assert!(store.get_asset(a_sibling).unwrap().is_some());
+
+        let fts_hits: i64 = store
+            .conn_ref()
+            .query_row(
+                "SELECT COUNT(*) FROM ocr_fts WHERE ocr_fts MATCH 'receipt'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(fts_hits, 0);
+
+        let unnamed_exists: i64 = store
+            .conn_ref()
+            .query_row("SELECT COUNT(*) FROM persons WHERE id = 'p_unnamed'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(unnamed_exists, 0);
+
+        let named_cover: Option<i64> = store
+            .conn_ref()
+            .query_row("SELECT cover_face_id FROM persons WHERE id = 'p_named'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(named_cover, None);
+    }
+
+    #[test]
+    fn prune_assets_not_in_and_single_delete_cleanup_orphans() {
+        let store = LumenStore::open_in_memory().unwrap();
+        let img_keep = store.upsert_asset(&sample_upsert("/m/keep.jpg", "h1", 10)).unwrap();
+        let img_drop = store.upsert_asset(&sample_upsert("/m/drop.jpg", "h2", 10)).unwrap();
+        let mut vid_drop = sample_upsert("/m/drop.mp4", "h3", 10);
+        vid_drop.kind = AssetKind::Video;
+        let vid_drop = store.upsert_asset(&vid_drop).unwrap();
+
+        // Empty present_paths must never wipe DB.
+        let (empty_del, _) = store
+            .prune_assets_not_in(&std::collections::HashSet::new(), true, true)
+            .unwrap();
+        assert_eq!(empty_del, 0);
+
+        store
+            .conn_ref()
+            .execute(
+                "INSERT INTO persons (id, display_name, is_hidden, cover_face_id) VALUES ('p_drop', NULL, 0, NULL)",
+                [],
+            )
+            .unwrap();
+        store
+            .conn_ref()
+            .execute(
+                "INSERT INTO faces (asset_id, revision_tag, left, top, right, bottom, confidence, embedding_f16, person_id)
+                 VALUES (?1, 'f1', 0, 0, 1, 1, 0.9, X'0000', 'p_drop')",
+                params![img_drop.0],
+            )
+            .unwrap();
+        let face_id = store.conn_ref().last_insert_rowid();
+
+        let present: std::collections::HashSet<String> =
+            ["/m/keep.jpg".to_string()].into_iter().collect();
+
+        // Photo-only grant prunes missing images while preserving videos.
+        let (deleted_imgs, face_ids) = store.prune_assets_not_in(&present, true, false).unwrap();
+        assert_eq!(deleted_imgs, 1);
+        assert_eq!(face_ids, vec![face_id]);
+        assert!(store.get_asset(img_keep).unwrap().is_some());
+        assert!(store.get_asset(img_drop).unwrap().is_none());
+        assert!(store.get_asset(vid_drop).unwrap().is_some());
+
+        let orphan_left: i64 = store
+            .conn_ref()
+            .query_row("SELECT COUNT(*) FROM persons WHERE id = 'p_drop'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(orphan_left, 0);
+
+        // Single-path removal also returns deleted face IDs cleanly.
+        store
+            .conn_ref()
+            .execute(
+                "INSERT INTO faces (asset_id, revision_tag, left, top, right, bottom, confidence, embedding_f16, person_id)
+                 VALUES (?1, 'f1', 0, 0, 1, 1, 0.9, X'0000', NULL)",
+                params![vid_drop.0],
+            )
+            .unwrap();
+        let vid_face_id = store.conn_ref().last_insert_rowid();
+        let (removed, removed_faces) = store
+            .remove_asset_by_path_with_faces(Path::new("/m/drop.mp4"))
+            .unwrap();
+        assert!(removed);
+        assert_eq!(removed_faces, vec![vid_face_id]);
     }
 }

@@ -428,7 +428,11 @@ pub fn run_source_sync_phase(
         .cloned()
         .collect();
     let pruned = if !online_roots.is_empty() {
-        store.prune_missing_under(&online_roots).unwrap_or(0)
+        let (count, face_ids) = store
+            .prune_missing_under_with_faces(&online_roots)
+            .unwrap_or((0, Vec::new()));
+        crate::cleanup_deleted_face_covers(&svc.thumb_root, &face_ids);
+        count
     } else {
         0
     };
@@ -639,7 +643,7 @@ fn run_embed_phase(svc: &Arc<LumenService>, cancel: &Arc<AtomicBool>) -> Result<
             }
             if should_abort_after_error(&err, consecutive_failures) {
                 let ep_hint = if desc.active_ep == "webgpu" {
-                    " Try switching EP to CPU Only in Models & Setup."
+                    " Try switching EP to CPU Only in Settings."
                 } else {
                     ""
                 };
@@ -697,7 +701,7 @@ fn run_face_phase(svc: &Arc<LumenService>, cancel: &Arc<AtomicBool>) -> Result<(
     let mgr = ModelManager::new(svc.cache_dir.join("models")).map_err(|e| e.to_string())?;
     let Some(tier) = resolve_face_tier(&mgr, &cfg.active_face_model) else {
         return Err(
-            "No Face Grouping model installed. Download 'Faces Balanced' or 'Faces Accurate' in Models & Setup."
+            "No Face Grouping model installed. Download 'Faces Balanced' or 'Faces Accurate' in Settings."
                 .into(),
         );
     };
@@ -802,7 +806,7 @@ fn run_ocr_phase(svc: &Arc<LumenService>, cancel: &Arc<AtomicBool>) -> Result<(S
     let mgr = ModelManager::new(svc.cache_dir.join("models")).map_err(|e| e.to_string())?;
     if !mgr.is_group_ready("ocr-core") {
         return Err(
-            "OCR model pack 'ocr-core' is not installed. Download it in Models & Setup first."
+            "OCR model pack 'ocr-core' is not installed. Download it in Settings first."
                 .into(),
         );
     }
@@ -965,7 +969,8 @@ pub fn restart_watcher(svc: Arc<LumenService>) {
                                 }
                             }
                             MediaWatchEvent::Removed(p) => {
-                                if store.remove_asset_by_path(&p).unwrap_or(false) {
+                                if let Ok((true, face_ids)) = store.remove_asset_by_path_with_faces(&p) {
+                                    crate::cleanup_deleted_face_covers(&svc.thumb_root, &face_ids);
                                     changed = true;
                                 }
                             }

@@ -50,6 +50,15 @@ class PlatformBridge {
     return ok ?? false;
   }
 
+  Future<({bool images, bool videos})> getMediaPermissionFlags() async {
+    if (!Platform.isAndroid) return (images: true, videos: true);
+    final res = await _channel.invokeMapMethod<String, bool>('getMediaPermissionFlags');
+    return (
+      images: res?['images'] ?? false,
+      videos: res?['videos'] ?? false,
+    );
+  }
+
   Future<bool> requestMediaPermission() async {
     if (!Platform.isAndroid) return true;
     final statuses = await [

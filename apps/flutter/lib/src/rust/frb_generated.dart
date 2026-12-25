@@ -122,6 +122,8 @@ abstract class RustLibApi extends BaseApi {
 
   Future<int> crateApiIngestMediastoreEntries({
     required List<FrbMediaStoreEntry> entries,
+    required bool pruneImages,
+    required bool pruneVideos,
   });
 
   Future<FrbConfigSnapshot> crateApiInitService({
@@ -684,12 +686,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @override
   Future<int> crateApiIngestMediastoreEntries({
     required List<FrbMediaStoreEntry> entries,
+    required bool pruneImages,
+    required bool pruneVideos,
   }) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_list_frb_media_store_entry(entries, serializer);
+          sse_encode_bool(pruneImages, serializer);
+          sse_encode_bool(pruneVideos, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -702,7 +708,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiIngestMediastoreEntriesConstMeta,
-        argValues: [entries],
+        argValues: [entries, pruneImages, pruneVideos],
         apiImpl: this,
       ),
     );
@@ -711,7 +717,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiIngestMediastoreEntriesConstMeta =>
       const TaskConstMeta(
         debugName: "ingest_mediastore_entries",
-        argNames: ["entries"],
+        argNames: ["entries", "pruneImages", "pruneVideos"],
       );
 
   @override

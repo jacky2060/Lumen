@@ -82,7 +82,8 @@ class AdaptiveShell extends StatelessWidget {
                               ),
                             if (!isExpanded && s.scanActive)
                               _ProgressStrip(
-                                title: s.scanTotal > 0 ? '${s.scanPhase} (${s.scanDone}/${s.scanTotal})' : s.scanPhase,
+                                title: s.scanPhase,
+                                countLabel: s.scanTotal > 0 ? '${s.scanDone}/${s.scanTotal}' : '',
                                 progress: s.scanProgress,
                                 subtitle: s.scanCurrentFile,
                                 onCancel: s.cancelScan,
@@ -331,23 +332,28 @@ class _Rail extends StatelessWidget {
                           const Spacer(),
                           if (state.downloadActive)
                             Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                              padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
                               child: _ProgressStrip(
                                 title: 'Downloading',
                                 progress: state.downloadProgress,
                                 subtitle: state.downloadLabel,
+                                compact: true,
+                                margin: EdgeInsets.zero,
                               ),
                             ),
                           if (state.scanActive)
                             Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                              padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
                               child: _ProgressStrip(
-                                title: state.scanTotal > 0
-                                    ? '${state.scanPhase} (${state.scanDone}/${state.scanTotal})'
-                                    : state.scanPhase,
+                                title: state.scanPhase,
+                                countLabel: state.scanTotal > 0
+                                    ? '${state.scanDone} / ${state.scanTotal}'
+                                    : '',
                                 progress: state.scanProgress,
                                 subtitle: state.scanCurrentFile,
                                 onCancel: state.cancelScan,
+                                compact: true,
+                                margin: EdgeInsets.zero,
                               ),
                             ),
                           Padding(
@@ -496,19 +502,26 @@ class _ProgressStrip extends StatelessWidget {
     required this.title,
     required this.progress,
     required this.subtitle,
+    this.countLabel = '',
+    this.compact = false,
+    this.margin = const EdgeInsets.fromLTRB(10, 6, 10, 0),
     this.onCancel,
   });
 
   final String title;
   final double progress;
   final String subtitle;
+  final String countLabel;
+  final bool compact;
+  final EdgeInsetsGeometry margin;
   final VoidCallback? onCancel;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final headerTitle = (!compact && countLabel.isNotEmpty) ? '$title ($countLabel)' : title;
     return Container(
-      margin: const EdgeInsets.fromLTRB(10, 6, 10, 0),
+      margin: margin,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
         color: scheme.surfaceContainerHigh,
@@ -521,7 +534,7 @@ class _ProgressStrip extends StatelessWidget {
             children: [
               Expanded(
                 child: Text(
-                  title,
+                  headerTitle,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
@@ -529,16 +542,34 @@ class _ProgressStrip extends StatelessWidget {
               ),
               if (onCancel != null)
                 TextButton(
-                  style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    minimumSize: Size.zero,
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
                   onPressed: onCancel,
-                  child: const Text('Stop'),
+                  child: const Text('Stop', style: TextStyle(fontSize: 12)),
                 ),
             ],
           ),
-          const SizedBox(height: 4),
+          if (compact && countLabel.isNotEmpty) ...[
+            const SizedBox(height: 2),
+            Text(
+              countLabel,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                color: scheme.onSurfaceVariant,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
+          const SizedBox(height: 5),
           LinearProgressIndicator(value: progress > 0 ? progress : null),
           if (subtitle.isNotEmpty) ...[
-            const SizedBox(height: 2),
+            const SizedBox(height: 3),
             Text(
               subtitle,
               maxLines: 1,

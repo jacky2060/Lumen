@@ -565,10 +565,16 @@ fn wire__crate__api__ingest_mediastore_entries_impl(
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_entries = <Vec<crate::api::FrbMediaStoreEntry>>::sse_decode(&mut deserializer);
+            let api_prune_images = <bool>::sse_decode(&mut deserializer);
+            let api_prune_videos = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
-                    let output_ok = crate::api::ingest_mediastore_entries(api_entries)?;
+                    let output_ok = crate::api::ingest_mediastore_entries(
+                        api_entries,
+                        api_prune_images,
+                        api_prune_videos,
+                    )?;
                     std::result::Result::Ok(output_ok)
                 })())
             }

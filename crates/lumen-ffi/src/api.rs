@@ -596,7 +596,11 @@ pub fn request_visible_thumbs(requests: Vec<FrbThumbRequest>) -> Result<(), Stri
     Ok(())
 }
 
-pub fn ingest_mediastore_entries(entries: Vec<FrbMediaStoreEntry>) -> Result<u32, String> {
+pub fn ingest_mediastore_entries(
+    entries: Vec<FrbMediaStoreEntry>,
+    prune_images: bool,
+    prune_videos: bool,
+) -> Result<u32, String> {
     let mapped = entries
         .into_iter()
         .map(|e| MediaStoreEntry {
@@ -611,7 +615,7 @@ pub fn ingest_mediastore_entries(entries: Vec<FrbMediaStoreEntry>) -> Result<u32
             orientation: e.orientation,
         })
         .collect();
-    Ok(svc()?.ingest_mediastore_entries(mapped)? as u32)
+    Ok(svc()?.ingest_mediastore_entries(mapped, prune_images, prune_videos)? as u32)
 }
 
 pub fn get_viewer_detail(asset_id: i64) -> Result<FrbViewerDetail, String> {

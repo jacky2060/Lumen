@@ -464,7 +464,12 @@ class LumenState extends ChangeNotifier {
       }
       final entries = await platform.queryMediaStoreAssets();
       if (entries.isNotEmpty) {
-        final changed = await rust.ingestMediastoreEntries(entries: entries);
+        final perms = await platform.getMediaPermissionFlags();
+        final changed = await rust.ingestMediastoreEntries(
+          entries: entries,
+          pruneImages: perms.images,
+          pruneVideos: perms.videos,
+        );
         if (changed > 0) {
           await refreshTimeline();
         }

@@ -88,6 +88,7 @@ class MainActivity : FlutterActivity() {
                     )
                 }
                 "hasMediaPermission" -> result.success(hasMediaPermission())
+                "getMediaPermissionFlags" -> result.success(mediaPermissionFlags())
                 "getPublicMediaDirs" -> result.success(getPublicMediaDirs())
                 "queryMediaStoreAssets" -> {
                     if (!mediaQueryInFlight.compareAndSet(false, true)) {
@@ -164,17 +165,26 @@ class MainActivity : FlutterActivity() {
         super.onDestroy()
     }
 
-    private fun hasMediaPermission(): Boolean {
+    private fun mediaPermissionFlags(): Map<String, Boolean> {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
-                checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED ||
-                checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
+            val selected = checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
+            val images = checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED || selected
+            val videos = checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED || selected
+            mapOf("images" to images, "videos" to videos)
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
-                checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+            mapOf(
+                "images" to (checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED),
+                "videos" to (checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED),
+            )
         } else {
-            checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+            val granted = checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+            mapOf("images" to granted, "videos" to granted)
         }
+    }
+
+    private fun hasMediaPermission(): Boolean {
+        val flags = mediaPermissionFlags()
+        return (flags["images"] == true) || (flags["videos"] == true)
     }
 
     private fun registerMediaObserver() {
