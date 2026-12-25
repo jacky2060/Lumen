@@ -8,6 +8,8 @@ members = [
     "crates/lumen-ml-preprocess",
     "crates/lumen-ml-ort",
     "crates/lumen-indexer",
+    "crates/lumen-service",
+    "crates/lumen-ffi",
     "crates/lumen-ui",
     "apps/desktop",
     "apps/android",
@@ -20,6 +22,7 @@ default-members = [
     "crates/lumen-ml-preprocess",
     "crates/lumen-ml-ort",
     "crates/lumen-indexer",
+    "crates/lumen-service",
     "crates/lumen-ui",
     "apps/desktop",
 ]
@@ -39,6 +42,7 @@ lumen-ml-api = { path = "crates/lumen-ml-api" }
 lumen-ml-preprocess = { path = "crates/lumen-ml-preprocess" }
 lumen-ml-ort = { path = "crates/lumen-ml-ort" }
 lumen-indexer = { path = "crates/lumen-indexer" }
+lumen-service = { path = "crates/lumen-service" }
 lumen-ui = { path = "crates/lumen-ui" }
 
 # Core utilities

@@ -1,0 +1,1083 @@
+pub mod events;
+pub mod helpers;
+pub mod scan;
+pub mod thumbs;
+
+pub use events::*;
+pub use helpers::*;
+pub use thumbs::{ensure_face_cover_path, find_existing_thumb_path, DiskThumbLoader, ThumbJob, GRID_THUMB_EDGE};
+
+use chrono::{Local, TimeZone};
+use lumen_core::{
+    Asset, AssetId, AssetKind, HandoverAuthMode, LumenConfig, MediaMetadata,
+};
+use lumen_indexer::{ensure_builtin_categories, rescore_categories, HandoverClient, SmartScanDag};
+use lumen_media::{decode_image, scan_barcodes};
+use lumen_ml_ort::{engine_descriptor, engine_group_id, open_embedding_engine, ModelManager};
+use lumen_store::{AssetUpsert, LumenStore, SearchFilters};
+use parking_lot::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub type EventCallback = Arc<dyn Fn(LumenEvent) + Send + Sync>;
+
+pub struct LumenService {
+    pub db_path: PathBuf,
+    pub cache_dir: PathBuf,
+    pub config_path: PathBuf,
+    pub thumb_root: PathBuf,
+    pub config: Mutex<LumenConfig>,
+    pub scan_running: AtomicBool,
+    pub sha256_running: AtomicBool,
+    pub download_running: AtomicBool,
+    pub user_cancelled: AtomicBool,
+    pub shutting_down: AtomicBool,
+    pub scan_cancel: Mutex<Arc<AtomicBool>>,
+    pub watcher_stop: Mutex<Option<Arc<AtomicBool>>>,
+    pub search_gen: GenerationGate,
+    pub thumb_loader: Arc<DiskThumbLoader>,
+    listener: Mutex<Option<EventCallback>>,
+}
+
+impl LumenService {
+    pub fn new(db_path: PathBuf, cache_dir: PathBuf, config_path: PathBuf, config: LumenConfig) -> Arc<Self> {
+        let thumb_root = cache_dir.join("thumbs");
+        let _ = std::fs::create_dir_all(&thumb_root);
+        let workers = if cfg!(target_os = "android") { 2 } else { 4 };
+
+        // Self-weak pattern so thumb worker threads can emit LumenEvent::ThumbReady.
+        let holder: Arc<Mutex<Option<std::sync::Weak<LumenService>>>> = Arc::new(Mutex::new(None));
+        let holder_cb = holder.clone();
+        let loader = DiskThumbLoader::new(thumb_root.clone(), workers, move |asset_id, path| {
+            if let Some(svc) = holder_cb.lock().as_ref().and_then(|w| w.upgrade()) {
+                svc.emit(LumenEvent::ThumbReady { asset_id, path });
+            }
+        });
+
+        let svc = Arc::new(Self {
+            db_path,
+            cache_dir,
+            config_path,
+            thumb_root,
+            config: Mutex::new(config),
+            scan_running: AtomicBool::new(false),
+            sha256_running: AtomicBool::new(false),
+            download_running: AtomicBool::new(false),
+            user_cancelled: AtomicBool::new(false),
+            shutting_down: AtomicBool::new(false),
+            scan_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
+            watcher_stop: Mutex::new(None),
+            search_gen: GenerationGate::default(),
+            thumb_loader: loader,
+            listener: Mutex::new(None),
+        });
+        *holder.lock() = Some(Arc::downgrade(&svc));
+        svc
+    }
+
+    pub fn set_event_listener(&self, cb: Option<EventCallback>) {
+        *self.listener.lock() = cb;
+    }
+
+    pub fn emit(&self, event: LumenEvent) {
+        if let Some(cb) = self.listener.lock().clone() {
+            cb(event);
+        }
+    }
+
+    pub fn config_snapshot(&self) -> AppConfigSnapshot {
+        let cfg = self.config.lock().clone();
+        AppConfigSnapshot {
+            watched_dirs: cfg
+                .watched_dirs
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+            theme_mode: theme_to_idx(cfg.theme_mode),
+            active_engine_index: engine_to_idx(cfg.active_search_engine),
+            eg2_mrl_index: mrl_to_idx(cfg.eg2_mrl_dim),
+            ep_pref_index: ep_to_idx(cfg.default_execution_provider),
+            active_face_model: cfg.active_face_model.clone(),
+            handover_url: cfg.handover.server_url.clone(),
+            handover_secret: cfg.handover.access_secret.clone(),
+            handover_hmac: cfg.handover.auth_mode == HandoverAuthMode::Hmac,
+            handover_remote_search: cfg.handover.remote_search,
+            auto_scan: AutoScanSettingsDto {
+                run_on_startup: cfg.auto_scan.run_on_startup,
+                embed_enabled: cfg.auto_scan.embed_enabled,
+                face_enabled: cfg.auto_scan.face_enabled,
+                ocr_enabled: cfg.auto_scan.ocr_enabled,
+                max_auto_pending: cfg.auto_scan.max_auto_pending as u32,
+            },
+            auto_paused_summary: format_paused_summary(&cfg.auto_scan),
+            thumb_cache_dir: self.thumb_root.to_string_lossy().into_owned(),
+        }
+    }
+
+    pub fn start_background_services(self: &Arc<Self>, run_auto_scan: bool) {
+        self.emit_stats();
+        scan::restart_watcher(self.clone());
+        if run_auto_scan && !self.config.lock().watched_dirs.is_empty() {
+            scan::start_scan_all(self.clone(), true);
+        }
+    }
+
+    pub fn shutdown(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+        self.thumb_loader.stop();
+        if let Some(stop) = self.watcher_stop.lock().take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        self.scan_cancel.lock().store(true, Ordering::Relaxed);
+    }
+
+    pub fn cancel_scan(&self) {
+        self.user_cancelled.store(true, Ordering::Release);
+        self.scan_cancel.lock().store(true, Ordering::Relaxed);
+        self.emit(LumenEvent::Status("Stopping scan...".into()));
+    }
+
+    pub fn asset_to_summary(&self, a: &Asset) -> AssetSummary {
+        let ts = a.captured_at.unwrap_or(a.mtime_ms / 1000);
+        let thumb_path = find_existing_thumb_path(
+            &self.thumb_root,
+            &a.sha256,
+            &a.path,
+            a.size_bytes,
+            a.mtime_ms,
+            GRID_THUMB_EDGE,
+        )
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+        let filename = a
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        AssetSummary {
+            id: a.id.0,
+            path: a.path.to_string_lossy().into_owned(),
+            filename,
+            kind_is_video: a.kind == AssetKind::Video,
+            mime_type: a.mime_type.clone(),
+            size_bytes: a.size_bytes,
+            mtime_ms: a.mtime_ms,
+            captured_at: a.captured_at,
+            date_key: format_date_key(ts),
+            width: a.width,
+            height: a.height,
+            duration_ms: a.duration_ms,
+            orientation: a.orientation,
+            sha256: a.sha256.clone(),
+            is_favorite: a.is_favorite,
+            is_corrupt: a.is_corrupt,
+            thumb_path,
+        }
+    }
+
+    pub fn library_stats(&self) -> Result<LibraryStatsDto, String> {
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        let _ = ensure_builtin_categories(&store);
+        let stats = store.stats().map_err(|e| e.to_string())?;
+        let people_count = store.list_persons().map(|v| v.len() as u64).unwrap_or(0);
+        let category_count = store.list_categories().map(|v| v.len() as u64).unwrap_or(0);
+        let cfg = self.config.lock().clone();
+        let active_desc = engine_descriptor(cfg.active_search_engine, "cpu");
+        let active_group = engine_group_id(cfg.active_search_engine);
+        let (embedded_cnt, total_embeddable) = store
+            .embedding_coverage(&active_desc.id.0, &active_desc.revision_tag.0)
+            .unwrap_or((0, stats.total_assets));
+        let (active_installed, face_installed, ocr_installed) =
+            ModelManager::new(self.cache_dir.join("models"))
+                .ok()
+                .map(|mgr| {
+                    (
+                        mgr.is_group_ready(active_group),
+                        mgr.is_group_ready(&cfg.active_face_model)
+                            || mgr.is_group_ready("face-balanced")
+                            || mgr.is_group_ready("face-accurate"),
+                        mgr.is_group_ready("ocr-core"),
+                    )
+                })
+                .unwrap_or((false, false, false));
+
+        Ok(LibraryStatsDto {
+            total_assets: stats.total_assets as u64,
+            favorites: stats.favorites as u64,
+            duplicate_groups: stats.exact_duplicate_groups as u64,
+            people_count,
+            category_count,
+            embedded_count: embedded_cnt as u64,
+            total_embeddable: total_embeddable as u64,
+            coverage_text: format!(
+                "{embedded_cnt} / {total_embeddable} embedded • {}",
+                active_desc.id.0
+            ),
+            has_active_embeddings: embedded_cnt > 0,
+            active_engine_installed: active_installed,
+            face_model_installed: face_installed,
+            ocr_model_installed: ocr_installed,
+            auto_paused_summary: format_paused_summary(&cfg.auto_scan),
+        })
+    }
+
+    pub fn emit_stats(&self) {
+        if let Ok(s) = self.library_stats() {
+            self.emit(LumenEvent::StatsChanged(s));
+        }
+    }
+
+    /// Lists timeline assets. filter: 0=All, 1=Favorites, 2=Photos, 3=Videos.
+    pub fn list_timeline(&self, filter: i32, limit: usize) -> Result<Vec<AssetSummary>, String> {
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        let (kind, fav_only) = match filter {
+            1 => (None, true),
+            2 => (Some(AssetKind::Image), false),
+            3 => (Some(AssetKind::Video), false),
+            _ => (None, false),
+        };
+        let (assets, _) = store
+            .list_assets_filtered(kind, fav_only, limit.max(1), 0)
+            .map_err(|e| e.to_string())?;
+        Ok(assets.iter().map(|a| self.asset_to_summary(a)).collect())
+    }
+
+    pub fn request_visible_thumbs(&self, reqs: Vec<ThumbRequestDto>) {
+        let jobs = reqs
+            .into_iter()
+            .map(|r| ThumbJob {
+                asset_id: r.asset_id,
+                path: PathBuf::from(r.path),
+                sha256: r.sha256,
+                size_bytes: r.size_bytes,
+                mtime_ms: r.mtime_ms,
+                kind: if r.is_video {
+                    AssetKind::Video
+                } else {
+                    AssetKind::Image
+                },
+                orientation: r.orientation,
+                max_edge: if r.max_edge == 0 {
+                    GRID_THUMB_EDGE
+                } else {
+                    r.max_edge
+                },
+            })
+            .collect();
+        self.thumb_loader.request_visible(jobs);
+    }
+
+    /// Bulk upsert from Android `MediaStore` cursor discovery (instant, handles scoped storage).
+    pub fn ingest_mediastore_entries(self: &Arc<Self>, entries: Vec<MediaStoreEntry>) -> Result<usize, String> {
+        if entries.is_empty() {
+            return Ok(0);
+        }
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        let batch: Vec<AssetUpsert> = entries
+            .into_iter()
+            .map(|e| {
+                let is_video = e.mime_type.starts_with("video/");
+                AssetUpsert {
+                    path: PathBuf::from(e.path),
+                    sha256: String::new(),
+                    kind: if is_video {
+                        AssetKind::Video
+                    } else {
+                        AssetKind::Image
+                    },
+                    mime_type: e.mime_type,
+                    size_bytes: e.size_bytes,
+                    mtime_ms: e.mtime_ms,
+                    metadata: MediaMetadata {
+                        width: e.width,
+                        height: e.height,
+                        duration_ms: e.duration_ms,
+                        captured_at: e.captured_at.or(Some(e.mtime_ms / 1000)),
+                        orientation: e.orientation,
+                        ..Default::default()
+                    },
+                    is_corrupt: e.size_bytes == 0,
+                    last_error: if e.size_bytes == 0 {
+                        Some("0-byte file".into())
+                    } else {
+                        None
+                    },
+                }
+            })
+            .collect();
+        let (ok, _) = store.upsert_assets_batch(&batch).map_err(|e| e.to_string())?;
+        if ok > 0 {
+            scan::spawn_sha256_backfill(self.clone());
+            self.emit(LumenEvent::RefreshNeeded(RefreshScope::Timeline));
+            self.emit_stats();
+        }
+        Ok(ok)
+    }
+
+    pub fn viewer_detail(&self, asset_id: i64) -> Result<ViewerDetail, String> {
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        let asset = store
+            .get_asset(AssetId(asset_id))
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "Asset not found".to_string())?;
+        let summary = self.asset_to_summary(&asset);
+        let ts = asset.captured_at.unwrap_or(asset.mtime_ms / 1000);
+        let date_label = Local
+            .timestamp_opt(ts, 0)
+            .single()
+            .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or_default();
+        let meta_label = format!(
+            "{}×{}  •  {}  •  {}  •  {}",
+            asset.width.unwrap_or(0),
+            asset.height.unwrap_or(0),
+            format_bytes(asset.size_bytes),
+            asset.mime_type,
+            date_label
+        );
+
+        let ext = asset
+            .path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let flutter_native = matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp");
+
+        let mut barcodes = Vec::new();
+        let mut preview_path = summary.path.clone();
+        let mut needs_decoded_preview = false;
+
+        if asset.kind == AssetKind::Image && !asset.is_corrupt {
+            if !flutter_native {
+                needs_decoded_preview = true;
+                let dest = self.thumb_root.join("previews").join(format!("{asset_id}.jpg"));
+                if !dest.exists() {
+                    if let Ok(dec) = decode_image(&asset.path, asset.orientation) {
+                        barcodes = scan_barcodes(&dec.image, 1280)
+                            .into_iter()
+                            .map(|c| BarcodeInfo {
+                                format: c.format,
+                                payload: c.payload,
+                            })
+                            .collect();
+                        let resized = dec.into_thumbnail(1600);
+                        let _ = thumbs::write_jpg_atomic(&dest, &resized);
+                    }
+                }
+                if dest.exists() {
+                    preview_path = dest.to_string_lossy().into_owned();
+                }
+            } else if let Ok(dec) = decode_image(&asset.path, asset.orientation) {
+                barcodes = scan_barcodes(&dec.image, 1280)
+                    .into_iter()
+                    .map(|c| BarcodeInfo {
+                        format: c.format,
+                        payload: c.payload,
+                    })
+                    .collect();
+            }
+        }
+
+        Ok(ViewerDetail {
+            asset: summary,
+            meta_label,
+            date_label,
+            preview_path,
+            needs_decoded_preview,
+            barcodes,
+        })
+    }
+
+    pub fn toggle_favorite(&self, asset_id: i64) -> Result<bool, String> {
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        let Some(asset) = store.get_asset(AssetId(asset_id)).map_err(|e| e.to_string())? else {
+            return Err("Asset not found".into());
+        };
+        let next = !asset.is_favorite;
+        store
+            .set_favorite(asset.id, next)
+            .map_err(|e| e.to_string())?;
+        self.emit_stats();
+        Ok(next)
+    }
+
+    pub fn remove_asset_record(&self, path: &str) -> Result<(), String> {
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        store
+            .remove_asset_by_path(Path::new(path))
+            .map_err(|e| e.to_string())?;
+        self.emit(LumenEvent::RefreshNeeded(RefreshScope::All));
+        self.emit_stats();
+        Ok(())
+    }
+
+    pub fn search_hybrid(
+        &self,
+        query: &str,
+        favorites_only: bool,
+        has_text_only: bool,
+        videos_only: bool,
+    ) -> Result<SearchResponseDto, String> {
+        let token = self.search_gen.next();
+        let q_str = query.trim();
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        let filters = SearchFilters {
+            kind: if videos_only {
+                Some(AssetKind::Video)
+            } else {
+                None
+            },
+            favorites_only,
+            has_text_only,
+            ..Default::default()
+        };
+
+        if q_str.is_empty() {
+            let (rows, _) = store
+                .list_assets_filtered(filters.kind, filters.favorites_only, 200, 0)
+                .map_err(|e| e.to_string())?;
+            let mut hits = Vec::new();
+            for a in rows {
+                if filters.has_text_only && !store.has_ocr_text(a.id).unwrap_or(false) {
+                    continue;
+                }
+                hits.push(SearchHitDto {
+                    asset: self.asset_to_summary(&a),
+                    semantic_score: None,
+                    channels: String::new(),
+                });
+            }
+            let count = hits.len();
+            return Ok(SearchResponseDto {
+                hits,
+                search_model_missing: false,
+                status_message: format!("Found {count} result(s)"),
+            });
+        }
+
+        let cfg = self.config.lock().clone();
+        let mgr = ModelManager::new(self.cache_dir.join("models")).map_err(|e| e.to_string())?;
+        let active_group = engine_group_id(cfg.active_search_engine);
+        let search_model_missing = !mgr.is_group_ready(active_group);
+        let eng = open_embedding_engine(
+            &mgr,
+            cfg.active_search_engine,
+            cfg.default_execution_provider,
+            &cfg.model_ep_overrides,
+            false,
+        )
+        .ok();
+
+        let (idx_opt, qv_opt) = if let Some(ref e) = eng {
+            let d = e.descriptor();
+            let mrl = if d.supports_mrl {
+                Some(cfg.eg2_mrl_dim.as_usize())
+            } else {
+                None
+            };
+            let idx = store
+                .load_vector_index(&d.id.0, &d.revision_tag.0, mrl)
+                .map_err(|err| err.to_string())?;
+            let qv = e.embed_text(q_str).map_err(|err| err.to_string())?;
+            (Some(idx), Some(qv))
+        } else {
+            (None, None)
+        };
+
+        if !self.search_gen.is_current(token) {
+            return Ok(SearchResponseDto {
+                hits: Vec::new(),
+                search_model_missing,
+                status_message: String::new(),
+            });
+        }
+
+        let raw = store
+            .hybrid_search_rrf(
+                q_str,
+                idx_opt.as_ref(),
+                qv_opt.as_deref(),
+                f32::NEG_INFINITY,
+                &filters,
+                100,
+            )
+            .map_err(|e| e.to_string())?;
+
+        let hits: Vec<SearchHitDto> = raw
+            .into_iter()
+            .map(|h| {
+                let mut tags = Vec::new();
+                if h.semantic_score.is_some() {
+                    tags.push("SEM");
+                }
+                if h.ocr_match {
+                    tags.push("OCR");
+                }
+                if h.metadata_match {
+                    tags.push("META");
+                }
+                SearchHitDto {
+                    asset: self.asset_to_summary(&h.asset),
+                    semantic_score: h.semantic_score,
+                    channels: tags.join(" "),
+                }
+            })
+            .collect();
+        let count = hits.len();
+        let msg = if search_model_missing {
+            format!("Found {count} filename/OCR result(s) — download a Smart Search model for semantic search")
+        } else {
+            format!("Found {count} result(s)")
+        };
+        Ok(SearchResponseDto {
+            hits,
+            search_model_missing,
+            status_message: msg,
+        })
+    }
+
+    pub fn list_people(&self) -> Result<Vec<PersonSummary>, String> {
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        let rows = store.list_persons().map_err(|e| e.to_string())?;
+        Ok(rows
+            .into_iter()
+            .map(|p| {
+                let cover_path = store
+                    .get_person_cover(&p.id)
+                    .ok()
+                    .flatten()
+                    .and_then(|c| ensure_face_cover_path(&self.thumb_root, &c))
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                PersonSummary {
+                    id: p.id,
+                    name: p.display_name.unwrap_or_else(|| "Unnamed".into()),
+                    subtitle: format_face_count(p.face_count),
+                    face_count: p.face_count as u32,
+                    is_hidden: p.is_hidden,
+                    cover_path,
+                }
+            })
+            .collect())
+    }
+
+    pub fn list_person_assets(&self, person_id: &str) -> Result<Vec<AssetSummary>, String> {
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        let assets = store
+            .list_person_assets(person_id)
+            .map_err(|e| e.to_string())?;
+        Ok(assets.iter().map(|a| self.asset_to_summary(a)).collect())
+    }
+
+    pub fn rename_person(&self, person_id: &str, name: &str) -> Result<(), String> {
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        let trimmed = name.trim();
+        let opt = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        };
+        store
+            .rename_person(person_id, opt)
+            .map_err(|e| e.to_string())?;
+        self.emit(LumenEvent::RefreshNeeded(RefreshScope::People));
+        Ok(())
+    }
+
+    pub fn set_person_hidden(&self, person_id: &str, hidden: bool) -> Result<(), String> {
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        store
+            .set_person_hidden(person_id, hidden)
+            .map_err(|e| e.to_string())?;
+        self.emit(LumenEvent::RefreshNeeded(RefreshScope::People));
+        Ok(())
+    }
+
+    pub fn delete_person(&self, person_id: &str) -> Result<(), String> {
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        store
+            .delete_person_with_suppressions(person_id)
+            .map_err(|e| e.to_string())?;
+        self.emit(LumenEvent::RefreshNeeded(RefreshScope::People));
+        self.emit_stats();
+        Ok(())
+    }
+
+    pub fn recluster_people(&self) -> Result<String, String> {
+        let mgr = ModelManager::new(self.cache_dir.join("models")).map_err(|e| e.to_string())?;
+        if !mgr.is_group_ready("face-balanced") && !mgr.is_group_ready("face-accurate") {
+            return Err(
+                "No Face Grouping model installed. Download 'Faces Balanced' or 'Faces Accurate' in Models & Setup."
+                    .into(),
+            );
+        }
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        let dag = SmartScanDag::new(Arc::new(AtomicBool::new(false)));
+        let (r, f, u) = dag.run_face_cluster(&store).map_err(|e| e.to_string())?;
+        self.emit(LumenEvent::RefreshNeeded(RefreshScope::People));
+        self.emit_stats();
+        if r == 0 && f == 0 && u == 0 {
+            Ok("No face embeddings stored yet — face detection indexing hasn't run.".into())
+        } else {
+            Ok(format!("Reclustered: resolved={r} fresh={f} unassigned={u}"))
+        }
+    }
+
+    pub fn list_categories(&self) -> Result<Vec<CategorySummary>, String> {
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        let _ = ensure_builtin_categories(&store);
+        let cats = store.list_categories().map_err(|e| e.to_string())?;
+        Ok(cats
+            .into_iter()
+            .map(|c| {
+                let cover_path = store
+                    .list_category_assets(&c.id)
+                    .ok()
+                    .and_then(|v| v.into_iter().next())
+                    .and_then(|(aid, _)| store.get_asset(aid).ok().flatten())
+                    .map(|a| self.asset_to_summary(&a).thumb_path)
+                    .unwrap_or_default();
+                CategorySummary {
+                    id: c.id,
+                    name: c.name,
+                    prompt_terms: c.prompt_terms,
+                    sensitivity: c.sensitivity,
+                    is_custom: c.is_custom,
+                    asset_count: c.asset_count as u32,
+                    cover_path,
+                }
+            })
+            .collect())
+    }
+
+    pub fn list_albums(&self) -> Result<Vec<AlbumSummary>, String> {
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        let albums = store.list_folder_albums().map_err(|e| e.to_string())?;
+        Ok(albums
+            .into_iter()
+            .map(|alb| AlbumSummary {
+                dir_path: alb.dir_path,
+                name: alb.display_name,
+                asset_count: alb.asset_count as u32,
+                cover_path: self.asset_to_summary(&alb.cover_asset).thumb_path,
+            })
+            .collect())
+    }
+
+    pub fn list_collection_assets(&self, id: &str, is_album: bool) -> Result<Vec<AssetSummary>, String> {
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        let assets: Vec<Asset> = if is_album {
+            store.list_assets_in_dir(id).map_err(|e| e.to_string())?
+        } else {
+            store
+                .list_category_assets(id)
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .filter_map(|(aid, _)| store.get_asset(aid).ok().flatten())
+                .collect()
+        };
+        Ok(assets.iter().map(|a| self.asset_to_summary(a)).collect())
+    }
+
+    pub fn save_custom_category(
+        &self,
+        id: Option<String>,
+        name: &str,
+        terms: &str,
+        sensitivity: f32,
+        is_custom: bool,
+    ) -> Result<(), String> {
+        let n = name.trim();
+        let t = terms.trim();
+        if n.is_empty() || t.is_empty() {
+            return Err("Category name and prompt terms are required.".into());
+        }
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        let id_clean = id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        store
+            .upsert_category(id_clean, n, t, sensitivity, is_custom)
+            .map_err(|e| e.to_string())?;
+        self.emit(LumenEvent::Toast(format!("Saved category '{n}'")));
+        self.emit(LumenEvent::RefreshNeeded(RefreshScope::Categories));
+        self.emit_stats();
+        Ok(())
+    }
+
+    pub fn delete_category(&self, name: &str) -> Result<(), String> {
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        store.delete_category(name).map_err(|e| e.to_string())?;
+        self.emit(LumenEvent::Toast(format!("Deleted category '{name}'")));
+        self.emit(LumenEvent::RefreshNeeded(RefreshScope::Categories));
+        self.emit_stats();
+        Ok(())
+    }
+
+    pub fn exclude_from_category(&self, category_id: &str, asset_id: i64) -> Result<(), String> {
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        store
+            .exclude_asset_from_category(category_id, AssetId(asset_id))
+            .map_err(|e| e.to_string())?;
+        self.emit(LumenEvent::RefreshNeeded(RefreshScope::Categories));
+        Ok(())
+    }
+
+    pub fn rescore_categories(&self) -> Result<String, String> {
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        ensure_builtin_categories(&store).map_err(|e| e.to_string())?;
+        let cfg = self.config.lock().clone();
+        let mgr = ModelManager::new(self.cache_dir.join("models")).map_err(|e| e.to_string())?;
+        let active_group = engine_group_id(cfg.active_search_engine);
+        if !mgr.is_group_ready(active_group) {
+            return Err(format!(
+                "Active search model '{active_group}' is not installed. Download it in Models & Setup first."
+            ));
+        }
+        let eng = open_embedding_engine(
+            &mgr,
+            cfg.active_search_engine,
+            cfg.default_execution_provider,
+            &cfg.model_ep_overrides,
+            false,
+        )
+        .map_err(|e| e.to_string())?;
+        let desc = eng.descriptor();
+        let idx = store
+            .load_vector_index(&desc.id.0, &desc.revision_tag.0, None)
+            .map_err(|e| e.to_string())?;
+        if idx.is_empty() {
+            return Err(format!(
+                "No embeddings generated yet for '{}'. Run Embeddings first.",
+                desc.id.0
+            ));
+        }
+        let res = rescore_categories(&store, eng.as_ref(), &idx).map_err(|e| e.to_string())?;
+        self.emit(LumenEvent::RefreshNeeded(RefreshScope::Categories));
+        self.emit_stats();
+        Ok(format!("Rescored {} categories", res.len()))
+    }
+
+    pub fn list_duplicates(&self, near_mode: bool) -> Result<Vec<DuplicateEntry>, String> {
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        if near_mode {
+            let cfg = self.config.lock().clone();
+            let desc = engine_descriptor(cfg.active_search_engine, "cpu");
+            let mrl = if desc.supports_mrl {
+                Some(cfg.eg2_mrl_dim.as_usize())
+            } else {
+                None
+            };
+            if let Ok(idx) = store.load_vector_index(&desc.id.0, &desc.revision_tag.0, mrl) {
+                if let Ok(groups) = store.resolve_near_duplicates(&idx, cfg.near_duplicate_threshold) {
+                    for (gi, g) in groups.into_iter().enumerate() {
+                        let label = format!("Near Group {} (sim ≥ {:.3})", gi + 1, g.min_pair_similarity);
+                        for (i, a) in g.assets.into_iter().enumerate() {
+                            let detail = format!(
+                                "{}×{} • {}",
+                                a.width.unwrap_or(0),
+                                a.height.unwrap_or(0),
+                                format_bytes(a.size_bytes)
+                            );
+                            out.push(DuplicateEntry {
+                                group_index: gi as u32,
+                                group_label: label.clone(),
+                                asset: self.asset_to_summary(&a),
+                                detail,
+                                is_keeper: i == 0,
+                            });
+                        }
+                    }
+                }
+            }
+        } else {
+            let groups = store.find_exact_duplicates().map_err(|e| e.to_string())?;
+            for (gi, g) in groups.into_iter().enumerate() {
+                let label = format!("Group {} ({} reclaim)", gi + 1, format_bytes(g.reclaimable_bytes));
+                for (i, a) in g.assets.into_iter().enumerate() {
+                    let detail = format!("{} • {}", format_bytes(a.size_bytes), a.path.display());
+                    out.push(DuplicateEntry {
+                        group_index: gi as u32,
+                        group_label: label.clone(),
+                        asset: self.asset_to_summary(&a),
+                        detail,
+                        is_keeper: i == 0,
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn list_models(&self) -> Result<Vec<ModelInfo>, String> {
+        let mgr = ModelManager::new(self.cache_dir.join("models")).map_err(|e| e.to_string())?;
+        Ok(mgr
+            .manifest()
+            .groups
+            .iter()
+            .map(|g| {
+                let engine_index = match g.id.as_str() {
+                    "embeddinggemma-2" => 2,
+                    "clip-vit-b32" => 3,
+                    "siglip2-naflex-base-int8" => 4,
+                    _ => -1,
+                };
+                let total_bytes: u64 = g.artifacts.iter().filter_map(|a| a.size_bytes).sum();
+                let size_label = if total_bytes > 0 {
+                    format_bytes(total_bytes)
+                } else {
+                    String::new()
+                };
+                ModelInfo {
+                    id: g.id.clone(),
+                    display_name: g.display_name.clone(),
+                    description: g.description.clone(),
+                    category: g.category.clone(),
+                    revision_tag: g.revision_tag.clone(),
+                    size_label,
+                    installed: mgr.is_group_ready(&g.id),
+                    is_local_only: g.artifacts.iter().all(|a| a.url.is_none()),
+                    engine_index,
+                }
+            })
+            .collect())
+    }
+
+    pub fn download_model(self: &Arc<Self>, group_id: String) {
+        if self
+            .download_running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            self.emit(LumenEvent::Toast(
+                "Another model download is already in progress.".into(),
+            ));
+            return;
+        }
+        let svc = self.clone();
+        svc.emit(LumenEvent::DownloadProgress(DownloadProgressEvent {
+            active: true,
+            progress: 0.0,
+            label: group_id.clone(),
+        }));
+        thread::spawn(move || {
+            let mut last_emit = Instant::now() - Duration::from_secs(1);
+            let res = match ModelManager::new(svc.cache_dir.join("models")) {
+                Ok(mgr) => mgr
+                    .download_group(&group_id, |file, done, total| {
+                        if last_emit.elapsed() >= Duration::from_millis(120)
+                            || total.is_some_and(|t| done >= t)
+                        {
+                            let (cur_mb, tot_mb) = match total {
+                                Some(t) if t > 0 => (
+                                    (done / (1024 * 1024)) as usize,
+                                    (t / (1024 * 1024)).max(1) as usize,
+                                ),
+                                _ => ((done / (1024 * 1024)) as usize, 0),
+                            };
+                            let label = if tot_mb > 0 {
+                                format!("{file} ({cur_mb}/{tot_mb} MB)")
+                            } else {
+                                format!("{file} ({cur_mb} MB)")
+                            };
+                            svc.emit(LumenEvent::DownloadProgress(DownloadProgressEvent {
+                                active: true,
+                                progress: scan_progress_fraction(cur_mb, tot_mb.max(1)),
+                                label,
+                            }));
+                            last_emit = Instant::now();
+                        }
+                    })
+                    .map(|files| format!("Installed {} file(s) for '{group_id}'", files.len()))
+                    .map_err(|e| format!("Download error: {e}")),
+                Err(e) => Err(format!("ModelManager error: {e}")),
+            };
+            svc.download_running.store(false, Ordering::Release);
+            svc.emit(LumenEvent::DownloadProgress(DownloadProgressEvent {
+                active: false,
+                progress: 0.0,
+                label: String::new(),
+            }));
+            match res {
+                Ok(msg) => svc.emit(LumenEvent::Toast(msg)),
+                Err(err) => svc.emit(LumenEvent::Error(err)),
+            }
+            svc.emit(LumenEvent::RefreshNeeded(RefreshScope::Models));
+            svc.emit_stats();
+        });
+    }
+
+    pub fn import_model(&self, group_id: &str, dir: &str) -> Result<String, String> {
+        let mgr = ModelManager::new(self.cache_dir.join("models")).map_err(|e| e.to_string())?;
+        let files = mgr
+            .import_local_group(group_id, Path::new(dir))
+            .map_err(|e| e.to_string())?;
+        self.emit(LumenEvent::RefreshNeeded(RefreshScope::Models));
+        self.emit_stats();
+        Ok(format!("Imported {} verified file(s) for '{group_id}'", files.len()))
+    }
+
+    pub fn remove_model(&self, group_id: &str) -> Result<(), String> {
+        let mgr = ModelManager::new(self.cache_dir.join("models")).map_err(|e| e.to_string())?;
+        mgr.remove_group(group_id).map_err(|e| e.to_string())?;
+        self.emit(LumenEvent::Toast(format!("Removed '{group_id}'")));
+        self.emit(LumenEvent::RefreshNeeded(RefreshScope::Models));
+        self.emit_stats();
+        Ok(())
+    }
+
+    pub fn add_watched_dirs(self: &Arc<Self>, raw_dirs: Vec<String>, trigger_scan: bool) -> Result<Vec<String>, String> {
+        let mut cfg = self.config.lock();
+        let mut added = 0usize;
+        for raw in raw_dirs {
+            let p = PathBuf::from(raw.trim());
+            if !p.is_dir() {
+                continue;
+            }
+            let canon = p.canonicalize().unwrap_or(p);
+            if !cfg.watched_dirs.contains(&canon) {
+                cfg.watched_dirs.push(canon);
+                added += 1;
+            }
+        }
+        if added > 0 {
+            cfg.save(&self.config_path).map_err(|e| e.to_string())?;
+        }
+        let out: Vec<String> = cfg
+            .watched_dirs
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        drop(cfg);
+        if added > 0 {
+            scan::restart_watcher(self.clone());
+            if trigger_scan {
+                scan::start_scan_now(self.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn remove_watched_dir(self: &Arc<Self>, raw: &str) -> Result<Vec<String>, String> {
+        let target = PathBuf::from(raw);
+        let mut cfg = self.config.lock();
+        cfg.watched_dirs.retain(|d| d != &target);
+        cfg.save(&self.config_path).map_err(|e| e.to_string())?;
+        let out: Vec<String> = cfg
+            .watched_dirs
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        drop(cfg);
+        scan::restart_watcher(self.clone());
+        Ok(out)
+    }
+
+    pub fn set_theme_mode(&self, mode_idx: i32) -> Result<(), String> {
+        let mut cfg = self.config.lock();
+        cfg.theme_mode = idx_to_theme(mode_idx);
+        cfg.save(&self.config_path).map_err(|e| e.to_string())
+    }
+
+    pub fn set_engine_config(&self, eng_idx: i32, mrl_idx: i32, ep_idx: i32) -> Result<(), String> {
+        let mut cfg = self.config.lock();
+        cfg.active_search_engine = idx_to_engine(eng_idx);
+        cfg.eg2_mrl_dim = idx_to_mrl(mrl_idx);
+        cfg.default_execution_provider = idx_to_ep(ep_idx);
+        cfg.save(&self.config_path).map_err(|e| e.to_string())?;
+        drop(cfg);
+        self.emit_stats();
+        Ok(())
+    }
+
+    pub fn set_face_model(&self, model_id: &str) -> Result<(), String> {
+        let id = model_id.trim();
+        if id.is_empty() {
+            return Ok(());
+        }
+        let mut cfg = self.config.lock();
+        cfg.active_face_model = id.to_string();
+        cfg.save(&self.config_path).map_err(|e| e.to_string())?;
+        drop(cfg);
+        self.emit_stats();
+        Ok(())
+    }
+
+    pub fn set_auto_scan_config(&self, dto: AutoScanSettingsDto) -> Result<String, String> {
+        let mut cfg = self.config.lock();
+        cfg.auto_scan.run_on_startup = dto.run_on_startup;
+        cfg.auto_scan.embed_enabled = dto.embed_enabled;
+        cfg.auto_scan.face_enabled = dto.face_enabled;
+        cfg.auto_scan.ocr_enabled = dto.ocr_enabled;
+        cfg.auto_scan.max_auto_pending = dto.max_auto_pending as usize;
+        let summary = format_paused_summary(&cfg.auto_scan);
+        cfg.save(&self.config_path).map_err(|e| e.to_string())?;
+        drop(cfg);
+        self.emit(LumenEvent::AutoPausedChanged(summary.clone()));
+        Ok(summary)
+    }
+
+    pub fn save_handover_config(
+        &self,
+        url: &str,
+        secret: &str,
+        hmac: bool,
+        remote_search: bool,
+    ) -> Result<HandoverResultDto, String> {
+        let mut cfg = self.config.lock();
+        let url_s = url.trim().to_string();
+        cfg.handover.server_url = url_s.clone();
+        cfg.handover.access_secret = secret.to_string();
+        cfg.handover.auth_mode = if hmac {
+            HandoverAuthMode::Hmac
+        } else {
+            HandoverAuthMode::Bearer
+        };
+        cfg.handover.remote_search = remote_search;
+        cfg.handover.enabled = !url_s.is_empty();
+        cfg.save(&self.config_path).map_err(|e| e.to_string())?;
+        if url_s.starts_with("http://") {
+            Ok(HandoverResultDto {
+                ok: true,
+                message: "Saved (warning: plain http:// is unencrypted)".into(),
+                kind: 0,
+            })
+        } else {
+            Ok(HandoverResultDto {
+                ok: true,
+                message: "Handover configuration saved".into(),
+                kind: 1,
+            })
+        }
+    }
+
+    pub fn test_handover(self: &Arc<Self>) {
+        let cfg = self.config.lock().handover.clone();
+        let svc = self.clone();
+        thread::spawn(move || {
+            let dto = match HandoverClient::new(cfg) {
+                Ok(client) => match client.test_connection() {
+                    Ok(h) => HandoverResultDto {
+                        ok: true,
+                        message: format!("Connected: status={:?} engines={:?}", h.status, h.engines),
+                        kind: 1,
+                    },
+                    Err(e) => HandoverResultDto {
+                        ok: false,
+                        message: format!("Failed: {e}"),
+                        kind: 2,
+                    },
+                },
+                Err(e) => HandoverResultDto {
+                    ok: false,
+                    message: format!("Config error: {e}"),
+                    kind: 2,
+                },
+            };
+            svc.emit(LumenEvent::HandoverStatus(dto));
+        });
+    }
+}

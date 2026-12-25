@@ -1,0 +1,921 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../services/platform_bridge.dart';
+import '../src/rust/api.dart' as rust;
+
+enum LumenTab { timeline, search, people, categories, duplicates, settings, library }
+
+enum PeopleMode { grid, detail }
+
+enum CategoriesMode { categoriesGrid, collectionDetail, settings, albumsGrid }
+
+class LumenState extends ChangeNotifier {
+  LumenState({required this.platform});
+
+  final PlatformBridge platform;
+  StreamSubscription<rust.FrbEvent>? _eventSub;
+  Timer? _thumbFlushTimer;
+  final Map<int, String> _pendingThumbs = {};
+
+  bool initialized = false;
+  bool mediaPermissionGranted = true;
+  bool useDynamicColor = true;
+
+  // Navigation
+  LumenTab activeTab = LumenTab.timeline;
+  PeopleMode peopleMode = PeopleMode.grid;
+  CategoriesMode categoriesMode = CategoriesMode.categoriesGrid;
+  bool collectionIsAlbum = false;
+
+  // Config & Stats
+  int themeMode = 0; // 0=System, 1=Dark, 2=Light, 3=AMOLED
+  int activeEngineIndex = 2; // 2=EG2, 3=CLIP, 4=SigLIP2 INT8
+  int eg2MrlIndex = 0;
+  int epPrefIndex = 0;
+  String activeFaceModel = 'face-balanced';
+  List<String> watchedDirs = [];
+  String handoverUrl = '';
+  String handoverSecret = '';
+  bool handoverHmac = false;
+  bool handoverRemoteSearch = false;
+  String handoverStatus = '';
+  int handoverStatusKind = 0;
+  bool autoRunOnStartup = true;
+  bool autoEmbedEnabled = true;
+  bool autoFaceEnabled = true;
+  bool autoOcrEnabled = true;
+  int autoMaxPending = 0;
+  String autoPausedSummary = '';
+
+  int totalAssets = 0;
+  int favoriteCount = 0;
+  int duplicateCount = 0;
+  int peopleCount = 0;
+  int categoryCount = 0;
+  String coverageText = '0 / 0 embedded';
+  bool hasActiveEmbeddings = false;
+  bool activeEngineInstalled = false;
+  bool faceModelInstalled = false;
+  bool ocrModelInstalled = false;
+
+  // Progress & banners
+  bool scanActive = false;
+  String scanPhase = '';
+  int scanDone = 0;
+  int scanTotal = 0;
+  double scanProgress = 0;
+  String scanCurrentFile = '';
+  bool downloadActive = false;
+  double downloadProgress = 0;
+  String downloadLabel = '';
+  String watcherStatus = 'Watcher idle';
+  String statusText = 'Ready';
+  String errorBanner = '';
+  String toastText = '';
+
+  // Timeline
+  int timelineFilter = 0; // 0=All, 1=Fav, 2=Photos, 3=Videos
+  int timelineGroupMode = 0; // 0=Day, 1=Month, 2=Flat
+  bool timelineGridMode = true;
+  int timelineGridDensity = 1; // 0=S, 1=M, 2=L
+  int timelineLimit = 500;
+  List<rust.FrbAsset> timelineAssets = [];
+  final Map<int, int> _timelineIndexById = {};
+
+  // Search
+  String searchQuery = '';
+  bool searchFavoritesOnly = false;
+  bool searchHasTextOnly = false;
+  bool searchVideosOnly = false;
+  bool searchGridMode = true;
+  bool searchLoading = false;
+  bool searchHasRun = false;
+  bool searchModelMissing = false;
+  List<rust.FrbSearchHit> searchHits = [];
+
+  // People / Categories / Albums / Duplicates / Models
+  List<rust.FrbPerson> people = [];
+  rust.FrbPerson? activePerson;
+  List<rust.FrbAsset> personAssets = [];
+
+  List<rust.FrbCategory> categories = [];
+  List<rust.FrbAlbum> albums = [];
+  String activeCollectionId = '';
+  String activeCollectionName = '';
+  List<rust.FrbAsset> collectionAssets = [];
+
+  bool dupesNearMode = false;
+  List<rust.FrbDuplicateEntry> duplicates = [];
+
+  List<rust.FrbModelInfo> models = [];
+
+  // Viewer
+  bool viewerOpen = false;
+  List<rust.FrbAsset> viewerList = [];
+  int viewerIndex = 0;
+  rust.FrbViewerDetail? viewerDetail;
+  String viewerFeedback = '';
+  bool viewerFeedbackError = false;
+  Timer? _viewerFeedbackTimer;
+
+  bool get isAndroid => platform.isAndroid;
+
+  String get statsSummary =>
+      '$totalAssets items • $favoriteCount fav • $duplicateCount dup';
+
+  Future<void> init() async {
+    final prefs = await SharedPreferences.getInstance();
+    useDynamicColor = prefs.getBool('use_dynamic_color') ?? true;
+
+    final paths = await platform.getAppPaths();
+    final snap = await rust.initService(
+      dataDir: paths.dataDir,
+      cacheDir: paths.cacheDir,
+      configFile: paths.configFile,
+    );
+    _applyConfig(snap);
+
+    mediaPermissionGranted = await platform.hasMediaPermission();
+    platform.onMediaChanged = () {
+      unawaited(_syncAndroidMediaStoreAndScan(isStartup: false));
+    };
+
+    _eventSub = rust.subscribeEvents().listen(_handleEvent);
+    initialized = true;
+    notifyListeners();
+
+    await refreshAll();
+    if (isAndroid && mediaPermissionGranted) {
+      await _syncAndroidMediaStoreAndScan(isStartup: true);
+    } else {
+      await rust.startBackgroundServices(runAutoScan: !isAndroid);
+    }
+  }
+
+  void _applyConfig(rust.FrbConfigSnapshot s) {
+    watchedDirs = List.of(s.watchedDirs);
+    themeMode = s.themeMode;
+    activeEngineIndex = s.activeEngineIndex;
+    eg2MrlIndex = s.eg2MrlIndex;
+    epPrefIndex = s.epPrefIndex;
+    activeFaceModel = s.activeFaceModel;
+    handoverUrl = s.handoverUrl;
+    handoverSecret = s.handoverSecret;
+    handoverHmac = s.handoverHmac;
+    handoverRemoteSearch = s.handoverRemoteSearch;
+    autoRunOnStartup = s.autoScan.runOnStartup;
+    autoEmbedEnabled = s.autoScan.embedEnabled;
+    autoFaceEnabled = s.autoScan.faceEnabled;
+    autoOcrEnabled = s.autoScan.ocrEnabled;
+    autoMaxPending = s.autoScan.maxAutoPending;
+    autoPausedSummary = s.autoPausedSummary;
+  }
+
+  void _handleEvent(rust.FrbEvent event) {
+    switch (event) {
+      case rust.FrbEvent_StatsChanged(:final field0):
+        _applyStats(field0);
+        notifyListeners();
+      case rust.FrbEvent_ThumbReady(:final assetId, :final path):
+        _pendingThumbs[assetId] = path;
+        _thumbFlushTimer ??= Timer(const Duration(milliseconds: 40), _flushThumbs);
+      case rust.FrbEvent_ScanProgress(:final field0):
+        scanActive = field0.active;
+        scanPhase = field0.phase;
+        scanDone = field0.done;
+        scanTotal = field0.total;
+        scanProgress = field0.progress;
+        scanCurrentFile = field0.currentFile;
+        notifyListeners();
+      case rust.FrbEvent_DownloadProgress(:final field0):
+        downloadActive = field0.active;
+        downloadProgress = field0.progress;
+        downloadLabel = field0.label;
+        notifyListeners();
+      case rust.FrbEvent_WatcherStatus(:final field0):
+        watcherStatus = field0;
+        notifyListeners();
+      case rust.FrbEvent_Status(:final field0):
+        statusText = field0;
+        notifyListeners();
+      case rust.FrbEvent_Toast(:final field0):
+        toastText = field0;
+        statusText = field0;
+        notifyListeners();
+      case rust.FrbEvent_Error(:final field0):
+        errorBanner = field0;
+        statusText = field0;
+        notifyListeners();
+      case rust.FrbEvent_AutoPausedChanged(:final field0):
+        autoPausedSummary = field0;
+        notifyListeners();
+      case rust.FrbEvent_HandoverStatus(:final field0):
+        handoverStatus = field0.message;
+        handoverStatusKind = field0.kind;
+        notifyListeners();
+      case rust.FrbEvent_RefreshNeeded(:final field0):
+        unawaited(_refreshScope(field0));
+    }
+  }
+
+  void _applyStats(rust.FrbLibraryStats s) {
+    totalAssets = s.totalAssets.toInt();
+    favoriteCount = s.favorites.toInt();
+    duplicateCount = s.duplicateGroups.toInt();
+    peopleCount = s.peopleCount.toInt();
+    categoryCount = s.categoryCount.toInt();
+    coverageText = s.coverageText;
+    hasActiveEmbeddings = s.hasActiveEmbeddings;
+    activeEngineInstalled = s.activeEngineInstalled;
+    faceModelInstalled = s.faceModelInstalled;
+    ocrModelInstalled = s.ocrModelInstalled;
+    autoPausedSummary = s.autoPausedSummary;
+  }
+
+  void _flushThumbs() {
+    _thumbFlushTimer = null;
+    if (_pendingThumbs.isEmpty) return;
+    var changed = false;
+    final updates = Map<int, String>.of(_pendingThumbs);
+    _pendingThumbs.clear();
+    for (final entry in updates.entries) {
+      final idx = _timelineIndexById[entry.key];
+      if (idx != null && idx < timelineAssets.length) {
+        final a = timelineAssets[idx];
+        if (a.thumbPath != entry.value) {
+          timelineAssets[idx] = _copyAssetThumb(a, entry.value);
+          changed = true;
+        }
+      }
+      _patchListThumb(personAssets, entry.key, entry.value);
+      _patchListThumb(collectionAssets, entry.key, entry.value);
+    }
+    if (changed) notifyListeners();
+  }
+
+  void _patchListThumb(List<rust.FrbAsset> list, int id, String path) {
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id == id && list[i].thumbPath != path) {
+        list[i] = _copyAssetThumb(list[i], path);
+        break;
+      }
+    }
+  }
+
+  rust.FrbAsset _copyAssetThumb(rust.FrbAsset a, String thumbPath) {
+    return rust.FrbAsset(
+      id: a.id,
+      path: a.path,
+      filename: a.filename,
+      isVideo: a.isVideo,
+      mimeType: a.mimeType,
+      sizeBytes: a.sizeBytes,
+      mtimeMs: a.mtimeMs,
+      capturedAt: a.capturedAt,
+      dateKey: a.dateKey,
+      width: a.width,
+      height: a.height,
+      durationMs: a.durationMs,
+      orientation: a.orientation,
+      sha256: a.sha256,
+      isFavorite: a.isFavorite,
+      isCorrupt: a.isCorrupt,
+      thumbPath: thumbPath,
+    );
+  }
+
+  rust.FrbAsset _copyAssetFav(rust.FrbAsset a, bool isFavorite) {
+    return rust.FrbAsset(
+      id: a.id,
+      path: a.path,
+      filename: a.filename,
+      isVideo: a.isVideo,
+      mimeType: a.mimeType,
+      sizeBytes: a.sizeBytes,
+      mtimeMs: a.mtimeMs,
+      capturedAt: a.capturedAt,
+      dateKey: a.dateKey,
+      width: a.width,
+      height: a.height,
+      durationMs: a.durationMs,
+      orientation: a.orientation,
+      sha256: a.sha256,
+      isFavorite: isFavorite,
+      isCorrupt: a.isCorrupt,
+      thumbPath: a.thumbPath,
+    );
+  }
+
+  Future<void> _refreshScope(rust.FrbRefreshScope scope) async {
+    switch (scope) {
+      case rust.FrbRefreshScope.all:
+        await refreshAll();
+      case rust.FrbRefreshScope.timeline:
+        await refreshTimeline();
+      case rust.FrbRefreshScope.people:
+        people = await rust.listPeople();
+        notifyListeners();
+      case rust.FrbRefreshScope.categories:
+        categories = await rust.listCategories();
+        notifyListeners();
+      case rust.FrbRefreshScope.albums:
+        albums = await rust.listAlbums();
+        notifyListeners();
+      case rust.FrbRefreshScope.duplicates:
+        duplicates = await rust.listDuplicates(nearMode: dupesNearMode);
+        notifyListeners();
+      case rust.FrbRefreshScope.models:
+        models = await rust.listModels();
+        notifyListeners();
+    }
+  }
+
+  Future<void> refreshAll() async {
+    await Future.wait([
+      rust.getLibraryStats().then(_applyStats),
+      refreshTimeline(notify: false),
+      rust.listPeople().then((v) => people = v),
+      rust.listCategories().then((v) => categories = v),
+      rust.listAlbums().then((v) => albums = v),
+      rust.listDuplicates(nearMode: dupesNearMode).then((v) => duplicates = v),
+      rust.listModels().then((v) => models = v),
+    ]);
+    notifyListeners();
+  }
+
+  Future<void> refreshTimeline({bool notify = true}) async {
+    final rows = await rust.listTimeline(
+      filter: timelineFilter,
+      limit: timelineLimit,
+    );
+    timelineAssets = rows;
+    _timelineIndexById
+      ..clear()
+      ..addEntries(
+        List.generate(rows.length, (i) => MapEntry(rows[i].id, i)),
+      );
+    if (notify) notifyListeners();
+  }
+
+  void requestThumbsFor(List<rust.FrbAsset> assets) {
+    final missing = assets
+        .where((a) => a.thumbPath.isEmpty)
+        .map(
+          (a) => rust.FrbThumbRequest(
+            assetId: a.id,
+            path: a.path,
+            sha256: a.sha256,
+            sizeBytes: a.sizeBytes,
+            mtimeMs: a.mtimeMs,
+            isVideo: a.isVideo,
+            orientation: a.orientation,
+            maxEdge: 256,
+          ),
+        )
+        .toList();
+    if (missing.isNotEmpty) {
+      unawaited(rust.requestVisibleThumbs(requests: missing));
+    }
+  }
+
+  Future<void> requestAndroidMediaPermission() async {
+    final granted = await platform.requestMediaPermission();
+    mediaPermissionGranted = granted;
+    notifyListeners();
+    if (granted) {
+      await _syncAndroidMediaStoreAndScan(isStartup: false);
+    }
+  }
+
+  Future<void> _syncAndroidMediaStoreAndScan({required bool isStartup}) async {
+    final dirs = await platform.getPublicMediaDirs();
+    if (dirs.isNotEmpty) {
+      watchedDirs = await rust.addWatchedDirs(dirs: dirs, triggerScan: false);
+    }
+    final entries = await platform.queryMediaStoreAssets();
+    if (entries.isNotEmpty) {
+      await rust.ingestMediastoreEntries(entries: entries);
+    }
+    await refreshTimeline();
+    await rust.runScanAll(isStartup: isStartup);
+  }
+
+  void dismissError() {
+    errorBanner = '';
+    notifyListeners();
+  }
+
+  void clearToast() {
+    toastText = '';
+    notifyListeners();
+  }
+
+  void showToast(String msg) {
+    toastText = msg;
+    notifyListeners();
+  }
+
+  void showError(String msg) {
+    errorBanner = msg;
+    notifyListeners();
+  }
+
+  void setPeopleMode(PeopleMode mode) {
+    peopleMode = mode;
+    notifyListeners();
+  }
+
+  void setCategoriesMode(CategoriesMode mode, {bool? isAlbum}) {
+    if (isAlbum != null) collectionIsAlbum = isAlbum;
+    categoriesMode = mode;
+    activeTab = LumenTab.categories;
+    notifyListeners();
+  }
+
+  void toggleSearchGridMode() {
+    searchGridMode = !searchGridMode;
+    notifyListeners();
+  }
+
+  Future<void> renameActivePerson(rust.FrbPerson p, String name) async {
+    await rust.renamePerson(personId: p.id, name: name);
+    activePerson = rust.FrbPerson(
+      id: p.id,
+      name: name.trim().isEmpty ? 'Unnamed' : name.trim(),
+      subtitle: p.subtitle,
+      faceCount: p.faceCount,
+      isHidden: p.isHidden,
+      coverPath: p.coverPath,
+    );
+    notifyListeners();
+  }
+
+  Future<void> toggleActivePersonHidden(rust.FrbPerson p) async {
+    await rust.setPersonHidden(personId: p.id, hidden: !p.isHidden);
+    activePerson = rust.FrbPerson(
+      id: p.id,
+      name: p.name,
+      subtitle: p.subtitle,
+      faceCount: p.faceCount,
+      isHidden: !p.isHidden,
+      coverPath: p.coverPath,
+    );
+    notifyListeners();
+  }
+
+  Future<void> deleteActivePerson(rust.FrbPerson p) async {
+    await rust.deletePerson(personId: p.id);
+    peopleMode = PeopleMode.grid;
+    activePerson = null;
+    notifyListeners();
+  }
+
+  Future<void> reclusterPeople() async {
+    try {
+      toastText = await rust.reclusterPeople();
+    } catch (e) {
+      errorBanner = '$e';
+    }
+    notifyListeners();
+  }
+
+  Future<void> rescoreCategories() async {
+    try {
+      toastText = await rust.rescoreCategories();
+    } catch (e) {
+      errorBanner = '$e';
+    }
+    notifyListeners();
+  }
+
+  Future<bool> saveCustomCategory({
+    String? id,
+    required String name,
+    required String terms,
+    required double sensitivity,
+    required bool isCustom,
+  }) async {
+    try {
+      await rust.saveCustomCategory(
+        id: id,
+        name: name,
+        terms: terms,
+        sensitivity: sensitivity,
+        isCustom: isCustom,
+      );
+      return true;
+    } catch (e) {
+      errorBanner = '$e';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  // ---- Navigation & Back ----
+
+  void navigate(LumenTab tab) {
+    if (tab == LumenTab.timeline && timelineFilter == 1) {
+      timelineFilter = 0;
+      unawaited(refreshTimeline());
+    }
+    if (tab == LumenTab.people) peopleMode = PeopleMode.grid;
+    if (tab == LumenTab.categories) {
+      collectionIsAlbum = false;
+      categoriesMode = CategoriesMode.categoriesGrid;
+    }
+    activeTab = tab;
+    notifyListeners();
+  }
+
+  /// Returns true if Back was consumed inside the app, false if Android may exit.
+  bool handleBack() {
+    if (viewerOpen) {
+      closeViewer();
+      return true;
+    }
+    if (activeTab == LumenTab.people && peopleMode != PeopleMode.grid) {
+      peopleMode = PeopleMode.grid;
+      notifyListeners();
+      return true;
+    }
+    if (activeTab == LumenTab.categories &&
+        categoriesMode != CategoriesMode.categoriesGrid &&
+        categoriesMode != CategoriesMode.albumsGrid) {
+      categoriesMode = collectionIsAlbum
+          ? CategoriesMode.albumsGrid
+          : CategoriesMode.categoriesGrid;
+      notifyListeners();
+      return true;
+    }
+    if (activeTab == LumenTab.people ||
+        activeTab == LumenTab.categories ||
+        activeTab == LumenTab.duplicates ||
+        activeTab == LumenTab.settings) {
+      activeTab = LumenTab.library;
+      notifyListeners();
+      return true;
+    }
+    if (activeTab == LumenTab.search || activeTab == LumenTab.library) {
+      activeTab = LumenTab.timeline;
+      notifyListeners();
+      return true;
+    }
+    return false;
+  }
+
+  // ---- Timeline actions ----
+
+  Future<void> setTimelineFilter(int filter) async {
+    timelineFilter = filter;
+    await refreshTimeline();
+  }
+
+  void setTimelineGroupMode(int mode) {
+    timelineGroupMode = mode;
+    notifyListeners();
+  }
+
+  void toggleTimelineGridMode() {
+    timelineGridMode = !timelineGridMode;
+    notifyListeners();
+  }
+
+  void setTimelineGridDensity(int d) {
+    timelineGridDensity = d;
+    notifyListeners();
+  }
+
+  Future<void> loadMoreTimeline() async {
+    timelineLimit += 500;
+    await refreshTimeline();
+  }
+
+  // ---- Search ----
+
+  Future<void> runSearch(String query) async {
+    searchQuery = query.trim();
+    searchLoading = true;
+    searchHasRun = true;
+    notifyListeners();
+    try {
+      final resp = await rust.searchHybrid(
+        query: searchQuery,
+        favoritesOnly: searchFavoritesOnly,
+        hasTextOnly: searchHasTextOnly,
+        videosOnly: searchVideosOnly,
+      );
+      searchHits = resp.hits;
+      searchModelMissing = resp.searchModelMissing;
+      statusText = resp.statusMessage;
+    } catch (e) {
+      errorBanner = 'Search error: $e';
+    } finally {
+      searchLoading = false;
+      notifyListeners();
+    }
+  }
+
+  void clearSearch() {
+    searchQuery = '';
+    searchHits = [];
+    searchHasRun = false;
+    searchModelMissing = false;
+    notifyListeners();
+  }
+
+  // ---- Viewer ----
+
+  Future<void> openViewer(List<rust.FrbAsset> list, int index) async {
+    if (list.isEmpty || index < 0 || index >= list.length) return;
+    viewerList = List.of(list);
+    viewerIndex = index;
+    viewerOpen = true;
+    viewerDetail = null;
+    viewerFeedback = '';
+    notifyListeners();
+    await _loadViewerDetail(list[index].id);
+  }
+
+  Future<void> stepViewerTo(int index) async {
+    if (index < 0 || index >= viewerList.length) return;
+    viewerIndex = index;
+    viewerDetail = null;
+    viewerFeedback = '';
+    notifyListeners();
+    await _loadViewerDetail(viewerList[index].id);
+  }
+
+  Future<void> _loadViewerDetail(int id) async {
+    try {
+      final d = await rust.getViewerDetail(assetId: id);
+      if (viewerOpen && viewerIndex < viewerList.length && viewerList[viewerIndex].id == id) {
+        viewerDetail = d;
+        notifyListeners();
+      }
+    } catch (e) {
+      showViewerFeedback('Preview error: $e', error: true);
+    }
+  }
+
+  void closeViewer() {
+    viewerOpen = false;
+    viewerDetail = null;
+    _viewerFeedbackTimer?.cancel();
+    viewerFeedback = '';
+    notifyListeners();
+  }
+
+  void showViewerFeedback(String msg, {bool error = false}) {
+    viewerFeedback = msg;
+    viewerFeedbackError = error;
+    notifyListeners();
+    _viewerFeedbackTimer?.cancel();
+    _viewerFeedbackTimer = Timer(const Duration(milliseconds: 2500), () {
+      viewerFeedback = '';
+      notifyListeners();
+    });
+  }
+
+  Future<void> toggleFavorite(int assetId) async {
+    try {
+      final next = await rust.toggleFavorite(assetId: assetId);
+      final idx = _timelineIndexById[assetId];
+      if (idx != null && idx < timelineAssets.length) {
+        timelineAssets[idx] = _copyAssetFav(timelineAssets[idx], next);
+      }
+      final vIdx = viewerList.indexWhere((a) => a.id == assetId);
+      if (vIdx >= 0) {
+        viewerList[vIdx] = _copyAssetFav(viewerList[vIdx], next);
+      }
+      notifyListeners();
+    } catch (e) {
+      errorBanner = 'Favorite failed: $e';
+      notifyListeners();
+    }
+  }
+
+  Future<void> copyImage(String path) async {
+    try {
+      await platform.copyImageToClipboard(path);
+      showViewerFeedback('Copied image to clipboard');
+    } catch (e) {
+      showViewerFeedback('Copy failed: $e', error: true);
+    }
+  }
+
+  Future<void> shareFile(String path) async {
+    try {
+      await platform.shareFile(path);
+      showViewerFeedback('Opened share sheet');
+    } catch (e) {
+      showViewerFeedback('Share failed: $e', error: true);
+    }
+  }
+
+  Future<void> openExternal(String path) async {
+    try {
+      await platform.openExternal(path);
+    } catch (e) {
+      errorBanner = 'Open failed: $e';
+      notifyListeners();
+    }
+  }
+
+  Future<void> trashAsset(rust.FrbAsset asset) async {
+    try {
+      final ok = await platform.moveToTrash(asset.path);
+      if (!ok) {
+        errorBanner = 'Could not move file to Trash';
+        notifyListeners();
+        return;
+      }
+      await rust.removeAssetRecord(path: asset.path);
+      if (viewerOpen) closeViewer();
+      toastText = 'Moved ${asset.filename} to Trash';
+      await refreshAll();
+    } catch (e) {
+      errorBanner = 'Trash error: $e';
+      notifyListeners();
+    }
+  }
+
+  // ---- People / Categories / Albums / Duplicates ----
+
+  Future<void> openPerson(rust.FrbPerson p) async {
+    activePerson = p;
+    peopleMode = PeopleMode.detail;
+    personAssets = await rust.listPersonAssets(personId: p.id);
+    activeTab = LumenTab.people;
+    notifyListeners();
+    requestThumbsFor(personAssets);
+  }
+
+  Future<void> openCategory(rust.FrbCategory c) async {
+    collectionIsAlbum = false;
+    activeCollectionId = c.id;
+    activeCollectionName = c.name;
+    categoriesMode = CategoriesMode.collectionDetail;
+    collectionAssets = await rust.listCollectionAssets(id: c.id, isAlbum: false);
+    activeTab = LumenTab.categories;
+    notifyListeners();
+    requestThumbsFor(collectionAssets);
+  }
+
+  Future<void> openAlbum(rust.FrbAlbum a) async {
+    collectionIsAlbum = true;
+    activeCollectionId = a.dirPath;
+    activeCollectionName = a.name;
+    categoriesMode = CategoriesMode.collectionDetail;
+    collectionAssets = await rust.listCollectionAssets(id: a.dirPath, isAlbum: true);
+    activeTab = LumenTab.categories;
+    notifyListeners();
+    requestThumbsFor(collectionAssets);
+  }
+
+  Future<void> excludeFromCurrentCategory(int assetId) async {
+    if (collectionIsAlbum || activeCollectionId.isEmpty) return;
+    await rust.excludeFromCategory(
+      categoryId: activeCollectionId,
+      assetId: assetId,
+    );
+    if (viewerOpen) closeViewer();
+    collectionAssets = await rust.listCollectionAssets(
+      id: activeCollectionId,
+      isAlbum: false,
+    );
+    toastText = "Removed from '$activeCollectionName' (excluded)";
+    notifyListeners();
+  }
+
+  Future<void> setDupesNearMode(bool near) async {
+    dupesNearMode = near;
+    duplicates = await rust.listDuplicates(nearMode: near);
+    notifyListeners();
+  }
+
+  // ---- Settings / Models / Scanning ----
+
+  Future<void> setThemeMode(int mode) async {
+    themeMode = mode;
+    notifyListeners();
+    await rust.setThemeMode(modeIdx: mode);
+  }
+
+  Future<void> setUseDynamicColor(bool value) async {
+    useDynamicColor = value;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('use_dynamic_color', value);
+  }
+
+  Future<void> setEngineConfig(int eng, int mrl, int ep) async {
+    activeEngineIndex = eng;
+    eg2MrlIndex = mrl;
+    epPrefIndex = ep;
+    notifyListeners();
+    await rust.setEngineConfig(engIdx: eng, mrlIdx: mrl, epIdx: ep);
+  }
+
+  Future<void> setFaceModel(String id) async {
+    activeFaceModel = id;
+    notifyListeners();
+    await rust.setFaceModel(modelId: id);
+  }
+
+  Future<void> setAutoScanConfig({
+    required bool runOnStartup,
+    required bool embedEnabled,
+    required bool faceEnabled,
+    required bool ocrEnabled,
+    required int maxPending,
+  }) async {
+    autoRunOnStartup = runOnStartup;
+    autoEmbedEnabled = embedEnabled;
+    autoFaceEnabled = faceEnabled;
+    autoOcrEnabled = ocrEnabled;
+    autoMaxPending = maxPending;
+    notifyListeners();
+    autoPausedSummary = await rust.setAutoScanConfig(
+      settings: rust.FrbAutoScanSettings(
+        runOnStartup: runOnStartup,
+        embedEnabled: embedEnabled,
+        faceEnabled: faceEnabled,
+        ocrEnabled: ocrEnabled,
+        maxAutoPending: maxPending,
+      ),
+    );
+    notifyListeners();
+  }
+
+  Future<void> addWatchedDir(String dir) async {
+    if (dir.trim().isEmpty) return;
+    watchedDirs = await rust.addWatchedDirs(dirs: [dir.trim()], triggerScan: true);
+    notifyListeners();
+  }
+
+  Future<void> browseAndAddFolder() async {
+    final picked = await platform.pickFolder();
+    if (picked != null) {
+      await addWatchedDir(picked);
+    }
+  }
+
+  Future<void> removeWatchedDir(String dir) async {
+    watchedDirs = await rust.removeWatchedDir(dir: dir);
+    notifyListeners();
+  }
+
+  Future<void> runScanAll() => rust.runScanAll(isStartup: false);
+  Future<void> runScanNow() => rust.runScanNow();
+  Future<void> runPipeline(rust.FrbPipelineKind kind) => rust.runPipeline(kind: kind);
+  Future<void> cancelScan() => rust.cancelScan();
+  Future<void> downloadModel(String id) => rust.downloadModel(groupId: id);
+
+  Future<void> importModel(String id) async {
+    final dir = await platform.pickFolder();
+    if (dir == null) return;
+    try {
+      toastText = await rust.importModel(groupId: id, dir: dir);
+      models = await rust.listModels();
+    } catch (e) {
+      errorBanner = 'Import error: $e';
+    }
+    notifyListeners();
+  }
+
+  Future<void> removeModel(String id) async {
+    await rust.removeModel(groupId: id);
+    models = await rust.listModels();
+    notifyListeners();
+  }
+
+  Future<void> saveHandover(String url, String secret, bool hmac, bool remoteSearch) async {
+    handoverUrl = url;
+    handoverSecret = secret;
+    handoverHmac = hmac;
+    handoverRemoteSearch = remoteSearch;
+    final res = await rust.saveHandoverConfig(
+      url: url,
+      secret: secret,
+      hmac: hmac,
+      remoteSearch: remoteSearch,
+    );
+    handoverStatus = res.message;
+    handoverStatusKind = res.kind;
+    notifyListeners();
+  }
+
+  Future<void> testHandover() => rust.testHandover();
+
+  @override
+  void dispose() {
+    _eventSub?.cancel();
+    _thumbFlushTimer?.cancel();
+    _viewerFeedbackTimer?.cancel();
+    unawaited(rust.shutdownService());
+    super.dispose();
+  }
+}

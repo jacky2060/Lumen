@@ -1,0 +1,361 @@
+package io.lumen.lumen_app
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ContentUris
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.database.ContentObserver
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
+import java.io.File
+
+class MainActivity : FlutterActivity() {
+    companion object {
+        private const val CHANNEL = "io.lumen.app/platform"
+        private const val REQ_TRASH_CONFIRM = 1003
+
+        init {
+            // Load ONNX Runtime (CPU + XNNPACK) before Rust's load-dynamic lookup.
+            try {
+                System.loadLibrary("onnxruntime")
+            } catch (_: UnsatisfiedLinkError) {
+            }
+            try {
+                System.loadLibrary("lumen_ffi")
+            } catch (_: UnsatisfiedLinkError) {
+            }
+        }
+    }
+
+    private external fun nativeInitHooks()
+    private var mediaObserver: ContentObserver? = null
+    private var platformChannel: MethodChannel? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        try {
+            nativeInitHooks()
+        } catch (_: UnsatisfiedLinkError) {
+        }
+    }
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+        platformChannel = ch
+        ch.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getAppPaths" -> {
+                    val data = filesDir.absolutePath
+                    val cache = cacheDir.absolutePath
+                    result.success(
+                        mapOf(
+                            "dataDir" to data,
+                            "cacheDir" to cache,
+                            "configFile" to File(data, "config.toml").absolutePath,
+                        )
+                    )
+                }
+                "hasMediaPermission" -> result.success(hasMediaPermission())
+                "getPublicMediaDirs" -> result.success(getPublicMediaDirs())
+                "queryMediaStoreAssets" -> {
+                    Thread {
+                        val entries = queryMediaStoreAssets()
+                        runOnUiThread { result.success(entries) }
+                    }.start()
+                }
+                "copyImageToClipboard" -> {
+                    val path = call.argument<String>("path")
+                    if (path == null) result.error("ARG", "Missing path", null)
+                    else {
+                        try {
+                            copyImageToClipboard(path)
+                            result.success(true)
+                        } catch (e: Throwable) {
+                            result.error("COPY", e.message, null)
+                        }
+                    }
+                }
+                "openExternal" -> {
+                    val path = call.argument<String>("path")
+                    if (path == null) result.error("ARG", "Missing path", null)
+                    else {
+                        try {
+                            openExternal(path)
+                            result.success(true)
+                        } catch (e: Throwable) {
+                            result.error("OPEN", e.message, null)
+                        }
+                    }
+                }
+                "moveToTrash" -> {
+                    val path = call.argument<String>("path")
+                    if (path == null) result.error("ARG", "Missing path", null)
+                    else result.success(trashFile(path))
+                }
+                else -> result.notImplemented()
+            }
+        }
+        registerMediaObserver()
+    }
+
+    override fun onDestroy() {
+        mediaObserver?.let { contentResolver.unregisterContentObserver(it) }
+        mediaObserver = null
+        super.onDestroy()
+    }
+
+    private fun hasMediaPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
+                checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED ||
+                checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
+                checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+        } else {
+            checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun registerMediaObserver() {
+        if (mediaObserver != null) return
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                if (hasMediaPermission()) {
+                    platformChannel?.invokeMethod("onMediaChanged", null)
+                }
+            }
+        }
+        mediaObserver = observer
+        contentResolver.registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, observer)
+        contentResolver.registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, observer)
+    }
+
+    private fun getPublicMediaDirs(): List<String> {
+        val candidates = listOf(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM),
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+        )
+        return candidates.filter { it.exists() }.map { it.absolutePath }
+    }
+
+    private fun queryMediaStoreAssets(): List<Map<String, Any?>> {
+        val out = ArrayList<Map<String, Any?>>()
+        if (!hasMediaPermission()) return out
+
+        val collections = listOf(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI to false,
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI to true,
+        )
+        val projection = arrayOf(
+            MediaStore.MediaColumns.DATA,
+            MediaStore.MediaColumns.MIME_TYPE,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_MODIFIED,
+            MediaStore.MediaColumns.DATE_TAKEN,
+            MediaStore.MediaColumns.WIDTH,
+            MediaStore.MediaColumns.HEIGHT,
+            MediaStore.MediaColumns.DURATION,
+            MediaStore.MediaColumns.ORIENTATION,
+        )
+
+        for ((uri, isVideo) in collections) {
+            try {
+                contentResolver.query(
+                    uri,
+                    projection,
+                    null,
+                    null,
+                    "${MediaStore.MediaColumns.DATE_MODIFIED} DESC",
+                )?.use { c ->
+                    val idxData = c.getColumnIndex(MediaStore.MediaColumns.DATA)
+                    val idxMime = c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                    val idxSize = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                    val idxMod = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                    val idxTaken = c.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN)
+                    val idxW = c.getColumnIndex(MediaStore.MediaColumns.WIDTH)
+                    val idxH = c.getColumnIndex(MediaStore.MediaColumns.HEIGHT)
+                    val idxDur = c.getColumnIndex(MediaStore.MediaColumns.DURATION)
+                    val idxOri = c.getColumnIndex(MediaStore.MediaColumns.ORIENTATION)
+                    while (c.moveToNext()) {
+                        val path = if (idxData >= 0) c.getString(idxData) else null
+                        if (path.isNullOrBlank()) continue
+                        val mime = (if (idxMime >= 0) c.getString(idxMime) else null)
+                            ?: if (isVideo) "video/mp4" else "image/jpeg"
+                        val size = if (idxSize >= 0) c.getLong(idxSize).coerceAtLeast(0) else 0L
+                        val modSec = if (idxMod >= 0) c.getLong(idxMod) else 0L
+                        val takenMs = if (idxTaken >= 0 && !c.isNull(idxTaken)) c.getLong(idxTaken) else 0L
+                        val w = if (idxW >= 0 && !c.isNull(idxW)) c.getInt(idxW) else null
+                        val h = if (idxH >= 0 && !c.isNull(idxH)) c.getInt(idxH) else null
+                        val dur = if (idxDur >= 0 && !c.isNull(idxDur)) c.getLong(idxDur) else null
+                        val ori = if (idxOri >= 0 && !c.isNull(idxOri)) c.getInt(idxOri) else null
+                        out.add(
+                            mapOf(
+                                "path" to path,
+                                "mimeType" to mime,
+                                "sizeBytes" to size,
+                                "mtimeMs" to (modSec * 1000L),
+                                "capturedAt" to if (takenMs > 0L) takenMs / 1000L else null,
+                                "width" to if (w != null && w > 0) w else null,
+                                "height" to if (h != null && h > 0) h else null,
+                                "durationMs" to if (dur != null && dur > 0L) dur else null,
+                                "orientation" to if (ori != null && ori > 0) ori else null,
+                            )
+                        )
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return out
+    }
+
+    private fun contentUriForFile(path: String): Uri =
+        FileProvider.getUriForFile(this, "$packageName.fileprovider", File(path))
+
+    private fun mimeForFile(path: String): String {
+        val ext = File(path).extension.lowercase()
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "image/*"
+    }
+
+    private fun copyImageToClipboard(path: String) {
+        val uri = contentUriForFile(path)
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newUri(contentResolver, "image", uri))
+    }
+
+    private fun openExternal(path: String) {
+        val uri = contentUriForFile(path)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mimeForFile(path))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(intent)
+    }
+
+    private fun trashFile(path: String): Boolean {
+        val uri = queryMediaStoreUri(path)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && uri != null) {
+            val pi = MediaStore.createTrashRequest(contentResolver, listOf(uri), true)
+            startIntentSenderForResult(pi.intentSender, REQ_TRASH_CONFIRM, null, 0, 0, 0)
+            return true
+        }
+        return if (uri != null) contentResolver.delete(uri, null, null) > 0 else File(path).delete()
+    }
+
+    private fun queryMediaStoreUri(path: String): Uri? {
+        val collections = listOf(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+        )
+        for (collection in collections) {
+            contentResolver.query(
+                collection,
+                arrayOf(MediaStore.MediaColumns._ID),
+                "${MediaStore.MediaColumns.DATA} = ?",
+                arrayOf(path),
+                null,
+            )?.use {
+                if (it.moveToFirst()) return ContentUris.withAppendedId(collection, it.getLong(0))
+            }
+        }
+        return null
+    }
+
+    // ---- Called from Rust JNI hooks (crates/lumen-ffi/src/android_hooks.rs) ----
+
+    @Suppress("unused")
+    fun probeVideo(path: String): IntArray? {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(path)
+            val w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val dur = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toIntOrNull() ?: 0
+            val rot = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            intArrayOf(w, h, dur, rot)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            mmr.release()
+        }
+    }
+
+    @Suppress("unused")
+    fun extractVideoFramePng(path: String, timeUs: Long, maxEdge: Int): ByteArray? {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(path)
+            val bmp = mmr.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: mmr.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: return null
+            encodePng(scaleBitmap(bmp, maxEdge))
+        } catch (_: Throwable) {
+            null
+        } finally {
+            mmr.release()
+        }
+    }
+
+    @Suppress("unused")
+    fun loadOsThumbnailPng(path: String, maxEdge: Int): ByteArray? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val uri = queryMediaStoreUri(path) ?: return null
+        return try {
+            val size = android.util.Size(maxEdge.coerceAtLeast(64), maxEdge.coerceAtLeast(64))
+            encodePng(contentResolver.loadThumbnail(uri, size, null))
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    @Suppress("unused")
+    fun decodeImageFallbackPng(path: String): ByteArray? {
+        return try {
+            val source = ImageDecoder.createSource(File(path))
+            val bmp = ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+            encodePng(bmp)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun scaleBitmap(src: Bitmap, maxEdge: Int): Bitmap {
+        val longest = maxOf(src.width, src.height)
+        if (maxEdge <= 0 || longest <= maxEdge) return src
+        val ratio = maxEdge.toFloat() / longest.toFloat()
+        return Bitmap.createScaledBitmap(
+            src,
+            (src.width * ratio).toInt().coerceAtLeast(1),
+            (src.height * ratio).toInt().coerceAtLeast(1),
+            true,
+        )
+    }
+
+    private fun encodePng(bmp: Bitmap): ByteArray {
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+        return out.toByteArray()
+    }
+}

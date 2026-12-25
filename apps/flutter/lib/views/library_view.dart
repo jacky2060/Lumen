@@ -1,0 +1,333 @@
+import 'dart:io';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
+
+import '../state/lumen_state.dart';
+
+class LibraryView extends StatelessWidget {
+  const LibraryView({
+    super.key,
+    required this.isCompact,
+    required this.bottomClearance,
+  });
+
+  final bool isCompact;
+  final double bottomClearance;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.watch<LumenState>();
+    final scheme = Theme.of(context).colorScheme;
+    final pad = isCompact ? 10.0 : 18.0;
+
+    return ListView(
+      key: const PageStorageKey('library_scroll'),
+      padding: EdgeInsets.fromLTRB(pad, 12, pad, bottomClearance),
+      children: [
+        Text(
+          'Library',
+          style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 12),
+        // Shortcut tiles
+        GridView.count(
+          crossAxisCount: isCompact ? 2 : 4,
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          mainAxisSpacing: 10,
+          crossAxisSpacing: 10,
+          childAspectRatio: isCompact ? 1.5 : 1.75,
+          children: [
+            _ShortcutTile(
+              icon: Icons.favorite_rounded,
+              title: 'Favorites',
+              subtitle: '${s.favoriteCount} items',
+              onTap: () {
+                s.setTimelineFilter(1);
+                s.navigate(LumenTab.timeline);
+              },
+            ),
+            _ShortcutTile(
+              icon: Icons.content_copy_rounded,
+              title: 'Duplicates',
+              subtitle: '${s.duplicateCount} groups',
+              onTap: () => s.navigate(LumenTab.duplicates),
+            ),
+            _ShortcutTile(
+              icon: Icons.auto_awesome_outlined,
+              title: 'Smart Index',
+              subtitle: s.coverageText,
+              onTap: () => s.navigate(LumenTab.settings),
+            ),
+            _ShortcutTile(
+              icon: Icons.tune_rounded,
+              title: 'Models & Setup',
+              subtitle: s.watcherStatus,
+              onTap: () => s.navigate(LumenTab.settings),
+            ),
+          ],
+        ),
+        const SizedBox(height: 20),
+
+        // Categories strip
+        _SectionHeader(
+          title: 'Categories',
+          count: s.categories.length,
+          onSeeAll: () => s.setCategoriesMode(CategoriesMode.categoriesGrid, isAlbum: false),
+        ),
+        const SizedBox(height: 8),
+        if (s.categories.isEmpty)
+          Text(
+            'No categories yet.',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+          )
+        else
+          SizedBox(
+            height: 132,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: s.categories.length.clamp(0, 12),
+              separatorBuilder: (_, _) => const SizedBox(width: 10),
+              itemBuilder: (context, i) {
+                final c = s.categories[i];
+                return _PreviewCard(
+                  title: c.name,
+                  subtitle: '${c.assetCount} items',
+                  coverPath: c.coverPath,
+                  onTap: () => s.openCategory(c),
+                );
+              },
+            ),
+          ),
+
+        const SizedBox(height: 20),
+
+        // Folder Albums strip
+        _SectionHeader(
+          title: 'Albums',
+          count: s.albums.length,
+          onSeeAll: () => s.setCategoriesMode(CategoriesMode.albumsGrid, isAlbum: true),
+        ),
+        const SizedBox(height: 8),
+        if (s.albums.isEmpty)
+          Text(
+            'No folder albums yet.',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+          )
+        else
+          SizedBox(
+            height: 132,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: s.albums.length.clamp(0, 12),
+              separatorBuilder: (_, _) => const SizedBox(width: 10),
+              itemBuilder: (context, i) {
+                final a = s.albums[i];
+                return _PreviewCard(
+                  title: a.name,
+                  subtitle: '${a.assetCount} items',
+                  coverPath: a.coverPath,
+                  onTap: () => s.openAlbum(a),
+                );
+              },
+            ),
+          ),
+
+        const SizedBox(height: 20),
+
+        // People circular strip
+        _SectionHeader(
+          title: 'People',
+          count: s.people.length,
+          onSeeAll: () {
+            s.peopleMode = PeopleMode.grid;
+            s.navigate(LumenTab.people);
+          },
+        ),
+        const SizedBox(height: 8),
+        if (s.people.isEmpty)
+          Text(
+            s.faceModelInstalled
+                ? 'Run Face Grouping scan to discover people.'
+                : 'Download a Face Grouping model in Models & Setup.',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+          )
+        else
+          SizedBox(
+            height: 112,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: s.people.length.clamp(0, 16),
+              separatorBuilder: (_, _) => const SizedBox(width: 12),
+              itemBuilder: (context, i) {
+                final p = s.people[i];
+                return InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () => s.openPerson(p),
+                  child: SizedBox(
+                    width: 78,
+                    child: Column(
+                      children: [
+                        CircleAvatar(
+                          radius: 34,
+                          backgroundColor: scheme.surfaceContainerHigh,
+                          backgroundImage: p.coverPath.isNotEmpty ? FileImage(File(p.coverPath)) : null,
+                          child: p.coverPath.isEmpty
+                              ? Icon(Icons.person_rounded, color: scheme.onSurfaceVariant)
+                              : null,
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          p.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.labelMedium,
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _SectionHeader extends StatelessWidget {
+  const _SectionHeader({required this.title, required this.count, required this.onSeeAll});
+  final String title;
+  final int count;
+  final VoidCallback onSeeAll;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Text(
+          title,
+          style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(width: 6),
+        Text(
+          '$count',
+          style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+        ),
+        const Spacer(),
+        TextButton(onPressed: onSeeAll, child: const Text('See All')),
+      ],
+    );
+  }
+}
+
+class _ShortcutTile extends StatelessWidget {
+  const _ShortcutTile({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      color: scheme.surfaceContainer,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Icon(icon, color: scheme.primary),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PreviewCard extends StatelessWidget {
+  const _PreviewCard({
+    required this.title,
+    required this.subtitle,
+    required this.coverPath,
+    required this.onTap,
+  });
+
+  final String title;
+  final String subtitle;
+  final String coverPath;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return SizedBox(
+      width: 112,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: onTap,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(14),
+              child: Container(
+                height: 88,
+                width: 112,
+                color: scheme.surfaceContainerHigh,
+                child: coverPath.isNotEmpty
+                    ? Image.file(File(coverPath), fit: BoxFit.cover, cacheWidth: 256)
+                    : Icon(Icons.photo_library_outlined, color: scheme.onSurfaceVariant),
+              ),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w600),
+            ),
+            Text(
+              subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

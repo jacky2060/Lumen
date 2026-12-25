@@ -1,0 +1,36 @@
+[package]
+name = "lumen-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "lumen_ffi"
+crate-type = ["cdylib", "staticlib"]
+
+[features]
+default = ["desktop"]
+desktop = ["lumen-ml-ort/webgpu"]
+android = ["lumen-ml-ort/xnnpack", "lumen-ml-ort/load-dynamic"]
+
+[dependencies]
+flutter_rust_bridge = "=2.13.0"
+lumen-core.workspace = true
+lumen-media.workspace = true
+lumen-ml-ort = { path = "../lumen-ml-ort", default-features = false }
+lumen-service.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+arboard.workspace = true
+image.workspace = true
+rfd.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+image.workspace = true
+jni = "0.21"

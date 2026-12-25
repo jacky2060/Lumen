@@ -1,0 +1,454 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
+
+import '../state/lumen_state.dart';
+import '../theme/lumen_theme.dart';
+import '../views/categories_view.dart';
+import '../views/duplicates_view.dart';
+import '../views/library_view.dart';
+import '../views/people_view.dart';
+import '../views/search_view.dart';
+import '../views/settings_view.dart';
+import '../views/timeline_view.dart';
+import '../views/viewer_overlay.dart';
+
+class AdaptiveShell extends StatelessWidget {
+  const AdaptiveShell({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.watch<LumenState>();
+
+    if (!s.initialized) {
+      return const Scaffold(
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        final handled = s.handleBack();
+        if (!handled) {
+          SystemNavigator.pop();
+        }
+      },
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth;
+          final isCompact = width < AppBreakpoints.compactMax;
+          final isExpanded = width >= AppBreakpoints.mediumMax;
+          final bottomClearance = isCompact ? 96.0 : 18.0;
+
+          final content = switch (s.activeTab) {
+            LumenTab.timeline => TimelineView(isCompact: isCompact, bottomClearance: bottomClearance),
+            LumenTab.search => SearchView(isCompact: isCompact, bottomClearance: bottomClearance),
+            LumenTab.people => PeopleView(isCompact: isCompact, bottomClearance: bottomClearance),
+            LumenTab.categories => CategoriesView(isCompact: isCompact, bottomClearance: bottomClearance),
+            LumenTab.duplicates => DuplicatesView(isCompact: isCompact, bottomClearance: bottomClearance),
+            LumenTab.settings => SettingsView(isCompact: isCompact, bottomClearance: bottomClearance),
+            LumenTab.library => LibraryView(isCompact: isCompact, bottomClearance: bottomClearance),
+          };
+
+          return Scaffold(
+            body: Stack(
+              children: [
+                SafeArea(
+                  child: Row(
+                    children: [
+                      if (!isCompact)
+                        _Rail(
+                          expanded: isExpanded,
+                          state: s,
+                        ),
+                      Expanded(
+                        child: Column(
+                          children: [
+                            if (s.errorBanner.isNotEmpty)
+                              _ErrorBanner(message: s.errorBanner, onDismiss: s.dismissError),
+                            if (!isExpanded && s.downloadActive)
+                              _ProgressStrip(
+                                title: 'Downloading',
+                                progress: s.downloadProgress,
+                                subtitle: s.downloadLabel,
+                              ),
+                            if (!isExpanded && s.scanActive)
+                              _ProgressStrip(
+                                title: s.scanTotal > 0 ? '${s.scanPhase} (${s.scanDone}/${s.scanTotal})' : s.scanPhase,
+                                progress: s.scanProgress,
+                                subtitle: s.scanCurrentFile,
+                                onCancel: s.cancelScan,
+                              ),
+                            if (!isExpanded && s.toastText.isNotEmpty && s.errorBanner.isEmpty)
+                              _ToastBanner(message: s.toastText, onDismiss: s.clearToast),
+                            Expanded(child: content),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                // Compact floating bottom pill + detached circular Search FAB
+                if (isCompact && !s.viewerOpen)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 14,
+                    child: SafeArea(
+                      top: false,
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          _FloatingNavPill(
+                            activeTab: s.activeTab,
+                            onSelect: s.navigate,
+                          ),
+                          const SizedBox(width: 12),
+                          FloatingActionButton(
+                            tooltip: 'Search',
+                            shape: const CircleBorder(),
+                            onPressed: () => s.navigate(LumenTab.search),
+                            child: const Icon(Icons.search_rounded),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+
+                // Full-screen Viewer overlay
+                if (s.viewerOpen) const Positioned.fill(child: ViewerOverlay()),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _FloatingNavPill extends StatelessWidget {
+  const _FloatingNavPill({required this.activeTab, required this.onSelect});
+
+  final LumenTab activeTab;
+  final ValueChanged<LumenTab> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final inPhotos = activeTab == LumenTab.timeline;
+    final inLibrary = !inPhotos && activeTab != LumenTab.search;
+
+    return Container(
+      height: 56,
+      padding: const EdgeInsets.all(5),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh.withValues(alpha: 0.96),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.45)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.22),
+            blurRadius: 16,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _PillItem(
+            selected: inPhotos,
+            icon: Icons.photo_outlined,
+            tooltip: 'Photos',
+            onTap: () => onSelect(LumenTab.timeline),
+          ),
+          const SizedBox(width: 4),
+          _PillItem(
+            selected: inLibrary,
+            icon: Icons.grid_view_rounded,
+            tooltip: 'Library',
+            onTap: () => onSelect(LumenTab.library),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PillItem extends StatelessWidget {
+  const _PillItem({
+    required this.selected,
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  final bool selected;
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          width: 72,
+          height: 46,
+          decoration: BoxDecoration(
+            color: selected ? scheme.secondaryContainer : Colors.transparent,
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Icon(
+            icon,
+            color: selected ? scheme.onSecondaryContainer : scheme.onSurfaceVariant,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Rail extends StatelessWidget {
+  const _Rail({required this.expanded, required this.state});
+
+  final bool expanded;
+  final LumenState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    const tabs = [
+      (LumenTab.timeline, Icons.photo_outlined, 'Photos'),
+      (LumenTab.search, Icons.search_rounded, 'Search'),
+      (LumenTab.library, Icons.grid_view_rounded, 'Library'),
+      (LumenTab.people, Icons.people_outline_rounded, 'People'),
+      (LumenTab.categories, Icons.category_outlined, 'Categories'),
+      (LumenTab.duplicates, Icons.content_copy_rounded, 'Duplicates'),
+      (LumenTab.settings, Icons.tune_rounded, 'Models & Setup'),
+    ];
+    final selectedIdx = tabs.indexWhere((t) => t.$1 == state.activeTab).clamp(0, tabs.length - 1);
+
+    return Container(
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        border: Border(right: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.4))),
+      ),
+      width: expanded ? AppBreakpoints.railExpandedWidth : AppBreakpoints.railMediumWidth,
+      child: Column(
+        children: [
+          Padding(
+            padding: EdgeInsets.fromLTRB(expanded ? 16 : 8, 16, expanded ? 16 : 8, 8),
+            child: expanded
+                ? Row(
+                    children: [
+                      Icon(Icons.auto_awesome_rounded, color: scheme.primary),
+                      const SizedBox(width: 8),
+                      Text('Lumen', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
+                    ],
+                  )
+                : Icon(Icons.auto_awesome_rounded, color: scheme.primary),
+          ),
+          Expanded(
+            child: NavigationRail(
+              backgroundColor: Colors.transparent,
+              extended: expanded,
+              selectedIndex: selectedIdx,
+              onDestinationSelected: (i) => state.navigate(tabs[i].$1),
+              destinations: [
+                for (final t in tabs)
+                  NavigationRailDestination(
+                    icon: Icon(t.$2),
+                    label: Text(t.$3),
+                  ),
+              ],
+            ),
+          ),
+          if (expanded) ...[
+            if (state.downloadActive)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                child: _ProgressStrip(
+                  title: 'Downloading',
+                  progress: state.downloadProgress,
+                  subtitle: state.downloadLabel,
+                ),
+              ),
+            if (state.scanActive)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                child: _ProgressStrip(
+                  title: state.scanTotal > 0
+                      ? '${state.scanPhase} (${state.scanDone}/${state.scanTotal})'
+                      : state.scanPhase,
+                  progress: state.scanProgress,
+                  subtitle: state.scanCurrentFile,
+                  onCancel: state.cancelScan,
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  FilledButton.tonalIcon(
+                    icon: const Icon(Icons.radar_rounded, size: 18),
+                    label: const Text('Scan All'),
+                    onPressed: state.scanActive ? null : state.runScanAll,
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    state.statsSummary,
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                  Text(
+                    state.watcherStatus,
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ),
+          ] else
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: IconButton.filledTonal(
+                tooltip: 'Scan All',
+                icon: const Icon(Icons.radar_rounded),
+                onPressed: state.scanActive ? null : state.runScanAll,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ErrorBanner extends StatelessWidget {
+  const _ErrorBanner({required this.message, required this.onDismiss});
+  final String message;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: scheme.errorContainer,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.error_outline_rounded, size: 18, color: scheme.onErrorContainer),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(message, style: TextStyle(color: scheme.onErrorContainer, fontSize: 12)),
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            icon: Icon(Icons.close_rounded, size: 18, color: scheme.onErrorContainer),
+            onPressed: onDismiss,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ToastBanner extends StatelessWidget {
+  const _ToastBanner({required this.message, required this.onDismiss});
+  final String message;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(10, 6, 10, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.6)),
+      ),
+      child: Row(
+        children: [
+          Expanded(child: Text(message, style: const TextStyle(fontSize: 12))),
+          TextButton(onPressed: onDismiss, child: const Text('Dismiss')),
+        ],
+      ),
+    );
+  }
+}
+
+class _ProgressStrip extends StatelessWidget {
+  const _ProgressStrip({
+    required this.title,
+    required this.progress,
+    required this.subtitle,
+    this.onCancel,
+  });
+
+  final String title;
+  final double progress;
+  final String subtitle;
+  final VoidCallback? onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(10, 6, 10, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ),
+              if (onCancel != null)
+                TextButton(
+                  style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                  onPressed: onCancel,
+                  child: const Text('Stop'),
+                ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          LinearProgressIndicator(value: progress > 0 ? progress : null),
+          if (subtitle.isNotEmpty) ...[
+            const SizedBox(height: 2),
+            Text(
+              subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
