@@ -43,25 +43,37 @@ class _TimelineViewState extends State<TimelineView> {
           // Top bar
           Row(
             children: [
-              Text(
-                widget.isCompact ? 'Photos' : 'Timeline',
-                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-              ),
-              if (widget.isCompact) ...[
-                const SizedBox(width: 8),
+              if (widget.isCompact)
                 Expanded(
-                  child: Text(
-                    s.statsSummary,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'Photos',
+                        style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                      ),
+                      Text(
+                        s.statsSummary,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                      ),
+                    ],
                   ),
+                )
+              else ...[
+                Text(
+                  'Timeline',
+                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
                 ),
-              ] else
                 const Spacer(),
+              ],
               if (!widget.isCompact) ...[
                 for (final (idx, label) in [(0, 'Day'), (1, 'Month'), (2, 'Flat')]) ...[
                   ChoiceChip(
@@ -83,6 +95,20 @@ class _TimelineViewState extends State<TimelineView> {
                     ),
                     const SizedBox(width: 4),
                   ],
+              ] else if (s.timelineGridMode) ...[
+                ActionChip(
+                  visualDensity: VisualDensity.compact,
+                  avatar: const Icon(Icons.apps_rounded, size: 16),
+                  tooltip: 'Grid size (S / M / L)',
+                  label: Text(
+                    s.timelineGridDensity == 0
+                        ? 'S'
+                        : (s.timelineGridDensity == 1 ? 'M' : 'L'),
+                  ),
+                  onPressed: () =>
+                      s.setTimelineGridDensity((s.timelineGridDensity + 1) % 3),
+                ),
+                const SizedBox(width: 4),
               ],
               IconButton.filledTonal(
                 tooltip: s.timelineGridMode ? 'List view' : 'Grid view',
@@ -117,7 +143,7 @@ class _TimelineViewState extends State<TimelineView> {
                   ),
                   const SizedBox(width: 6),
                 ],
-                if (widget.isCompact) ...[
+                if (widget.isCompact)
                   ActionChip(
                     visualDensity: VisualDensity.compact,
                     label: Text(
@@ -127,18 +153,6 @@ class _TimelineViewState extends State<TimelineView> {
                     ),
                     onPressed: () => s.setTimelineGroupMode((s.timelineGroupMode + 1) % 3),
                   ),
-                  const SizedBox(width: 6),
-                  if (s.timelineGridMode)
-                    ActionChip(
-                      visualDensity: VisualDensity.compact,
-                      label: Text(
-                        s.timelineGridDensity == 0
-                            ? 'Grid: S'
-                            : (s.timelineGridDensity == 1 ? 'Grid: M' : 'Grid: L'),
-                      ),
-                      onPressed: () => s.setTimelineGridDensity((s.timelineGridDensity + 1) % 3),
-                    ),
-                ],
               ],
             ),
           ),
@@ -155,8 +169,6 @@ class _TimelineViewState extends State<TimelineView> {
                         isCompact: widget.isCompact,
                         storageKey: 'timeline_grid_${s.timelineFilter}_${s.timelineGroupMode}',
                         bottomPadding: widget.bottomClearance,
-                        hasMore: s.timelineAssets.length >= s.timelineLimit,
-                        onLoadMore: s.loadMoreTimeline,
                         onTapAsset: s.openViewer,
                         onRequestThumbs: s.requestThumbsFor,
                       )
@@ -227,7 +239,7 @@ class _TimelineViewState extends State<TimelineView> {
                   needsPerm
                       ? 'Grant photos & videos access so Lumen can index your gallery.'
                       : (s.timelineFilter == 0
-                          ? 'Add a watched folder below or in Models & Setup, then refresh.'
+                          ? 'Add a watched folder below or in Settings, then refresh.'
                           : 'Switch back to All to view your library.'),
                   textAlign: TextAlign.center,
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),

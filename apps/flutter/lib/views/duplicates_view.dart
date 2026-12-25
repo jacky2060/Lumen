@@ -53,7 +53,7 @@ class DuplicatesView extends StatelessWidget {
                 ? Center(
                     child: Text(
                       s.dupesNearMode && !s.hasActiveEmbeddings
-                          ? 'Generate embeddings in Models & Setup for near-duplicate detection.'
+                          ? 'Generate embeddings in Settings for near-duplicate detection.'
                           : 'No duplicates detected.',
                       style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
                     ),

@@ -16,6 +16,7 @@ use lumen_media::{decode_image, scan_barcodes};
 use lumen_ml_ort::{engine_descriptor, engine_group_id, open_embedding_engine, ModelManager};
 use lumen_store::{AssetUpsert, LumenStore, SearchFilters};
 use parking_lot::Mutex;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -39,6 +40,9 @@ pub struct LumenService {
     pub watcher_stop: Mutex<Option<Arc<AtomicBool>>>,
     pub search_gen: GenerationGate,
     pub thumb_loader: Arc<DiskThumbLoader>,
+    pending_album_covers: Mutex<HashSet<i64>>,
+    pending_category_covers: Mutex<HashSet<i64>>,
+    last_cover_refresh: Mutex<Instant>,
     listener: Mutex<Option<EventCallback>>,
 }
 
@@ -48,12 +52,43 @@ impl LumenService {
         let _ = std::fs::create_dir_all(&thumb_root);
         let workers = if cfg!(target_os = "android") { 2 } else { 4 };
 
-        // Self-weak pattern so thumb worker threads can emit LumenEvent::ThumbReady.
+        // Self-weak pattern so thumb worker threads can emit LumenEvent::ThumbReady
+        // and refresh album/category cover grids once requested covers finish.
         let holder: Arc<Mutex<Option<std::sync::Weak<LumenService>>>> = Arc::new(Mutex::new(None));
         let holder_cb = holder.clone();
         let loader = DiskThumbLoader::new(thumb_root.clone(), workers, move |asset_id, path| {
             if let Some(svc) = holder_cb.lock().as_ref().and_then(|w| w.upgrade()) {
                 svc.emit(LumenEvent::ThumbReady { asset_id, path });
+                let (album_hit, album_empty) = {
+                    let mut set = svc.pending_album_covers.lock();
+                    (set.remove(&asset_id), set.is_empty())
+                };
+                let (cat_hit, cat_empty) = {
+                    let mut set = svc.pending_category_covers.lock();
+                    (set.remove(&asset_id), set.is_empty())
+                };
+                if album_hit || cat_hit {
+                    let should_emit = {
+                        let mut last = svc.last_cover_refresh.lock();
+                        if last.elapsed() >= Duration::from_millis(250)
+                            || (album_hit && album_empty)
+                            || (cat_hit && cat_empty)
+                        {
+                            *last = Instant::now();
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if should_emit {
+                        if album_hit {
+                            svc.emit(LumenEvent::RefreshNeeded(RefreshScope::Albums));
+                        }
+                        if cat_hit {
+                            svc.emit(LumenEvent::RefreshNeeded(RefreshScope::Categories));
+                        }
+                    }
+                }
             }
         });
 
@@ -72,6 +107,9 @@ impl LumenService {
             watcher_stop: Mutex::new(None),
             search_gen: GenerationGate::default(),
             thumb_loader: loader,
+            pending_album_covers: Mutex::new(HashSet::new()),
+            pending_category_covers: Mutex::new(HashSet::new()),
+            last_cover_refresh: Mutex::new(Instant::now() - Duration::from_secs(10)),
             listener: Mutex::new(None),
         });
         *holder.lock() = Some(Arc::downgrade(&svc));
@@ -270,14 +308,23 @@ impl LumenService {
         self.thumb_loader.request_visible(jobs);
     }
 
-    /// Bulk upsert from Android `MediaStore` cursor discovery (instant, handles scoped storage).
+    /// Bulk upsert from Android `MediaStore` cursor discovery (incremental; skips unchanged rows).
     pub fn ingest_mediastore_entries(self: &Arc<Self>, entries: Vec<MediaStoreEntry>) -> Result<usize, String> {
         if entries.is_empty() {
             return Ok(0);
         }
         let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        let fingerprints = store.load_sync_fingerprints().map_err(|e| e.to_string())?;
         let batch: Vec<AssetUpsert> = entries
             .into_iter()
+            .filter(|e| {
+                match fingerprints.get(&e.path) {
+                    Some(&(prev_size, prev_mtime_sec)) => {
+                        prev_size != e.size_bytes as i64 || prev_mtime_sec != (e.mtime_ms / 1000)
+                    }
+                    None => true,
+                }
+            })
             .map(|e| {
                 let is_video = e.mime_type.starts_with("video/");
                 AssetUpsert {
@@ -308,6 +355,9 @@ impl LumenService {
                 }
             })
             .collect();
+        if batch.is_empty() {
+            return Ok(0);
+        }
         let (ok, _) = store.upsert_assets_batch(&batch).map_err(|e| e.to_string())?;
         if ok > 0 {
             scan::spawn_sha256_backfill(self.clone());
@@ -627,6 +677,26 @@ impl LumenService {
         }
     }
 
+    fn enqueue_cover_thumb(&self, asset: &Asset, is_album: bool) {
+        let inserted = if is_album {
+            self.pending_album_covers.lock().insert(asset.id.0)
+        } else {
+            self.pending_category_covers.lock().insert(asset.id.0)
+        };
+        if inserted {
+            self.thumb_loader.request_visible(vec![ThumbJob {
+                asset_id: asset.id.0,
+                path: asset.path.clone(),
+                sha256: asset.sha256.clone(),
+                size_bytes: asset.size_bytes,
+                mtime_ms: asset.mtime_ms,
+                kind: asset.kind,
+                orientation: asset.orientation,
+                max_edge: GRID_THUMB_EDGE,
+            }]);
+        }
+    }
+
     pub fn list_categories(&self) -> Result<Vec<CategorySummary>, String> {
         let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
         let _ = ensure_builtin_categories(&store);
@@ -639,7 +709,13 @@ impl LumenService {
                     .ok()
                     .and_then(|v| v.into_iter().next())
                     .and_then(|(aid, _)| store.get_asset(aid).ok().flatten())
-                    .map(|a| self.asset_to_summary(&a).thumb_path)
+                    .map(|a| {
+                        let tp = self.asset_to_summary(&a).thumb_path;
+                        if tp.is_empty() && !a.is_corrupt {
+                            self.enqueue_cover_thumb(&a, false);
+                        }
+                        tp
+                    })
                     .unwrap_or_default();
                 CategorySummary {
                     id: c.id,
@@ -659,11 +735,17 @@ impl LumenService {
         let albums = store.list_folder_albums().map_err(|e| e.to_string())?;
         Ok(albums
             .into_iter()
-            .map(|alb| AlbumSummary {
-                dir_path: alb.dir_path,
-                name: alb.display_name,
-                asset_count: alb.asset_count as u32,
-                cover_path: self.asset_to_summary(&alb.cover_asset).thumb_path,
+            .map(|alb| {
+                let cover_path = self.asset_to_summary(&alb.cover_asset).thumb_path;
+                if cover_path.is_empty() && !alb.cover_asset.is_corrupt {
+                    self.enqueue_cover_thumb(&alb.cover_asset, true);
+                }
+                AlbumSummary {
+                    dir_path: alb.dir_path,
+                    name: alb.display_name,
+                    asset_count: alb.asset_count as u32,
+                    cover_path,
+                }
             })
             .collect())
     }

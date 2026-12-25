@@ -67,7 +67,9 @@ impl LumenStore {
         Ok(Self { conn })
     }
 
-    /// Returns true if the path is unknown or its `(size_bytes, mtime_ms)` changed since last sync.
+    /// Returns true if the path is unknown or its `(size_bytes, mtime_sec)` changed since last sync.
+    /// Compares timestamps at whole-second precision so Android `MediaStore.DATE_MODIFIED`
+    /// (`sec * 1000`) matches filesystem `mtime_ms` without spurious full rescans.
     pub fn needs_source_sync(&self, path: &Path, size_bytes: u64, mtime_ms: i64) -> Result<bool> {
         let path_str = path.to_string_lossy();
         let row: Option<(i64, i64)> = self
@@ -82,10 +84,35 @@ impl LumenStore {
 
         match row {
             Some((prev_size, prev_mtime)) => {
-                Ok(prev_size != size_bytes as i64 || prev_mtime != mtime_ms)
+                Ok(prev_size != size_bytes as i64 || (prev_mtime / 1000) != (mtime_ms / 1000))
             }
             None => Ok(true),
         }
+    }
+
+    /// Loads `path -> (size_bytes, mtime_sec)` for fast in-memory incremental sync checks.
+    pub fn load_sync_fingerprints(
+        &self,
+    ) -> Result<std::collections::HashMap<String, (i64, i64)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path, size_bytes, mtime_ms FROM assets")
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)? / 1000,
+                ))
+            })
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let mut out = std::collections::HashMap::new();
+        for r in rows {
+            let (p, sz, mt_sec) = r.map_err(|e| LumenError::Database(e.to_string()))?;
+            out.insert(p, (sz, mt_sec));
+        }
+        Ok(out)
     }
 
     pub fn upsert_asset(&self, input: &AssetUpsert) -> Result<AssetId> {

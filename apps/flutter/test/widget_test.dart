@@ -1,6 +1,10 @@
+import 'dart:math' as math;
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:lumen_app/src/rust/api.dart' as rust;
 import 'package:lumen_app/theme/lumen_theme.dart';
+import 'package:lumen_app/views/viewer_gestures.dart';
 import 'package:lumen_app/widgets/asset_grid.dart';
 import 'package:lumen_app/widgets/video_player_surface.dart';
 
@@ -49,5 +53,201 @@ void main() {
     expect(isGifAsset(mk('CAT.GIF', 'application/octet-stream')), isTrue);
     expect(isGifAsset(mk('anim', 'image/gif')), isTrue);
     expect(isGifAsset(mk('photo.jpg', 'image/jpeg')), isFalse);
+  });
+
+  test('nearestQuarterTurnRad snaps shortest path and normalizeQuarterTurns wraps 0..3', () {
+    const halfPi = math.pi / 2;
+    expect(nearestQuarterTurnRad(0.2), closeTo(0.0, 1e-6));
+    expect(nearestQuarterTurnRad(1.1), closeTo(halfPi, 1e-6));
+    expect(nearestQuarterTurnRad(-1.1), closeTo(-halfPi, 1e-6));
+    expect(nearestQuarterTurnRad(-0.2), closeTo(0.0, 1e-6));
+    expect(nearestQuarterTurnRad(math.pi - 0.1), closeTo(math.pi, 1e-6));
+    expect(nearestQuarterTurnRad(-math.pi + 0.1), closeTo(-math.pi, 1e-6));
+
+    expect(normalizeQuarterTurns(0.0), 0);
+    expect(normalizeQuarterTurns(halfPi), 1);
+    expect(normalizeQuarterTurns(math.pi), 2);
+    expect(normalizeQuarterTurns(-halfPi), 3);
+    expect(normalizeQuarterTurns(2 * math.pi), 0);
+  });
+
+  test('shouldDismissOnRelease and dismissProgress behave consistently', () {
+    expect(shouldDismissOnRelease(offsetY: 80, velocityY: 200), isFalse);
+    expect(shouldDismissOnRelease(offsetY: -200, velocityY: -900), isFalse);
+    expect(shouldDismissOnRelease(offsetY: 160, velocityY: 100), isTrue);
+    expect(shouldDismissOnRelease(offsetY: 30, velocityY: 850), isTrue);
+
+    expect(dismissProgress(-50), 0.0);
+    expect(dismissProgress(180), closeTo(0.5, 1e-6));
+    expect(dismissProgress(900), 1.0);
+  });
+
+  test('rotationFitScale stays continuous across 45 deg and fits 90 deg portrait', () {
+    const deg = math.pi / 180.0;
+    // 400x900 phone screen displaying a 900x2000 portrait screenshot
+    final s0 = rotationFitScale(
+      viewW: 400,
+      viewH: 900,
+      imageW: 900,
+      imageH: 2000,
+      angleRad: 0,
+    );
+    expect(s0, closeTo(1.0, 1e-6));
+
+    final s44 = rotationFitScale(
+      viewW: 400,
+      viewH: 900,
+      imageW: 900,
+      imageH: 2000,
+      angleRad: 44 * deg,
+    );
+    final s45 = rotationFitScale(
+      viewW: 400,
+      viewH: 900,
+      imageW: 900,
+      imageH: 2000,
+      angleRad: 45 * deg,
+    );
+    final s46 = rotationFitScale(
+      viewW: 400,
+      viewH: 900,
+      imageW: 900,
+      imageH: 2000,
+      angleRad: 46 * deg,
+    );
+    expect((s45 - s44).abs(), lessThan(0.02));
+    expect((s46 - s45).abs(), lessThan(0.02));
+
+    final s90 = rotationFitScale(
+      viewW: 400,
+      viewH: 900,
+      imageW: 900,
+      imageH: 2000,
+      angleRad: 90 * deg,
+    );
+    // At 90 deg the 888.89px-tall fit image must fit inside 400px width -> 400 / 888.89 = 0.45
+    expect(s90, closeTo(400.0 / (2000.0 * (400.0 / 900.0)), 1e-4));
+
+    expect(
+      rotationFitScale(viewW: 0, viewH: 900, imageW: 100, imageH: 100, angleRad: 1.0),
+      1.0,
+    );
+  });
+
+  test('groupAssetsByDate groups Day, Month, and Flat using string prefixes', () {
+    rust.FrbAsset mk(int id, String dk) => rust.FrbAsset(
+          id: id,
+          path: '/tmp/$id.jpg',
+          filename: '$id.jpg',
+          isVideo: false,
+          mimeType: 'image/jpeg',
+          sizeBytes: BigInt.from(128),
+          mtimeMs: 0,
+          dateKey: dk,
+          sha256: '',
+          isFavorite: false,
+          isCorrupt: false,
+          thumbPath: '',
+        );
+
+    final assets = [
+      mk(1, '2026-12-25'),
+      mk(2, '2026-12-25'),
+      mk(3, '2026-12-24'),
+      mk(4, '2026-11-10'),
+    ];
+    expect(groupAssetsByDate(const [], groupMode: 0), isEmpty);
+
+    final day = groupAssetsByDate(assets, groupMode: 0);
+    expect(day.length, 3);
+    expect(day[0].majorTitle, 'December 2026');
+    expect(day[1].majorTitle, isNull);
+    expect(day[2].majorTitle, 'November 2026');
+
+    final month = groupAssetsByDate(assets, groupMode: 1);
+    expect(month.length, 2);
+    expect(month[0].items.length, 3);
+    expect(month[1].items.length, 1);
+
+    final flat = groupAssetsByDate(assets, groupMode: 2);
+    expect(flat.length, 1);
+    expect(flat[0].items.length, 4);
+  });
+
+  test('LumenTheme.schemeFromTones maps tonal roles and AMOLED surfaces', () {
+    int p(int t) => 0xFF000000 | (t << 16) | 0x2244;
+    final light = LumenTheme.schemeFromTones(
+      primary: p,
+      secondary: p,
+      tertiary: p,
+      neutral: p,
+      neutralVariant: p,
+      brightness: Brightness.light,
+    );
+    expect(light.brightness, Brightness.light);
+    expect(light.primary.toARGB32(), p(40));
+
+    final amoled = LumenTheme.schemeFromTones(
+      primary: p,
+      secondary: p,
+      tertiary: p,
+      neutral: p,
+      neutralVariant: p,
+      brightness: Brightness.dark,
+      isAmoled: true,
+    );
+    expect(amoled.brightness, Brightness.dark);
+    expect(amoled.primary.toARGB32(), p(80));
+    expect(amoled.surface.toARGB32(), 0xFF000000);
+  });
+
+  test('computeFocalZoom anchors center and clamps edges to viewport bounds', () {
+    final center = computeFocalZoom(
+      focalX: 200,
+      focalY: 400,
+      viewW: 400,
+      viewH: 800,
+      targetScale: 2.5,
+    );
+    expect(center.scale, closeTo(2.5, 1e-6));
+    expect(center.tx, closeTo(-300.0, 1e-6));
+    expect(center.ty, closeTo(-600.0, 1e-6));
+
+    final topLeft = computeFocalZoom(
+      focalX: 0,
+      focalY: 0,
+      viewW: 400,
+      viewH: 800,
+      targetScale: 2.5,
+    );
+    expect(topLeft.tx, 0.0);
+    expect(topLeft.ty, 0.0);
+
+    final bottomRight = computeFocalZoom(
+      focalX: 400,
+      focalY: 800,
+      viewW: 400,
+      viewH: 800,
+      targetScale: 2.5,
+    );
+    expect(bottomRight.tx, closeTo(-600.0, 1e-6));
+    expect(bottomRight.ty, closeTo(-1200.0, 1e-6));
+
+    final clamped = computeFocalZoom(
+      focalX: 100,
+      focalY: 100,
+      viewW: 400,
+      viewH: 800,
+      targetScale: 20.0,
+    );
+    expect(clamped.scale, 8.0);
+  });
+
+  test('quickZoomScale zooms in on downward drag and clamps cleanly', () {
+    expect(quickZoomScale(startScale: 1.0, deltaY: 0.0), closeTo(1.0, 1e-6));
+    expect(quickZoomScale(startScale: 1.0, deltaY: 220.0), closeTo(math.e, 1e-4));
+    expect(quickZoomScale(startScale: 4.0, deltaY: -220.0), closeTo(4.0 / math.e, 1e-4));
+    expect(quickZoomScale(startScale: 1.0, deltaY: -500.0), 1.0);
+    expect(quickZoomScale(startScale: 4.0, deltaY: 1000.0), 8.0);
   });
 }

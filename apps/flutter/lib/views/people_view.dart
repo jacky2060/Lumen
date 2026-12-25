@@ -161,7 +161,7 @@ class PeopleView extends StatelessWidget {
                     child: Text(
                       s.faceModelInstalled
                           ? 'No faces clustered yet. Tap Scan faces above.'
-                          : 'Download a Face Grouping model in Models & Setup.',
+                          : 'Download a Face Grouping model in Settings.',
                       style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
                     ),
                   )

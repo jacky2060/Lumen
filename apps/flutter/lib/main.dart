@@ -44,21 +44,30 @@ class _LumenAppState extends State<LumenApp> {
 
   Future<void> _loadDynamicPalette() async {
     try {
-      final accent = await DynamicColorPlugin.getAccentColor();
-      if (accent != null && mounted) {
+      // Android 12+ implements getCorePalette() (getAccentColor() throws MissingPluginException).
+      final palette = await DynamicColorPlugin.getCorePalette();
+      if (palette != null && mounted) {
         setState(() {
-          _lightDynamic = ColorScheme.fromSeed(
-            seedColor: accent,
+          _lightDynamic = LumenTheme.schemeFromTones(
+            primary: palette.primary.get,
+            secondary: palette.secondary.get,
+            tertiary: palette.tertiary.get,
+            neutral: palette.neutral.get,
+            neutralVariant: palette.neutralVariant.get,
             brightness: Brightness.light,
           );
-          _darkDynamic = ColorScheme.fromSeed(
-            seedColor: accent,
+          _darkDynamic = LumenTheme.schemeFromTones(
+            primary: palette.primary.get,
+            secondary: palette.secondary.get,
+            tertiary: palette.tertiary.get,
+            neutral: palette.neutral.get,
+            neutralVariant: palette.neutralVariant.get,
             brightness: Brightness.dark,
           );
         });
       }
     } catch (_) {
-      // Platform has no dynamic accent color; Lumen cool M3 palette is used.
+      // Platform has no dynamic palette; Lumen cool M3 palette is used.
     }
   }
 

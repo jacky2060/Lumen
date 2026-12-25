@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -71,25 +72,28 @@ class PlatformBridge {
 
   Future<List<rust.FrbMediaStoreEntry>> queryMediaStoreAssets() async {
     if (!Platform.isAndroid) return const [];
-    final raw = await _channel.invokeListMethod<Map>('queryMediaStoreAssets');
-    if (raw == null) return const [];
+    final jsonStr = await _channel.invokeMethod<String>('queryMediaStoreAssets');
+    if (jsonStr == null || jsonStr.isEmpty || jsonStr == '[]') return const [];
+    final decoded = jsonDecode(jsonStr);
+    if (decoded is! List) return const [];
     final out = <rust.FrbMediaStoreEntry>[];
-    for (final m in raw) {
-      final path = m['path'] as String?;
+    for (final raw in decoded) {
+      if (raw is! Map) continue;
+      final path = raw['path'] as String?;
       if (path == null || path.isEmpty) continue;
       out.add(
         rust.FrbMediaStoreEntry(
           path: path,
-          mimeType: (m['mimeType'] as String?) ?? 'image/jpeg',
-          sizeBytes: BigInt.from((m['sizeBytes'] as num?)?.toInt() ?? 0),
-          mtimeMs: (m['mtimeMs'] as num?)?.toInt() ?? 0,
-          capturedAt: (m['capturedAt'] as num?)?.toInt(),
-          width: (m['width'] as num?)?.toInt(),
-          height: (m['height'] as num?)?.toInt(),
-          durationMs: m['durationMs'] != null
-              ? BigInt.from((m['durationMs'] as num).toInt())
+          mimeType: (raw['mimeType'] as String?) ?? 'image/jpeg',
+          sizeBytes: BigInt.from((raw['sizeBytes'] as num?)?.toInt() ?? 0),
+          mtimeMs: (raw['mtimeMs'] as num?)?.toInt() ?? 0,
+          capturedAt: (raw['capturedAt'] as num?)?.toInt(),
+          width: (raw['width'] as num?)?.toInt(),
+          height: (raw['height'] as num?)?.toInt(),
+          durationMs: raw['durationMs'] != null
+              ? BigInt.from((raw['durationMs'] as num).toInt())
               : null,
-          orientation: (m['orientation'] as num?)?.toInt(),
+          orientation: (raw['orientation'] as num?)?.toInt(),
         ),
       );
     }

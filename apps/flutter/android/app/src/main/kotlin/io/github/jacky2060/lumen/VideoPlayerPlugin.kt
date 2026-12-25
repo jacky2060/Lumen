@@ -73,8 +73,20 @@ class VideoPlayerPlugin(
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "create" -> {
+                // Reuse the existing ExoPlayer + SurfaceTexture across swipes to avoid
+                // expensive MediaCodec teardown/re-allocation lag.
+                val existing = player
+                val existingEntry = textureEntry
+                if (existing != null && existingEntry != null) {
+                    generation += 1L
+                    handler.removeCallbacks(positionTick)
+                    existing.stop()
+                    existing.clearMediaItems()
+                    existing.volume = 1f
+                    result.success(existingEntry.id())
+                    return
+                }
                 disposePlayer()
-                val gen = generation
                 var entry: TextureRegistry.SurfaceTextureEntry? = null
                 var surf: Surface? = null
                 try {
@@ -84,6 +96,7 @@ class VideoPlayerPlugin(
                         setVideoSurface(surf)
                         addListener(object : Player.Listener {
                             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                                val gen = generation
                                 emit(gen, "playing", isPlaying)
                                 handler.removeCallbacks(positionTick)
                                 if (isPlaying) handler.post(positionTick)
@@ -91,19 +104,35 @@ class VideoPlayerPlugin(
 
                             override fun onPlaybackStateChanged(state: Int) {
                                 if (state == Player.STATE_READY) {
-                                    emit(gen, "duration", duration.coerceAtLeast(0L))
+                                    emit(generation, "duration", duration.coerceAtLeast(0L))
                                 }
+                            }
+
+                            override fun onRenderedFirstFrame() {
+                                emit(generation, "firstFrame", true)
                             }
 
                             override fun onVideoSizeChanged(size: VideoSize) {
-                                if (size.width > 0 && size.height > 0) {
-                                    entry.surfaceTexture().setDefaultBufferSize(size.width, size.height)
-                                    emit(gen, "size", mapOf("w" to size.width, "h" to size.height))
+                                if (size.width <= 0 || size.height <= 0) return
+                                val entryRef = textureEntry ?: return
+                                entryRef.surfaceTexture().setDefaultBufferSize(size.width, size.height)
+                                val par = if (size.pixelWidthHeightRatio > 0f) {
+                                    size.pixelWidthHeightRatio.toDouble()
+                                } else {
+                                    1.0
                                 }
+                                var dispW = size.width * par
+                                var dispH = size.height.toDouble()
+                                if (size.unappliedRotationDegrees == 90 || size.unappliedRotationDegrees == 270) {
+                                    val tmp = dispW
+                                    dispW = dispH
+                                    dispH = tmp
+                                }
+                                emit(generation, "size", mapOf("w" to dispW, "h" to dispH))
                             }
 
                             override fun onPlayerError(error: PlaybackException) {
-                                emit(gen, "error", error.message ?: "Playback error")
+                                emit(generation, "error", error.message ?: "Playback error")
                             }
                         })
                     }
@@ -125,6 +154,7 @@ class VideoPlayerPlugin(
                     result.error("VIDEO", "Player not initialized or missing path", null)
                     return
                 }
+                val gen = generation
                 val uri = if (path.startsWith("content://") ||
                     path.startsWith("http://") ||
                     path.startsWith("https://")
@@ -133,6 +163,7 @@ class VideoPlayerPlugin(
                 } else {
                     Uri.fromFile(File(path))
                 }
+                emit(gen, "position", 0L)
                 exo.setMediaItem(MediaItem.fromUri(uri))
                 exo.prepare()
                 exo.playWhenReady = play

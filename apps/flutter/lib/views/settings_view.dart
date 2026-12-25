@@ -67,7 +67,7 @@ class _SettingsViewState extends State<SettingsView> {
               onPressed: () => s.navigate(LumenTab.library),
             ),
             Text(
-              'Models & Setup',
+              'Settings',
               style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
             ),
           ],

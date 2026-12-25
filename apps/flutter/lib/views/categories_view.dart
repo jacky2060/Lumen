@@ -55,6 +55,40 @@ class _CategoriesViewState extends State<CategoriesView> {
     });
   }
 
+  Widget _buildMissingModelWarning(BuildContext context, LumenState s) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Card(
+        color: scheme.secondaryContainer,
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            children: [
+              Icon(Icons.warning_amber_rounded, size: 20, color: scheme.onSecondaryContainer),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'No Smart Search model downloaded. Download an embedding model in Settings to populate Categories.',
+                  style: Theme.of(context)
+                      .textTheme
+                      .bodySmall
+                      ?.copyWith(color: scheme.onSecondaryContainer),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.tonal(
+                onPressed: () => s.navigate(LumenTab.settings),
+                child: const Text('Open Settings'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = context.watch<LumenState>();
@@ -135,6 +169,7 @@ class _CategoriesViewState extends State<CategoriesView> {
               ],
             ),
             const SizedBox(height: 10),
+            if (!s.activeEngineInstalled) _buildMissingModelWarning(context, s),
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(14),
@@ -262,6 +297,8 @@ class _CategoriesViewState extends State<CategoriesView> {
             ],
           ),
           const SizedBox(height: 10),
+          if (!isAlbums && !s.activeEngineInstalled)
+            _buildMissingModelWarning(context, s),
           Expanded(
             child: LayoutBuilder(
               builder: (context, box) {

@@ -89,6 +89,81 @@ class LumenTheme {
     return _baseTheme(scheme, isAmoled: isAmoled);
   }
 
+  /// Builds a Material 3 [ColorScheme] directly from tonal lookup functions
+  /// (e.g. Android 12+ `DynamicColorPlugin.getCorePalette()`), avoiding legacy
+  /// `flutter/material.dart` type mismatches with `package:material_ui`.
+  static ColorScheme schemeFromTones({
+    required int Function(int tone) primary,
+    required int Function(int tone) secondary,
+    required int Function(int tone) tertiary,
+    required int Function(int tone) neutral,
+    required int Function(int tone) neutralVariant,
+    required Brightness brightness,
+    bool isAmoled = false,
+  }) {
+    final seed = Color(primary(40));
+    final base = ColorScheme.fromSeed(seedColor: seed, brightness: brightness);
+    if (brightness == Brightness.light) {
+      return base.copyWith(
+        primary: Color(primary(40)),
+        onPrimary: Color(primary(100)),
+        primaryContainer: Color(primary(90)),
+        onPrimaryContainer: Color(primary(10)),
+        secondary: Color(secondary(40)),
+        onSecondary: Color(secondary(100)),
+        secondaryContainer: Color(secondary(90)),
+        onSecondaryContainer: Color(secondary(10)),
+        tertiary: Color(tertiary(40)),
+        onTertiary: Color(tertiary(100)),
+        tertiaryContainer: Color(tertiary(90)),
+        onTertiaryContainer: Color(tertiary(10)),
+        surface: Color(neutral(98)),
+        surfaceContainerLowest: Color(neutral(100)),
+        surfaceContainerLow: Color(neutral(96)),
+        surfaceContainer: Color(neutral(94)),
+        surfaceContainerHigh: Color(neutral(92)),
+        surfaceContainerHighest: Color(neutral(90)),
+        onSurface: Color(neutral(10)),
+        onSurfaceVariant: Color(neutralVariant(30)),
+        outline: Color(neutralVariant(50)),
+        outlineVariant: Color(neutralVariant(80)),
+      );
+    }
+    final dark = base.copyWith(
+      primary: Color(primary(80)),
+      onPrimary: Color(primary(20)),
+      primaryContainer: Color(primary(30)),
+      onPrimaryContainer: Color(primary(90)),
+      secondary: Color(secondary(80)),
+      onSecondary: Color(secondary(20)),
+      secondaryContainer: Color(secondary(30)),
+      onSecondaryContainer: Color(secondary(90)),
+      tertiary: Color(tertiary(80)),
+      onTertiary: Color(tertiary(20)),
+      tertiaryContainer: Color(tertiary(30)),
+      onTertiaryContainer: Color(tertiary(90)),
+      surface: Color(neutral(6)),
+      surfaceContainerLowest: Color(neutral(4)),
+      surfaceContainerLow: Color(neutral(10)),
+      surfaceContainer: Color(neutral(12)),
+      surfaceContainerHigh: Color(neutral(17)),
+      surfaceContainerHighest: Color(neutral(22)),
+      onSurface: Color(neutral(90)),
+      onSurfaceVariant: Color(neutralVariant(80)),
+      outline: Color(neutralVariant(60)),
+      outlineVariant: Color(neutralVariant(30)),
+    );
+    if (!isAmoled) return dark;
+    return dark.copyWith(
+      surface: Colors.black,
+      surfaceContainerLowest: Colors.black,
+      surfaceContainerLow: const Color(0xFF0A0B0F),
+      surfaceContainer: const Color(0xFF111318),
+      surfaceContainerHigh: const Color(0xFF191C22),
+      surfaceContainerHighest: const Color(0xFF23262E),
+    );
+  }
+
   static ColorScheme _harmonizeLight(ColorScheme s) =>
       s.copyWith(brightness: Brightness.light);
 

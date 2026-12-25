@@ -45,7 +45,7 @@ class LibraryView extends StatelessWidget {
               subtitle: '${s.favoriteCount} items',
               onTap: () {
                 s.setTimelineFilter(1);
-                s.navigate(LumenTab.timeline);
+                s.navigate(LumenTab.timeline, resetTimelineFilter: false);
               },
             ),
             _ShortcutTile(
@@ -61,46 +61,13 @@ class LibraryView extends StatelessWidget {
               onTap: () => s.navigate(LumenTab.settings),
             ),
             _ShortcutTile(
-              icon: Icons.tune_rounded,
-              title: 'Models & Setup',
+              icon: Icons.settings_rounded,
+              title: 'Settings',
               subtitle: s.watcherStatus,
               onTap: () => s.navigate(LumenTab.settings),
             ),
           ],
         ),
-        const SizedBox(height: 20),
-
-        // Categories strip
-        _SectionHeader(
-          title: 'Categories',
-          count: s.categories.length,
-          onSeeAll: () => s.setCategoriesMode(CategoriesMode.categoriesGrid, isAlbum: false),
-        ),
-        const SizedBox(height: 8),
-        if (s.categories.isEmpty)
-          Text(
-            'No categories yet.',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-          )
-        else
-          SizedBox(
-            height: 132,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: s.categories.length.clamp(0, 12),
-              separatorBuilder: (_, _) => const SizedBox(width: 10),
-              itemBuilder: (context, i) {
-                final c = s.categories[i];
-                return _PreviewCard(
-                  title: c.name,
-                  subtitle: '${c.assetCount} items',
-                  coverPath: c.coverPath,
-                  onTap: () => s.openCategory(c),
-                );
-              },
-            ),
-          ),
-
         const SizedBox(height: 20),
 
         // Folder Albums strip
@@ -136,6 +103,68 @@ class LibraryView extends StatelessWidget {
 
         const SizedBox(height: 20),
 
+        // Categories strip
+        _SectionHeader(
+          title: 'Categories',
+          count: s.categories.length,
+          onSeeAll: () => s.setCategoriesMode(CategoriesMode.categoriesGrid, isAlbum: false),
+        ),
+        if (!s.activeEngineInstalled) ...[
+          const SizedBox(height: 6),
+          Card(
+            color: scheme.secondaryContainer,
+            margin: EdgeInsets.zero,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                children: [
+                  Icon(Icons.warning_amber_rounded, size: 18, color: scheme.onSecondaryContainer),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Download a Smart Search model in Settings to populate Categories.',
+                      style: Theme.of(context)
+                          .textTheme
+                          .bodySmall
+                          ?.copyWith(color: scheme.onSecondaryContainer),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => s.navigate(LumenTab.settings),
+                    child: const Text('Settings'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+        const SizedBox(height: 8),
+        if (s.categories.isEmpty)
+          Text(
+            'No categories yet.',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+          )
+        else
+          SizedBox(
+            height: 132,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: s.categories.length.clamp(0, 12),
+              separatorBuilder: (_, _) => const SizedBox(width: 10),
+              itemBuilder: (context, i) {
+                final c = s.categories[i];
+                return _PreviewCard(
+                  title: c.name,
+                  subtitle: '${c.assetCount} items',
+                  coverPath: c.coverPath,
+                  onTap: () => s.openCategory(c),
+                );
+              },
+            ),
+          ),
+
+        const SizedBox(height: 20),
+
         // People circular strip
         _SectionHeader(
           title: 'People',
@@ -150,7 +179,7 @@ class LibraryView extends StatelessWidget {
           Text(
             s.faceModelInstalled
                 ? 'Run Face Grouping scan to discover people.'
-                : 'Download a Face Grouping model in Models & Setup.',
+                : 'Download a Face Grouping model in Settings.',
             style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
           )
         else

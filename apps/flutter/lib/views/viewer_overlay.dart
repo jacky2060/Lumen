@@ -1,14 +1,16 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../src/rust/api.dart' as rust;
 import '../state/lumen_state.dart';
 import '../widgets/asset_grid.dart';
 import '../widgets/video_player_surface.dart';
+import 'viewer_gestures.dart';
 
 class ViewerOverlay extends StatefulWidget {
   const ViewerOverlay({super.key});
@@ -17,55 +19,194 @@ class ViewerOverlay extends StatefulWidget {
   State<ViewerOverlay> createState() => _ViewerOverlayState();
 }
 
-class _ViewerOverlayState extends State<ViewerOverlay> {
+class _ViewerOverlayState extends State<ViewerOverlay>
+    with TickerProviderStateMixin {
   late PageController _pageCtrl;
+  late final AnimationController _snapCtrl;
+  late final AnimationController _dismissCtrl;
+  late final AnimationController _zoomCtrl;
+  Animation<double>? _snapAnim;
+  Animation<double>? _dismissAnim;
+  Animation<Matrix4>? _zoomAnim;
+
   bool _showInfo = false;
+  bool _chromeVisible = true;
   double _quarterTurns = 0;
-  double _liveRotation = 0;
+  double? _displayAngleRad;
+  bool _isMultiTouchGesture = false;
+  bool _isQuickZooming = false;
+  final Set<int> _activePointerIds = <int>{};
+
+  // Single-tap / double-tap / quick-zoom (double-tap-and-drag) tracking
+  DateTime? _tapDownTime;
+  Offset _tapDownPos = Offset.zero;
+  bool _tapMoved = false;
+  DateTime? _lastTapUpTime;
+  Offset _lastTapUpPos = Offset.zero;
+  Timer? _pendingSingleTapTimer;
+  bool _secondTapActive = false;
+  Offset _quickZoomFocal = Offset.zero;
+  Offset _quickZoomStartPos = Offset.zero;
+  double _quickZoomStartScale = 1.0;
+
   final TransformationController _txCtrl = TransformationController();
   double _currentScale = 1.0;
+  double _dismissOffsetY = 0.0;
+  double _snapTargetRad = 0.0;
+
   VoidCallback? _toggleVideoPlay;
   VoidCallback? _toggleVideoMute;
+
+  double get _currentAngleRad =>
+      _displayAngleRad ?? (_quarterTurns * math.pi / 2);
+
+  bool get _shouldLockPager =>
+      _currentScale > 1.01 ||
+      _activePointerIds.length >= 2 ||
+      _isMultiTouchGesture ||
+      _isQuickZooming ||
+      _dismissOffsetY > 0.0;
+
+  bool get _canDragToDismiss =>
+      _currentScale <= 1.02 &&
+      _activePointerIds.length <= 1 &&
+      !_isMultiTouchGesture &&
+      !_secondTapActive &&
+      !_isQuickZooming;
 
   @override
   void initState() {
     super.initState();
     final s = context.read<LumenState>();
     _pageCtrl = PageController(initialPage: s.viewerIndex);
+
+    _snapCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 220),
+    )
+      ..addListener(() {
+        final anim = _snapAnim;
+        if (anim != null && mounted) {
+          setState(() => _displayAngleRad = anim.value);
+        }
+      })
+      ..addStatusListener((status) {
+        if (status == AnimationStatus.completed && mounted) {
+          setState(() {
+            _quarterTurns = normalizeQuarterTurns(_snapTargetRad).toDouble();
+            _displayAngleRad = null;
+          });
+        }
+      });
+
+    _dismissCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 220),
+    )..addListener(() {
+        final anim = _dismissAnim;
+        if (anim != null && mounted) {
+          setState(() => _dismissOffsetY = anim.value);
+        }
+      });
+
+    _zoomCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 220),
+    )..addListener(() {
+        final anim = _zoomAnim;
+        if (anim != null && mounted) {
+          _txCtrl.value = anim.value;
+          final nextScale = _txCtrl.value.getMaxScaleOnAxis();
+          if ((nextScale > 1.01) != (_currentScale > 1.01) ||
+              (nextScale - _currentScale).abs() > 0.01) {
+            setState(() => _currentScale = nextScale);
+          } else {
+            _currentScale = nextScale;
+          }
+        }
+      });
   }
 
   @override
   void dispose() {
+    _pendingSingleTapTimer?.cancel();
+    _zoomCtrl.dispose();
+    _snapCtrl.dispose();
+    _dismissCtrl.dispose();
     _pageCtrl.dispose();
     _txCtrl.dispose();
     super.dispose();
   }
 
+  void _cancelTapState() {
+    _pendingSingleTapTimer?.cancel();
+    _pendingSingleTapTimer = null;
+    _secondTapActive = false;
+    _lastTapUpTime = null;
+    if (_isQuickZooming) {
+      setState(() => _isQuickZooming = false);
+    }
+  }
+
+  void _animateMatrixTo(Matrix4 target) {
+    _zoomCtrl.stop();
+    _zoomAnim = Matrix4Tween(begin: _txCtrl.value.clone(), end: target).animate(
+      CurvedAnimation(parent: _zoomCtrl, curve: Curves.easeOutCubic),
+    );
+    _zoomCtrl.forward(from: 0.0);
+  }
+
   void _resetTransform() {
+    _zoomCtrl.stop();
+    _snapCtrl.stop();
+    _dismissCtrl.stop();
+    _pendingSingleTapTimer?.cancel();
+    _pendingSingleTapTimer = null;
     setState(() {
       _quarterTurns = 0;
-      _liveRotation = 0;
+      _displayAngleRad = null;
+      _isMultiTouchGesture = false;
+      _isQuickZooming = false;
+      _secondTapActive = false;
+      _lastTapUpTime = null;
       _currentScale = 1.0;
+      _dismissOffsetY = 0.0;
       _txCtrl.value = Matrix4.identity();
     });
+  }
+
+  void _toggleChrome() {
+    if (!mounted) return;
+    setState(() => _chromeVisible = !_chromeVisible);
+  }
+
+  void _animateRotationTo(double fromRad, double targetRad) {
+    _snapCtrl.stop();
+    _snapTargetRad = targetRad;
+    _snapAnim = Tween<double>(begin: fromRad, end: targetRad).animate(
+      CurvedAnimation(parent: _snapCtrl, curve: Curves.easeOutCubic),
+    );
+    _displayAngleRad = fromRad;
+    _snapCtrl.forward(from: 0.0);
   }
 
   void _rotate90() {
+    final fromRad = _currentAngleRad;
+    final targetRad = nearestQuarterTurnRad(fromRad) + (math.pi / 2);
     setState(() {
-      _quarterTurns = (_quarterTurns + 1) % 4;
-      _liveRotation = 0;
       _currentScale = 1.0;
       _txCtrl.value = Matrix4.identity();
     });
+    _animateRotationTo(fromRad, targetRad);
   }
 
-  void _snapRotation() {
-    final totalRad = (_quarterTurns * math.pi / 2) + _liveRotation;
-    final snappedQuarter = (totalRad / (math.pi / 2)).round() % 4;
-    setState(() {
-      _quarterTurns = snappedQuarter.toDouble();
-      _liveRotation = 0;
-    });
+  void _springDismissBack() {
+    _dismissCtrl.stop();
+    if (_dismissOffsetY <= 0.0) return;
+    _dismissAnim = Tween<double>(begin: _dismissOffsetY, end: 0.0).animate(
+      CurvedAnimation(parent: _dismissCtrl, curve: Curves.easeOutCubic),
+    );
+    _dismissCtrl.forward(from: 0.0);
   }
 
   Future<void> _confirmTrash(BuildContext context, LumenState s, rust.FrbAsset asset) async {
@@ -102,6 +243,14 @@ class _ViewerOverlayState extends State<ViewerOverlay> {
     final canPrev = s.viewerIndex > 0;
     final canNext = s.viewerIndex + 1 < s.viewerList.length;
 
+    final progress = dismissProgress(_dismissOffsetY);
+    final scrimAlpha = (0xF2 * (1.0 - progress * 0.85)).round().clamp(0, 0xF2);
+    final chromeOpacity = _chromeVisible ? (1.0 - progress * 2.2).clamp(0.0, 1.0) : 0.0;
+    final chromeFadeDuration = _dismissOffsetY > 0.0
+        ? Duration.zero
+        : const Duration(milliseconds: 180);
+    final mediaScale = 1.0 - progress * 0.14;
+
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): s.closeViewer,
@@ -112,7 +261,10 @@ class _ViewerOverlayState extends State<ViewerOverlay> {
           if (canNext) _pageCtrl.nextPage(duration: const Duration(milliseconds: 220), curve: Curves.easeOut);
         },
         const SingleActivator(LogicalKeyboardKey.keyF): () => s.toggleFavorite(asset.id),
-        const SingleActivator(LogicalKeyboardKey.keyI): () => setState(() => _showInfo = !_showInfo),
+        const SingleActivator(LogicalKeyboardKey.keyI): () => setState(() {
+          _showInfo = !_showInfo;
+          if (_showInfo) _chromeVisible = true;
+        }),
         const SingleActivator(LogicalKeyboardKey.keyR): _rotate90,
         const SingleActivator(LogicalKeyboardKey.digit0): _resetTransform,
         const SingleActivator(LogicalKeyboardKey.space): () {
@@ -129,110 +281,314 @@ class _ViewerOverlayState extends State<ViewerOverlay> {
       child: Focus(
         autofocus: true,
         child: Material(
-          color: const Color(0xF207080B),
+          color: Color.fromARGB(scrimAlpha, 0x07, 0x08, 0x0B),
           child: SafeArea(
             child: Stack(
               children: [
-                // Horizontal swipe pager
-                PageView.builder(
-                  controller: _pageCtrl,
-                  physics: _currentScale > 1.05
-                      ? const NeverScrollableScrollPhysics()
-                      : const BouncingScrollPhysics(),
-                  itemCount: s.viewerList.length,
-                  onPageChanged: (idx) {
-                    _resetTransform();
-                    s.stepViewerTo(idx);
+                // Horizontal swipe pager + immediate multi-touch lock + pull-down-to-dismiss
+                Listener(
+                  onPointerDown: (e) {
+                    final wasLocked = _shouldLockPager;
+                    _activePointerIds.add(e.pointer);
+                    if (!wasLocked && _shouldLockPager && mounted) {
+                      setState(() {});
+                    }
                   },
-                  itemBuilder: (context, idx) {
-                    final item = s.viewerList[idx];
-                    final isCurrent = idx == s.viewerIndex;
-                    final imgPath = (isCurrent && detail != null)
-                        ? detail.previewPath
-                        : (item.isVideo || item.isCorrupt ? item.thumbPath : item.path);
-
-                    if (item.isVideo) {
-                      return VideoPlayerSurface(
-                        key: ValueKey('video_${item.id}'),
-                        path: item.path,
-                        fallbackThumbPath: item.thumbPath,
-                        isActive: isCurrent,
-                        onOpenExternal: () => s.openExternal(item.path),
-                        onControlsReady: (play, mute) {
-                          _toggleVideoPlay = play;
-                          _toggleVideoMute = mute;
-                        },
-                      );
+                  onPointerUp: (e) {
+                    final wasLocked = _shouldLockPager;
+                    _activePointerIds.remove(e.pointer);
+                    if (wasLocked != _shouldLockPager && mounted) {
+                      setState(() {});
                     }
-                    if (item.isCorrupt) {
-                      return _FallbackMedia(
-                        thumbPath: imgPath,
-                        isVideo: false,
-                        isCorrupt: true,
-                        onOpenExternal: () => s.openExternal(item.path),
-                      );
+                  },
+                  onPointerCancel: (e) {
+                    final wasLocked = _shouldLockPager;
+                    _activePointerIds.remove(e.pointer);
+                    if (wasLocked != _shouldLockPager && mounted) {
+                      setState(() {});
                     }
-                    // For off-screen GIF/WebP pages, render the static thumb so they don't burn CPU.
-                    final displayPath = (!isCurrent && isGifAsset(item) && item.thumbPath.isNotEmpty)
-                        ? item.thumbPath
-                        : imgPath;
-
-                    final isOddQuarter = isCurrent && (_quarterTurns.round() % 2 == 1);
-                    return LayoutBuilder(
-                      builder: (context, box) {
-                        final content = InteractiveViewer(
-                          transformationController: isCurrent ? _txCtrl : null,
-                          minScale: 1.0,
-                          maxScale: 8.0,
-                          onInteractionUpdate: (d) {
-                            if (isCurrent) {
-                              setState(() {
-                                _currentScale = _txCtrl.value.getMaxScaleOnAxis();
-                                if (d.rotation != 0) _liveRotation = d.rotation;
-                              });
-                            }
-                          },
-                          onInteractionEnd: (_) {
-                            if (isCurrent && _liveRotation != 0) _snapRotation();
-                          },
-                          child: Center(
-                            child: Transform.rotate(
-                              angle: isCurrent ? (_quarterTurns * math.pi / 2 + _liveRotation) : 0,
-                              child: SizedBox(
-                                width: isOddQuarter ? box.maxHeight : box.maxWidth,
-                                height: isOddQuarter ? box.maxWidth : box.maxHeight,
-                                child: Image.file(
-                                  File(displayPath),
-                                  fit: BoxFit.contain,
-                                  gaplessPlayback: true,
-                                  errorBuilder: (_, _, _) => _FallbackMedia(
-                                    thumbPath: item.thumbPath,
-                                    isVideo: false,
-                                    isCorrupt: true,
-                                    onOpenExternal: () => s.openExternal(item.path),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        );
-                        return GestureDetector(
-                          onDoubleTap: () {
-                            if (!isCurrent) return;
-                            if (_currentScale > 1.2) {
-                              _resetTransform();
+                  },
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.translucent,
+                    onVerticalDragStart: _canDragToDismiss
+                        ? (_) => _dismissCtrl.stop()
+                        : null,
+                    onVerticalDragUpdate: _canDragToDismiss
+                        ? (details) {
+                            if (_dismissOffsetY <= 0.0 && details.delta.dy <= 0.0) return;
+                            setState(() {
+                              _dismissOffsetY =
+                                  (_dismissOffsetY + details.delta.dy).clamp(0.0, double.infinity);
+                            });
+                          }
+                        : null,
+                    onVerticalDragEnd: _canDragToDismiss
+                        ? (details) {
+                            final velocityY = details.primaryVelocity ?? 0.0;
+                            if (shouldDismissOnRelease(
+                              offsetY: _dismissOffsetY,
+                              velocityY: velocityY,
+                            )) {
+                              setState(() => _dismissOffsetY = 0.0);
+                              s.closeViewer();
                             } else {
-                              setState(() {
-                                _txCtrl.value = Matrix4.diagonal3Values(2.5, 2.5, 1.0);
-                                _currentScale = 2.5;
-                              });
+                              _springDismissBack();
                             }
+                          }
+                        : null,
+                    onVerticalDragCancel: _canDragToDismiss ? _springDismissBack : null,
+                    child: Transform.translate(
+                      offset: Offset(0, _dismissOffsetY),
+                      child: Transform.scale(
+                        scale: mediaScale,
+                        child: PageView.builder(
+                          controller: _pageCtrl,
+                          physics: _shouldLockPager
+                              ? const NeverScrollableScrollPhysics()
+                              : const BouncingScrollPhysics(),
+                          itemCount: s.viewerList.length,
+                          onPageChanged: (idx) {
+                            _resetTransform();
+                            s.stepViewerTo(idx);
                           },
-                          child: content,
-                        );
-                      },
-                    );
-                  },
+                          itemBuilder: (context, idx) {
+                            final item = s.viewerList[idx];
+                            final isCurrent = idx == s.viewerIndex;
+                            final imgPath = (isCurrent && detail != null)
+                                ? detail.previewPath
+                                : (item.isVideo || item.isCorrupt ? item.thumbPath : item.path);
+
+                            if (item.isVideo) {
+                              final rawW = (item.width ?? 0).toDouble();
+                              final rawH = (item.height ?? 0).toDouble();
+                              final swap = item.orientation == 5 ||
+                                  item.orientation == 6 ||
+                                  item.orientation == 7 ||
+                                  item.orientation == 8;
+                              final dispW = swap ? rawH : rawW;
+                              final dispH = swap ? rawW : rawH;
+                              final initAspect = (dispW > 0 && dispH > 0) ? dispW / dispH : null;
+                              return VideoPlayerSurface(
+                                key: ValueKey('video_${item.id}'),
+                                path: item.path,
+                                fallbackThumbPath: item.thumbPath,
+                                initialAspectRatio: initAspect,
+                                isActive: isCurrent,
+                                controlsVisible: chromeOpacity > 0.1,
+                                controlsFadeDuration: chromeFadeDuration,
+                                onTapVideo: _toggleChrome,
+                                onOpenExternal: () => s.openExternal(item.path),
+                                onControlsReady: (play, mute) {
+                                  _toggleVideoPlay = play;
+                                  _toggleVideoMute = mute;
+                                },
+                              );
+                            }
+                            if (item.isCorrupt) {
+                              return _FallbackMedia(
+                                thumbPath: imgPath,
+                                isVideo: false,
+                                isCorrupt: true,
+                                onOpenExternal: () => s.openExternal(item.path),
+                              );
+                            }
+                            // For off-screen GIF/WebP pages, render the static thumb so they don't burn CPU.
+                            final displayPath = (!isCurrent && isGifAsset(item) && item.thumbPath.isNotEmpty)
+                                ? item.thumbPath
+                                : imgPath;
+
+                            final angleRad = isCurrent ? _currentAngleRad : 0.0;
+                            final rawW = (item.width ?? 0).toDouble();
+                            final rawH = (item.height ?? 0).toDouble();
+                            final swap = item.orientation == 5 ||
+                                item.orientation == 6 ||
+                                item.orientation == 7 ||
+                                item.orientation == 8;
+                            final imgW = swap ? rawH : rawW;
+                            final imgH = swap ? rawW : rawH;
+                            return LayoutBuilder(
+                              builder: (context, box) {
+                                final fitScale = isCurrent
+                                    ? rotationFitScale(
+                                        viewW: box.maxWidth,
+                                        viewH: box.maxHeight,
+                                        imageW: imgW > 0 ? imgW : box.maxWidth,
+                                        imageH: imgH > 0 ? imgH : box.maxHeight,
+                                        angleRad: angleRad,
+                                      )
+                                    : 1.0;
+                                final content = InteractiveViewer(
+                                  transformationController: isCurrent ? _txCtrl : null,
+                                  minScale: 1.0,
+                                  maxScale: 8.0,
+                                  onInteractionStart: (d) {
+                                    if (!isCurrent) return;
+                                    _zoomCtrl.stop();
+                                    if (d.pointerCount >= 2) {
+                                      _cancelTapState();
+                                      setState(() => _isMultiTouchGesture = true);
+                                    }
+                                  },
+                                  onInteractionUpdate: (d) {
+                                    if (!isCurrent || _isQuickZooming) return;
+                                    final nextScale = _txCtrl.value.getMaxScaleOnAxis();
+                                    final nextMulti = _isMultiTouchGesture ||
+                                        d.pointerCount >= 2 ||
+                                        d.scale != 1.0;
+                                    if (nextScale != _currentScale ||
+                                        nextMulti != _isMultiTouchGesture) {
+                                      setState(() {
+                                        _currentScale = nextScale;
+                                        _isMultiTouchGesture = nextMulti;
+                                      });
+                                    }
+                                  },
+                                  onInteractionEnd: (_) {
+                                    if (!isCurrent) return;
+                                    setState(() {
+                                      _currentScale = _txCtrl.value.getMaxScaleOnAxis();
+                                      _isMultiTouchGesture = false;
+                                    });
+                                  },
+                                  child: Center(
+                                    child: Transform.scale(
+                                      scale: fitScale,
+                                      child: Transform.rotate(
+                                        angle: angleRad,
+                                        child: SizedBox(
+                                          width: box.maxWidth,
+                                          height: box.maxHeight,
+                                          child: Image.file(
+                                            File(displayPath),
+                                            fit: BoxFit.contain,
+                                            gaplessPlayback: true,
+                                            errorBuilder: (_, _, _) => _FallbackMedia(
+                                              thumbPath: item.thumbPath,
+                                              isVideo: false,
+                                              isCorrupt: true,
+                                              onOpenExternal: () => s.openExternal(item.path),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                );
+                                return Listener(
+                                  onPointerDown: (e) {
+                                    if (!isCurrent) return;
+                                    if (_activePointerIds.length >= 2) {
+                                      _cancelTapState();
+                                      return;
+                                    }
+                                    final now = DateTime.now();
+                                    _tapDownTime = now;
+                                    _tapDownPos = e.localPosition;
+                                    _tapMoved = false;
+                                    final prevTime = _lastTapUpTime;
+                                    if (prevTime != null &&
+                                        now.difference(prevTime).inMilliseconds <= 300 &&
+                                        (e.localPosition - _lastTapUpPos).distance <= 40.0) {
+                                      _pendingSingleTapTimer?.cancel();
+                                      _pendingSingleTapTimer = null;
+                                      _secondTapActive = true;
+                                      _quickZoomFocal = e.localPosition;
+                                      _quickZoomStartPos = e.localPosition;
+                                      _quickZoomStartScale = _currentScale;
+                                      _isQuickZooming = false;
+                                    }
+                                  },
+                                  onPointerMove: (e) {
+                                    if (!isCurrent) return;
+                                    if (_activePointerIds.length >= 2) {
+                                      _cancelTapState();
+                                      return;
+                                    }
+                                    if ((e.localPosition - _tapDownPos).distance >= 10.0) {
+                                      _tapMoved = true;
+                                    }
+                                    if (!_secondTapActive) return;
+                                    final dy = e.localPosition.dy - _quickZoomStartPos.dy;
+                                    if (!_isQuickZooming && dy.abs() >= 10.0) {
+                                      _zoomCtrl.stop();
+                                      setState(() => _isQuickZooming = true);
+                                    }
+                                    if (_isQuickZooming) {
+                                      final nextScale = quickZoomScale(
+                                        startScale: _quickZoomStartScale,
+                                        deltaY: dy,
+                                      );
+                                      final z = computeFocalZoom(
+                                        focalX: _quickZoomFocal.dx,
+                                        focalY: _quickZoomFocal.dy,
+                                        viewW: box.maxWidth,
+                                        viewH: box.maxHeight,
+                                        targetScale: nextScale,
+                                      );
+                                      _txCtrl.value = Matrix4.diagonal3Values(
+                                        z.scale,
+                                        z.scale,
+                                        1.0,
+                                      )..setTranslationRaw(z.tx, z.ty, 0.0);
+                                      _currentScale = z.scale;
+                                    }
+                                  },
+                                  onPointerUp: (e) {
+                                    if (!isCurrent) return;
+                                    if (_secondTapActive) {
+                                      final wasQuick = _isQuickZooming;
+                                      _secondTapActive = false;
+                                      _lastTapUpTime = null;
+                                      if (wasQuick) {
+                                        setState(() {
+                                          _isQuickZooming = false;
+                                          _currentScale = _txCtrl.value.getMaxScaleOnAxis();
+                                        });
+                                      } else if (_currentScale > 1.2) {
+                                        _animateMatrixTo(Matrix4.identity());
+                                      } else {
+                                        final z = computeFocalZoom(
+                                          focalX: _quickZoomFocal.dx,
+                                          focalY: _quickZoomFocal.dy,
+                                          viewW: box.maxWidth,
+                                          viewH: box.maxHeight,
+                                          targetScale: 2.5,
+                                        );
+                                        final target = Matrix4.diagonal3Values(
+                                          z.scale,
+                                          z.scale,
+                                          1.0,
+                                        )..setTranslationRaw(z.tx, z.ty, 0.0);
+                                        _animateMatrixTo(target);
+                                      }
+                                      return;
+                                    }
+                                    final down = _tapDownTime;
+                                    if (!_tapMoved &&
+                                        down != null &&
+                                        DateTime.now().difference(down).inMilliseconds < 300) {
+                                      _lastTapUpTime = DateTime.now();
+                                      _lastTapUpPos = e.localPosition;
+                                      _pendingSingleTapTimer?.cancel();
+                                      _pendingSingleTapTimer = Timer(
+                                        const Duration(milliseconds: 240),
+                                        () {
+                                          _pendingSingleTapTimer = null;
+                                          _toggleChrome();
+                                        },
+                                      );
+                                    }
+                                  },
+                                  onPointerCancel: (_) => _cancelTapState(),
+                                  child: content,
+                                );
+                              },
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
 
                 // Top floating pill
@@ -240,7 +596,12 @@ class _ViewerOverlayState extends State<ViewerOverlay> {
                   left: 12,
                   right: 12,
                   top: 8,
-                  child: Container(
+                  child: AnimatedOpacity(
+                    duration: chromeFadeDuration,
+                    opacity: chromeOpacity,
+                    child: IgnorePointer(
+                      ignoring: chromeOpacity < 0.1,
+                      child: Container(
                     height: 50,
                     padding: const EdgeInsets.symmetric(horizontal: 6),
                     decoration: BoxDecoration(
@@ -286,9 +647,14 @@ class _ViewerOverlayState extends State<ViewerOverlay> {
                             Icons.info_outline_rounded,
                             color: _showInfo ? Theme.of(context).colorScheme.primary : const Color(0xFFF0F1F6),
                           ),
-                          onPressed: () => setState(() => _showInfo = !_showInfo),
+                          onPressed: () => setState(() {
+                            _showInfo = !_showInfo;
+                            if (_showInfo) _chromeVisible = true;
+                          }),
                         ),
                       ],
+                    ),
+                  ),
                     ),
                   ),
                 ),
@@ -298,7 +664,12 @@ class _ViewerOverlayState extends State<ViewerOverlay> {
                   left: 16,
                   right: 16,
                   bottom: asset.isVideo ? 140 : 82,
-                  child: Column(
+                  child: AnimatedOpacity(
+                    duration: chromeFadeDuration,
+                    opacity: chromeOpacity,
+                    child: IgnorePointer(
+                      ignoring: chromeOpacity < 0.1,
+                      child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       if (detail != null && detail.barcodes.isNotEmpty)
@@ -373,6 +744,8 @@ class _ViewerOverlayState extends State<ViewerOverlay> {
                       ],
                     ],
                   ),
+                    ),
+                  ),
                 ),
 
                 // Bottom floating action pill
@@ -380,7 +753,12 @@ class _ViewerOverlayState extends State<ViewerOverlay> {
                   left: 0,
                   right: 0,
                   bottom: 14,
-                  child: Center(
+                  child: AnimatedOpacity(
+                    duration: chromeFadeDuration,
+                    opacity: chromeOpacity,
+                    child: IgnorePointer(
+                      ignoring: chromeOpacity < 0.1,
+                      child: Center(
                     child: Container(
                       height: 54,
                       padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -439,6 +817,8 @@ class _ViewerOverlayState extends State<ViewerOverlay> {
                           ),
                         ],
                       ),
+                    ),
+                  ),
                     ),
                   ),
                 ),

@@ -9,6 +9,7 @@
 #include <mpv/render_gl.h>
 
 #include <atomic>
+#include <clocale>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -75,6 +76,7 @@ struct MpvPlayerState {
   std::mutex render_mutex;
   std::atomic<bool> destroyed{false};
   std::atomic<bool> event_sink_active{false};
+  std::atomic<bool> first_frame_emitted{false};
   std::atomic<gint32> video_w{1};
   std::atomic<gint32> video_h{1};
   std::thread event_thread;
@@ -270,6 +272,9 @@ static gboolean lumen_mpv_texture_populate(FlTextureGL* texture,
     } else {
       eglMakeCurrent(s->egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE,
                      EGL_NO_CONTEXT);
+    }
+    if (req_w > 1 && req_h > 1 && !s->first_frame_emitted.exchange(true)) {
+      EmitEvent(s, "firstFrame", fl_value_new_bool(true));
     }
   }
 
@@ -482,6 +487,7 @@ static void HandleMethodCall(FlMethodChannel* channel,
     s->event_channel = ctx->event_channel;
     s->event_sink_active.store(ctx->event_sink_active);
 
+    std::setlocale(LC_NUMERIC, "C");
     s->mpv = mpv_create();
     if (!s->mpv) {
       fl_method_call_respond_error(call, "MPV", "mpv_create failed", nullptr, nullptr);
@@ -598,6 +604,7 @@ static void HandleMethodCall(FlMethodChannel* channel,
     const bool play = (play_val && fl_value_get_type(play_val) == FL_VALUE_TYPE_BOOL)
                           ? fl_value_get_bool(play_val)
                           : true;
+    ctx->active->first_frame_emitted.store(false);
     int pause_flag = play ? 0 : 1;
     mpv_set_property(ctx->active->mpv, "pause", MPV_FORMAT_FLAG, &pause_flag);
     const char* cmd[] = {"loadfile", path, "replace", nullptr};

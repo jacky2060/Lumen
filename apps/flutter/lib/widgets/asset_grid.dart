@@ -27,25 +27,25 @@ List<AssetGridSection> groupAssetsByDate(
   final today = DateTime.now();
   final todayDate = DateTime(today.year, today.month, today.day);
   final sections = <AssetGridSection>[];
-  String? lastMonth;
+  String? lastMonthKey;
   int i = 0;
 
   while (i < assets.length) {
     final dk = assets[i].dateKey;
-    final parsed = _parseDate(dk);
-    final monthKey = parsed != null ? '${parsed.year}-${parsed.month}' : 'unknown';
+    final monthKey = dk.length >= 7 ? dk.substring(0, 7) : 'unknown';
 
     int end = i + 1;
     while (end < assets.length) {
-      final p2 = _parseDate(assets[end].dateKey);
-      final mk2 = p2 != null ? '${p2.year}-${p2.month}' : 'unknown';
+      final dk2 = assets[end].dateKey;
+      final mk2 = dk2.length >= 7 ? dk2.substring(0, 7) : 'unknown';
       if (mk2 != monthKey) break;
-      if (groupMode == 0 && assets[end].dateKey != dk) break;
+      if (groupMode == 0 && dk2 != dk) break;
       end++;
     }
 
-    final showMajor = monthKey != lastMonth;
-    lastMonth = monthKey;
+    final showMajor = monthKey != lastMonthKey;
+    lastMonthKey = monthKey;
+    final parsed = _parseDate(dk);
     final majorTitle = showMajor ? _formatMonth(parsed) : null;
     final dayTitle = groupMode == 0 ? _formatDay(parsed, todayDate) : null;
     sections.add(
@@ -101,7 +101,7 @@ int computeGridCrossAxisCount(double width, {required int density, required bool
   return raw < minCols ? minCols : raw;
 }
 
-class AssetGrid extends StatelessWidget {
+class AssetGrid extends StatefulWidget {
   const AssetGrid({
     super.key,
     required this.assets,
@@ -112,8 +112,6 @@ class AssetGrid extends StatelessWidget {
     required this.onTapAsset,
     required this.onRequestThumbs,
     this.bottomPadding = 16,
-    this.hasMore = false,
-    this.onLoadMore,
   });
 
   final List<rust.FrbAsset> assets;
@@ -124,32 +122,70 @@ class AssetGrid extends StatelessWidget {
   final void Function(List<rust.FrbAsset> list, int index) onTapAsset;
   final void Function(List<rust.FrbAsset> visible) onRequestThumbs;
   final double bottomPadding;
-  final bool hasMore;
-  final VoidCallback? onLoadMore;
+
+  @override
+  State<AssetGrid> createState() => _AssetGridState();
+}
+
+class _AssetGridState extends State<AssetGrid> {
+  List<AssetGridSection> _sections = const [];
+  List<int> _offsets = const [];
+  int _cachedLen = -1;
+  int _cachedGroupMode = -1;
+  int? _cachedFirstId;
+  int? _cachedLastId;
+  String _cachedFirstDate = '';
+  String _cachedLastDate = '';
+
+  void _ensureSections() {
+    final assets = widget.assets;
+    final len = assets.length;
+    final firstId = len > 0 ? assets.first.id : null;
+    final lastId = len > 0 ? assets.last.id : null;
+    final firstDate = len > 0 ? assets.first.dateKey : '';
+    final lastDate = len > 0 ? assets.last.dateKey : '';
+    if (len == _cachedLen &&
+        widget.groupMode == _cachedGroupMode &&
+        firstId == _cachedFirstId &&
+        lastId == _cachedLastId &&
+        firstDate == _cachedFirstDate &&
+        lastDate == _cachedLastDate) {
+      return;
+    }
+    _cachedLen = len;
+    _cachedGroupMode = widget.groupMode;
+    _cachedFirstId = firstId;
+    _cachedLastId = lastId;
+    _cachedFirstDate = firstDate;
+    _cachedLastDate = lastDate;
+    _sections = groupAssetsByDate(assets, groupMode: widget.groupMode);
+    final offsets = <int>[];
+    var acc = 0;
+    for (final s in _sections) {
+      offsets.add(acc);
+      acc += s.items.length;
+    }
+    _offsets = offsets;
+  }
 
   @override
   Widget build(BuildContext context) {
-    final sections = groupAssetsByDate(assets, groupMode: groupMode);
-    final gap = isCompact ? 3.0 : 6.0;
+    _ensureSections();
+    final sections = _sections;
+    final offsets = _offsets;
+    final gap = widget.isCompact ? 3.0 : 6.0;
 
     return LayoutBuilder(
       builder: (context, constraints) {
         final cols = computeGridCrossAxisCount(
           constraints.maxWidth,
-          density: density,
-          isCompact: isCompact,
+          density: widget.density,
+          isCompact: widget.isCompact,
         );
         final scheme = Theme.of(context).colorScheme;
-        // Precompute flat offsets per section for instant viewer index lookup.
-        final offsets = <int>[];
-        var acc = 0;
-        for (final s in sections) {
-          offsets.add(acc);
-          acc += s.items.length;
-        }
 
         return CustomScrollView(
-          key: PageStorageKey<String>(storageKey),
+          key: PageStorageKey<String>(widget.storageKey),
           slivers: [
             for (var si = 0; si < sections.length; si++) ...[
               if (sections[si].majorTitle != null)
@@ -203,33 +239,21 @@ class AssetGrid extends StatelessWidget {
                 ),
                 delegate: SliverChildBuilderDelegate(
                   (context, index) {
-                    final item = sections[si].items[index];
-                    if (item.thumbPath.isEmpty) {
-                      onRequestThumbs([item]);
-                    }
                     final flatIdx = offsets[si] + index;
+                    final item = widget.assets[flatIdx];
+                    if (item.thumbPath.isEmpty) {
+                      widget.onRequestThumbs([item]);
+                    }
                     return AssetTileWidget(
                       asset: item,
-                      onTap: () => onTapAsset(assets, flatIdx),
+                      onTap: () => widget.onTapAsset(widget.assets, flatIdx),
                     );
                   },
                   childCount: sections[si].items.length,
                 ),
               ),
             ],
-            if (hasMore && onLoadMore != null)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  child: Center(
-                    child: FilledButton.tonal(
-                      onPressed: onLoadMore,
-                      child: const Text('Load more'),
-                    ),
-                  ),
-                ),
-              ),
-            SliverToBoxAdapter(child: SizedBox(height: bottomPadding)),
+            SliverToBoxAdapter(child: SizedBox(height: widget.bottomPadding)),
           ],
         );
       },

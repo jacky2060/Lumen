@@ -6,7 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../services/platform_bridge.dart';
 import '../src/rust/api.dart' as rust;
 
-enum LumenTab { timeline, search, people, categories, duplicates, settings, library }
+enum LumenTab { timeline, search, people, albums, categories, duplicates, settings, library }
 
 enum PeopleMode { grid, detail }
 
@@ -20,6 +20,8 @@ class LumenState extends ChangeNotifier {
   Timer? _thumbFlushTimer;
   final Map<int, String> _pendingThumbs = {};
   int _searchGen = 0;
+  int _timelineGen = 0;
+  bool _androidSyncInFlight = false;
 
   bool initialized = false;
   bool mediaPermissionGranted = true;
@@ -150,7 +152,7 @@ class LumenState extends ChangeNotifier {
 
     await refreshAll();
     if (isAndroid && mediaPermissionGranted) {
-      await _syncAndroidMediaStoreAndScan(isStartup: true);
+      unawaited(_syncAndroidMediaStoreAndScan(isStartup: true));
     } else {
       await rust.startBackgroundServices(runAutoScan: !isAndroid);
     }
@@ -349,17 +351,39 @@ class LumenState extends ChangeNotifier {
   }
 
   Future<void> refreshTimeline({bool notify = true}) async {
-    final rows = await rust.listTimeline(
-      filter: timelineFilter,
+    final gen = ++_timelineGen;
+    final filter = timelineFilter;
+    // Fast initial paint (500 items), then seamlessly load the full library in background.
+    final initial = await rust.listTimeline(
+      filter: filter,
       limit: timelineLimit,
     );
-    timelineAssets = rows;
+    if (gen != _timelineGen) return;
+    timelineAssets = initial;
     _timelineIndexById
       ..clear()
       ..addEntries(
-        List.generate(rows.length, (i) => MapEntry(rows[i].id, i)),
+        List.generate(initial.length, (i) => MapEntry(initial[i].id, i)),
       );
     if (notify) notifyListeners();
+
+    if (initial.length >= timelineLimit && timelineLimit < 100000) {
+      unawaited(() async {
+        final full = await rust.listTimeline(
+          filter: filter,
+          limit: 100000,
+        );
+        if (gen != _timelineGen) return;
+        timelineLimit = full.length > timelineLimit ? full.length : timelineLimit;
+        timelineAssets = full;
+        _timelineIndexById
+          ..clear()
+          ..addEntries(
+            List.generate(full.length, (i) => MapEntry(full[i].id, i)),
+          );
+        notifyListeners();
+      }());
+    }
   }
 
   void requestThumbsFor(List<rust.FrbAsset> assets) {
@@ -393,16 +417,27 @@ class LumenState extends ChangeNotifier {
   }
 
   Future<void> _syncAndroidMediaStoreAndScan({required bool isStartup}) async {
-    final dirs = await platform.getPublicMediaDirs();
-    if (dirs.isNotEmpty) {
-      watchedDirs = await rust.addWatchedDirs(dirs: dirs, triggerScan: false);
+    if (_androidSyncInFlight) return;
+    _androidSyncInFlight = true;
+    try {
+      if (isStartup && watchedDirs.isEmpty) {
+        final dirs = await platform.getPublicMediaDirs();
+        if (dirs.isNotEmpty) {
+          watchedDirs = await rust.addWatchedDirs(dirs: dirs, triggerScan: false);
+        }
+      }
+      final entries = await platform.queryMediaStoreAssets();
+      if (entries.isNotEmpty) {
+        final changed = await rust.ingestMediastoreEntries(entries: entries);
+        if (changed > 0) {
+          await refreshTimeline();
+        }
+      } else if (!isStartup) {
+        await rust.runScanAll(isStartup: false);
+      }
+    } finally {
+      _androidSyncInFlight = false;
     }
-    final entries = await platform.queryMediaStoreAssets();
-    if (entries.isNotEmpty) {
-      await rust.ingestMediastoreEntries(entries: entries);
-    }
-    await refreshTimeline();
-    await rust.runScanAll(isStartup: isStartup);
   }
 
   void dismissError() {
@@ -433,7 +468,10 @@ class LumenState extends ChangeNotifier {
   void setCategoriesMode(CategoriesMode mode, {bool? isAlbum}) {
     if (isAlbum != null) collectionIsAlbum = isAlbum;
     categoriesMode = mode;
-    activeTab = LumenTab.categories;
+    activeTab = (mode == CategoriesMode.albumsGrid ||
+            (mode == CategoriesMode.collectionDetail && collectionIsAlbum))
+        ? LumenTab.albums
+        : LumenTab.categories;
     notifyListeners();
   }
 
@@ -518,12 +556,16 @@ class LumenState extends ChangeNotifier {
 
   // ---- Navigation & Back ----
 
-  void navigate(LumenTab tab) {
-    if (tab == LumenTab.timeline && timelineFilter == 1) {
+  void navigate(LumenTab tab, {bool resetTimelineFilter = true}) {
+    if (resetTimelineFilter && tab == LumenTab.timeline && timelineFilter == 1) {
       timelineFilter = 0;
       unawaited(refreshTimeline());
     }
     if (tab == LumenTab.people) peopleMode = PeopleMode.grid;
+    if (tab == LumenTab.albums) {
+      collectionIsAlbum = true;
+      categoriesMode = CategoriesMode.albumsGrid;
+    }
     if (tab == LumenTab.categories) {
       collectionIsAlbum = false;
       categoriesMode = CategoriesMode.categoriesGrid;
@@ -543,16 +585,18 @@ class LumenState extends ChangeNotifier {
       notifyListeners();
       return true;
     }
-    if (activeTab == LumenTab.categories &&
+    if ((activeTab == LumenTab.categories || activeTab == LumenTab.albums) &&
         categoriesMode != CategoriesMode.categoriesGrid &&
         categoriesMode != CategoriesMode.albumsGrid) {
       categoriesMode = collectionIsAlbum
           ? CategoriesMode.albumsGrid
           : CategoriesMode.categoriesGrid;
+      activeTab = collectionIsAlbum ? LumenTab.albums : LumenTab.categories;
       notifyListeners();
       return true;
     }
     if (activeTab == LumenTab.people ||
+        activeTab == LumenTab.albums ||
         activeTab == LumenTab.categories ||
         activeTab == LumenTab.duplicates ||
         activeTab == LumenTab.settings) {
@@ -779,7 +823,7 @@ class LumenState extends ChangeNotifier {
     activeCollectionName = a.name;
     categoriesMode = CategoriesMode.collectionDetail;
     collectionAssets = await rust.listCollectionAssets(id: a.dirPath, isAlbum: true);
-    activeTab = LumenTab.categories;
+    activeTab = LumenTab.albums;
     notifyListeners();
     requestThumbsFor(collectionAssets);
   }

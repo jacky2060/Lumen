@@ -353,13 +353,18 @@ pub fn run_source_sync_phase(
     let discovered = lumen_media::walk_media_dirs(&cfg.watched_dirs, &cfg.ignore_globs)
         .map_err(|e| e.to_string())?;
     let store = LumenStore::open(&svc.db_path).map_err(|e| e.to_string())?;
+    let fingerprints = store.load_sync_fingerprints().map_err(|e| e.to_string())?;
 
     let pending: Vec<_> = discovered
         .into_iter()
         .filter(|f| {
-            store
-                .needs_source_sync(&f.path, f.size_bytes, f.mtime_ms)
-                .unwrap_or(false)
+            let key = f.path.to_string_lossy();
+            match fingerprints.get(key.as_ref()) {
+                Some(&(prev_size, prev_mtime_sec)) => {
+                    prev_size != f.size_bytes as i64 || prev_mtime_sec != (f.mtime_ms / 1000)
+                }
+                None => true,
+            }
         })
         .collect();
     let total = pending.len();
@@ -497,8 +502,9 @@ pub fn spawn_sha256_backfill(svc: Arc<LumenService>) {
                 if svc.shutting_down.load(Ordering::Acquire) {
                     break;
                 }
+                let batch_limit = if cfg!(target_os = "android") { 16 } else { 64 };
                 let batch: Vec<_> = store
-                    .assets_needing_sha256(64)
+                    .assets_needing_sha256(batch_limit)
                     .unwrap_or_default()
                     .into_iter()
                     .filter(|a| !failed_ids.contains(&a.id))
@@ -506,10 +512,18 @@ pub fn spawn_sha256_backfill(svc: Arc<LumenService>) {
                 if batch.is_empty() {
                     break;
                 }
-                let results: Vec<(lumen_core::AssetId, Option<String>)> = batch
-                    .par_iter()
-                    .map(|a| (a.id, lumen_media::sha256_file(&a.path).ok()))
-                    .collect();
+                let results: Vec<(lumen_core::AssetId, Option<String>)> =
+                    if cfg!(target_os = "android") {
+                        batch
+                            .iter()
+                            .map(|a| (a.id, lumen_media::sha256_file(&a.path).ok()))
+                            .collect()
+                    } else {
+                        batch
+                            .par_iter()
+                            .map(|a| (a.id, lumen_media::sha256_file(&a.path).ok()))
+                            .collect()
+                    };
                 for (id, sha) in results {
                     if let Some(h) = sha {
                         let _ = store.update_asset_sha256(id, &h);
@@ -517,7 +531,11 @@ pub fn spawn_sha256_backfill(svc: Arc<LumenService>) {
                         failed_ids.insert(id);
                     }
                 }
-                thread::sleep(Duration::from_millis(50));
+                thread::sleep(Duration::from_millis(if cfg!(target_os = "android") {
+                    200
+                } else {
+                    50
+                }));
             }
             svc.sha256_running.store(false, Ordering::Release);
         });

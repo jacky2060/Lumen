@@ -48,6 +48,13 @@ class MainActivity : FlutterActivity() {
     private var mediaObserver: ContentObserver? = null
     private var platformChannel: MethodChannel? = null
     private var videoPlayerPlugin: VideoPlayerPlugin? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mediaQueryInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val mediaChangeRunnable = Runnable {
+        if (hasMediaPermission()) {
+            platformChannel?.invokeMethod("onMediaChanged", null)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -82,10 +89,20 @@ class MainActivity : FlutterActivity() {
                 "hasMediaPermission" -> result.success(hasMediaPermission())
                 "getPublicMediaDirs" -> result.success(getPublicMediaDirs())
                 "queryMediaStoreAssets" -> {
-                    Thread {
-                        val entries = queryMediaStoreAssets()
-                        runOnUiThread { result.success(entries) }
-                    }.start()
+                    if (!mediaQueryInFlight.compareAndSet(false, true)) {
+                        result.success("[]")
+                    } else {
+                        Thread {
+                            val json = try {
+                                queryMediaStoreAssetsJson()
+                            } finally {
+                                mediaQueryInFlight.set(false)
+                            }
+                            mainHandler.post {
+                                if (!isDestroyed) result.success(json)
+                            }
+                        }.start()
+                    }
                 }
                 "copyImageToClipboard" -> {
                     val path = call.argument<String>("path")
@@ -123,6 +140,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(mediaChangeRunnable)
         videoPlayerPlugin?.disposePlayer()
         videoPlayerPlugin = null
         mediaObserver?.let { contentResolver.unregisterContentObserver(it) }
@@ -145,11 +163,10 @@ class MainActivity : FlutterActivity() {
 
     private fun registerMediaObserver() {
         if (mediaObserver != null) return
-        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        val observer = object : ContentObserver(mainHandler) {
             override fun onChange(selfChange: Boolean) {
-                if (hasMediaPermission()) {
-                    platformChannel?.invokeMethod("onMediaChanged", null)
-                }
+                mainHandler.removeCallbacks(mediaChangeRunnable)
+                mainHandler.postDelayed(mediaChangeRunnable, 1500L)
             }
         }
         mediaObserver = observer
@@ -166,9 +183,9 @@ class MainActivity : FlutterActivity() {
         return candidates.filter { it.exists() }.map { it.absolutePath }
     }
 
-    private fun queryMediaStoreAssets(): List<Map<String, Any?>> {
-        val out = ArrayList<Map<String, Any?>>()
-        if (!hasMediaPermission()) return out
+    private fun queryMediaStoreAssetsJson(): String {
+        val arr = org.json.JSONArray()
+        if (!hasMediaPermission()) return "[]"
 
         val collections = listOf(
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI to false,
@@ -212,29 +229,27 @@ class MainActivity : FlutterActivity() {
                         val size = if (idxSize >= 0) c.getLong(idxSize).coerceAtLeast(0) else 0L
                         val modSec = if (idxMod >= 0) c.getLong(idxMod) else 0L
                         val takenMs = if (idxTaken >= 0 && !c.isNull(idxTaken)) c.getLong(idxTaken) else 0L
-                        val w = if (idxW >= 0 && !c.isNull(idxW)) c.getInt(idxW) else null
-                        val h = if (idxH >= 0 && !c.isNull(idxH)) c.getInt(idxH) else null
-                        val dur = if (idxDur >= 0 && !c.isNull(idxDur)) c.getLong(idxDur) else null
-                        val ori = if (idxOri >= 0 && !c.isNull(idxOri)) c.getInt(idxOri) else null
-                        out.add(
-                            mapOf(
-                                "path" to path,
-                                "mimeType" to mime,
-                                "sizeBytes" to size,
-                                "mtimeMs" to (modSec * 1000L),
-                                "capturedAt" to if (takenMs > 0L) takenMs / 1000L else null,
-                                "width" to if (w != null && w > 0) w else null,
-                                "height" to if (h != null && h > 0) h else null,
-                                "durationMs" to if (dur != null && dur > 0L) dur else null,
-                                "orientation" to if (ori != null && ori > 0) ori else null,
-                            )
-                        )
+                        val w = if (idxW >= 0 && !c.isNull(idxW)) c.getInt(idxW) else 0
+                        val h = if (idxH >= 0 && !c.isNull(idxH)) c.getInt(idxH) else 0
+                        val dur = if (idxDur >= 0 && !c.isNull(idxDur)) c.getLong(idxDur) else 0L
+                        val ori = if (idxOri >= 0 && !c.isNull(idxOri)) c.getInt(idxOri) else 0
+                        val obj = org.json.JSONObject()
+                        obj.put("path", path)
+                        obj.put("mimeType", mime)
+                        obj.put("sizeBytes", size)
+                        obj.put("mtimeMs", modSec * 1000L)
+                        if (takenMs > 0L) obj.put("capturedAt", takenMs / 1000L)
+                        if (w > 0) obj.put("width", w)
+                        if (h > 0) obj.put("height", h)
+                        if (dur > 0L) obj.put("durationMs", dur)
+                        if (ori > 0) obj.put("orientation", ori)
+                        arr.put(obj)
                     }
                 }
             } catch (_: Throwable) {
             }
         }
-        return out
+        return arr.toString()
     }
 
     private fun contentUriForFile(path: String): Uri =

@@ -46,6 +46,7 @@ class AdaptiveShell extends StatelessWidget {
             LumenTab.timeline => TimelineView(isCompact: isCompact, bottomClearance: bottomClearance),
             LumenTab.search => SearchView(isCompact: isCompact, bottomClearance: bottomClearance),
             LumenTab.people => PeopleView(isCompact: isCompact, bottomClearance: bottomClearance),
+            LumenTab.albums => CategoriesView(isCompact: isCompact, bottomClearance: bottomClearance),
             LumenTab.categories => CategoriesView(isCompact: isCompact, bottomClearance: bottomClearance),
             LumenTab.duplicates => DuplicatesView(isCompact: isCompact, bottomClearance: bottomClearance),
             LumenTab.settings => SettingsView(isCompact: isCompact, bottomClearance: bottomClearance),
@@ -230,10 +231,11 @@ class _Rail extends StatelessWidget {
       (LumenTab.timeline, Icons.photo_outlined, 'Photos'),
       (LumenTab.search, Icons.search_rounded, 'Search'),
       (LumenTab.library, Icons.grid_view_rounded, 'Library'),
-      (LumenTab.people, Icons.people_outline_rounded, 'People'),
+      (LumenTab.albums, Icons.photo_album_outlined, 'Albums'),
       (LumenTab.categories, Icons.category_outlined, 'Categories'),
+      (LumenTab.people, Icons.people_outline_rounded, 'People'),
       (LumenTab.duplicates, Icons.content_copy_rounded, 'Duplicates'),
-      (LumenTab.settings, Icons.tune_rounded, 'Models & Setup'),
+      (LumenTab.settings, Icons.settings_rounded, 'Settings'),
     ];
     final selectedIdx = tabs.indexWhere((t) => t.$1 == state.activeTab).clamp(0, tabs.length - 1);
 
@@ -243,92 +245,184 @@ class _Rail extends StatelessWidget {
         border: Border(right: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.4))),
       ),
       width: expanded ? AppBreakpoints.railExpandedWidth : AppBreakpoints.railMediumWidth,
-      child: Column(
-        children: [
-          Padding(
-            padding: EdgeInsets.fromLTRB(expanded ? 16 : 8, 16, expanded ? 16 : 8, 8),
-            child: expanded
-                ? Row(
-                    children: [
-                      Icon(Icons.auto_awesome_rounded, color: scheme.primary),
-                      const SizedBox(width: 8),
-                      Text('Lumen', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
-                    ],
-                  )
-                : Icon(Icons.auto_awesome_rounded, color: scheme.primary),
-          ),
-          Expanded(
-            child: NavigationRail(
-              backgroundColor: Colors.transparent,
-              extended: expanded,
-              selectedIndex: selectedIdx,
-              onDestinationSelected: (i) => state.navigate(tabs[i].$1),
-              destinations: [
-                for (final t in tabs)
-                  NavigationRailDestination(
-                    icon: Icon(t.$2),
-                    label: Text(t.$3),
+      child: expanded
+          ? LayoutBuilder(
+              builder: (context, constraints) {
+                final compactHeight = constraints.maxHeight < 520;
+                return SingleChildScrollView(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                    child: IntrinsicHeight(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Padding(
+                            padding: EdgeInsets.fromLTRB(
+                              16,
+                              compactHeight ? 10 : 16,
+                              16,
+                              compactHeight ? 6 : 8,
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(Icons.auto_awesome_rounded, color: scheme.primary),
+                                const SizedBox(width: 8),
+                                Text(
+                                  'Lumen',
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .titleLarge
+                                      ?.copyWith(fontWeight: FontWeight.w700),
+                                ),
+                              ],
+                            ),
+                          ),
+                          for (final (i, t) in tabs.indexed)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                              child: Material(
+                                color: i == selectedIdx
+                                    ? scheme.secondaryContainer
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(999),
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(999),
+                                  onTap: () => state.navigate(t.$1),
+                                  child: Padding(
+                                    padding: EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: compactHeight ? 8 : 11,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          t.$2,
+                                          size: 20,
+                                          color: i == selectedIdx
+                                              ? scheme.onSecondaryContainer
+                                              : scheme.onSurfaceVariant,
+                                        ),
+                                        const SizedBox(width: 12),
+                                        Expanded(
+                                          child: Text(
+                                            t.$3,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                                                  color: i == selectedIdx
+                                                      ? scheme.onSecondaryContainer
+                                                      : scheme.onSurfaceVariant,
+                                                  fontWeight: i == selectedIdx
+                                                      ? FontWeight.w600
+                                                      : FontWeight.w500,
+                                                ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          const Spacer(),
+                          if (state.downloadActive)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                              child: _ProgressStrip(
+                                title: 'Downloading',
+                                progress: state.downloadProgress,
+                                subtitle: state.downloadLabel,
+                              ),
+                            ),
+                          if (state.scanActive)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                              child: _ProgressStrip(
+                                title: state.scanTotal > 0
+                                    ? '${state.scanPhase} (${state.scanDone}/${state.scanTotal})'
+                                    : state.scanPhase,
+                                progress: state.scanProgress,
+                                subtitle: state.scanCurrentFile,
+                                onCancel: state.cancelScan,
+                              ),
+                            ),
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                FilledButton.tonalIcon(
+                                  icon: const Icon(Icons.radar_rounded, size: 18),
+                                  label: const Text('Scan All'),
+                                  onPressed: state.scanActive ? null : state.runScanAll,
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  state.statsSummary,
+                                  textAlign: TextAlign.center,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .labelSmall
+                                      ?.copyWith(color: scheme.onSurfaceVariant),
+                                ),
+                                Text(
+                                  state.watcherStatus,
+                                  textAlign: TextAlign.center,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .labelSmall
+                                      ?.copyWith(color: scheme.onSurfaceVariant),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-              ],
-            ),
-          ),
-          if (expanded) ...[
-            if (state.downloadActive)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                child: _ProgressStrip(
-                  title: 'Downloading',
-                  progress: state.downloadProgress,
-                  subtitle: state.downloadLabel,
+                );
+              },
+            )
+          : Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 16, 8, 8),
+                  child: Icon(Icons.auto_awesome_rounded, color: scheme.primary),
                 ),
-              ),
-            if (state.scanActive)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                child: _ProgressStrip(
-                  title: state.scanTotal > 0
-                      ? '${state.scanPhase} (${state.scanDone}/${state.scanTotal})'
-                      : state.scanPhase,
-                  progress: state.scanProgress,
-                  subtitle: state.scanCurrentFile,
-                  onCancel: state.cancelScan,
+                Expanded(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      children: [
+                        for (final (i, t) in tabs.indexed)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: IconButton(
+                              tooltip: t.$3,
+                              isSelected: i == selectedIdx,
+                              style: IconButton.styleFrom(
+                                backgroundColor:
+                                    i == selectedIdx ? scheme.secondaryContainer : null,
+                                foregroundColor: i == selectedIdx
+                                    ? scheme.onSecondaryContainer
+                                    : scheme.onSurfaceVariant,
+                              ),
+                              icon: Icon(t.$2),
+                              onPressed: () => state.navigate(t.$1),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
-              ),
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  FilledButton.tonalIcon(
-                    icon: const Icon(Icons.radar_rounded, size: 18),
-                    label: const Text('Scan All'),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: IconButton.filledTonal(
+                    tooltip: 'Scan All',
+                    icon: const Icon(Icons.radar_rounded),
                     onPressed: state.scanActive ? null : state.runScanAll,
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    state.statsSummary,
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
-                  ),
-                  Text(
-                    state.watcherStatus,
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
-          ] else
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: IconButton.filledTonal(
-                tooltip: 'Scan All',
-                icon: const Icon(Icons.radar_rounded),
-                onPressed: state.scanActive ? null : state.runScanAll,
-              ),
-            ),
-        ],
-      ),
     );
   }
 }

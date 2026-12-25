@@ -143,7 +143,7 @@ class _SearchViewState extends State<SearchView> {
                     Expanded(
                       child: Text(
                         !s.activeEngineInstalled
-                            ? 'Download a Smart Search model in Models & Setup for semantic search.'
+                            ? 'Download a Smart Search model in Settings for semantic search.'
                             : 'Embeddings not generated yet (${s.coverageText}).',
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
