@@ -23,15 +23,18 @@ Portions of the following files were adapted from **ReFra 6.0.0** (licensed unde
 | `option-ext` | `0.2.0` (Rust) | `MPL-2.0` | No Exhibit B; compatible with GPLv3+ per MPL-2.0 §3.3 |
 | `dbus` | `0.7.15` (Dart) | `MPL-2.0` | Transitive via `file_picker`; no Exhibit B |
 | `webpki-roots` | `1.0.12` (Rust) | `CDLA-Permissive-2.0` | Mozilla root certificate bundle |
-| `ring` | `0.17.14` (Rust) | `Apache-2.0 AND ISC` | TLS cryptography |
-| `unicode-ident` / `icu_*` | Various (Rust) | `Unicode-3.0` | Unicode tables |
+| `ring` | `0.17.14` (Rust) | `Apache-2.0 AND ISC` | TLS cryptography (`LICENSE` also references `src/polyfill/once_cell/LICENSE-{APACHE,MIT}` for `once_cell` code) |
+| `unicode-ident` | Various (Rust) | `(MIT OR Apache-2.0) AND Unicode-3.0` | Unicode identifier tables |
+| `icu_*` | Various (Rust) | `Unicode-3.0` | Unicode / ICU4X tables |
 | `onnxruntime` | `1.31.0` (Linux / Android) | `MIT` | Microsoft ONNX Runtime |
-| `libwebgpu_dawn.so` | Bundled on Linux | `BSD-3-Clause` / `Apache-2.0` | Google Dawn WebGPU runtime |
+| `libwebgpu_dawn.so` | Bundled on Linux | `BSD-3-Clause` | Google Dawn WebGPU runtime (certain bundled third-party components, such as Khronos headers, are `Apache-2.0`) |
 | `libdav1d` | System / AppImage | `BSD-2-Clause` | VideoLAN AV1 decoder |
+| `libplacebo` | `6.338.2` (System / AppImage) | `LGPL-2.1-or-later` | Required by `libmpv 0.39.0`; compatible with `GPL-3.0-or-later` |
+| `libass` | System / AppImage | `ISC` | Mandatory subtitle/OSD dependency of `libmpv 0.39.0` |
 | `androidx.media3:media3-exoplayer` | `1.5.1` (Android) | `Apache-2.0` | Android video playback |
 | `androidx.core:core-ktx` | `1.15.0` (Android) | `Apache-2.0` | AndroidX core helpers |
 | `FFmpeg` | `7.1` (AppImage build) | `GPL-3.0-or-later` | Built with `--enable-gpl --enable-version3 --disable-nonfree --enable-libdav1d --enable-vaapi` |
-| `libmpv` | `0.39.0` (Linux / AppImage) | `GPL-2.0-or-later` | Built with `-Dgpl=true` (upgraded to `GPL-3.0-or-later` in combined distribution) |
+| `libmpv` | `0.39.0` (Linux / AppImage) | `GPL-2.0-or-later` | Built with `-Dgpl=true` (upgraded to `GPL-3.0-or-later` in combined distribution; upstream `mpv` also includes code under `LGPL-2.1-or-later`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, and `MIT`) |
 
 ## Corresponding Source Offer (GPLv3 §6)
 
@@ -41,7 +44,7 @@ When distributed as binary AppImages or APKs, the exact source code, `Containerf
 
 ML model weights are **never bundled** in Lumen binaries or this repository. Users may optionally download them at runtime from **Hugging Face** (or **GitHub** for PP-OCRv6 ONNX weights). Each downloaded model remains subject to its own upstream license terms, notably:
 
-- **EmbeddingGemma 2:** Google Gemma Terms of Use (must remain unbundled)
+- **EmbeddingGemma 2:** `Apache-2.0` (ungated open weights; its model card separately asks deployments to follow Google's **Gemma Prohibited Use Policy**)
 - **SigLIP 2 NaFlex INT8:** `Apache-2.0`
 - **CLIP ViT-B/32 INT8:** `MIT`
 - **YuNet / SFace:** `MIT` / `Apache-2.0`

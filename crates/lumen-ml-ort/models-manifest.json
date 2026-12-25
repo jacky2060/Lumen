@@ -6,7 +6,7 @@
       "display_name": "EmbeddingGemma 2 (Recommended)",
       "category": "search",
       "revision_tag": "eg2-v1",
-      "license": "Gemma",
+      "license": "Apache-2.0",
       "description": "Best all-around search for photos and videos in many languages. Balanced size and speed.",
       "artifacts": [
         {

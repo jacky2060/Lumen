@@ -14,6 +14,11 @@ cargo build --release -p lumen-desktop
 
 echo "==> Building Flutter Linux release bundle"
 cd "${ROOT}/apps/flutter"
+CMAKE_CACHE="build/linux/x64/release/CMakeCache.txt"
+if [[ -f "${CMAKE_CACHE}" ]] && ! grep -q "^CMAKE_HOME_DIRECTORY:INTERNAL=${ROOT}/apps/flutter/linux$" "${CMAKE_CACHE}"; then
+  echo "==> Clearing stale CMake cache from another directory"
+  rm -rf build/linux/x64/release
+fi
 flutter pub get
 flutter build linux --release
 
@@ -26,12 +31,25 @@ cp "${ROOT}/target/release/lumen" "${APPDIR}/usr/bin/lumen"
 # Bundle minimal self-compiled libmpv + FFmpeg when present (/opt/lumen-mpv/lib)
 if [[ -d /opt/lumen-mpv/lib ]]; then
   echo "==> Bundling minimal libmpv & FFmpeg from /opt/lumen-mpv/lib"
-  cp -a /opt/lumen-mpv/lib/libmpv.so* "${APPDIR}/usr/bin/lib/"
+  if compgen -G "/opt/lumen-mpv/lib/libmpv.so*" > /dev/null; then
+    cp -a /opt/lumen-mpv/lib/libmpv.so* "${APPDIR}/usr/bin/lib/"
+  fi
+  if compgen -G "/opt/lumen-mpv/lib/x86_64-linux-gnu/libmpv.so*" > /dev/null; then
+    cp -a /opt/lumen-mpv/lib/x86_64-linux-gnu/libmpv.so* "${APPDIR}/usr/bin/lib/"
+  fi
   cp -a /opt/lumen-mpv/lib/libav*.so* "${APPDIR}/usr/bin/lib/"
   cp -a /opt/lumen-mpv/lib/libsw*.so* "${APPDIR}/usr/bin/lib/"
-  if compgen -G "/usr/lib/x86_64-linux-gnu/libdav1d.so*" > /dev/null; then
-    cp -a /usr/lib/x86_64-linux-gnu/libdav1d.so* "${APPDIR}/usr/bin/lib/"
-  fi
+  for pat in \
+    "/usr/lib/x86_64-linux-gnu/libdav1d.so*" \
+    "/usr/lib/x86_64-linux-gnu/libplacebo.so*" \
+    "/usr/lib/x86_64-linux-gnu/libass.so*" \
+    "/usr/lib/x86_64-linux-gnu/libunibreak.so*" \
+    "/usr/lib/x86_64-linux-gnu/libXpresent.so*" \
+    "/usr/lib/x86_64-linux-gnu/libXss.so*"; do
+    if compgen -G "${pat}" > /dev/null; then
+      cp -a ${pat} "${APPDIR}/usr/bin/lib/"
+    fi
+  done
 fi
 
 mkdir -p "${APPDIR}/usr/share/licenses/lumen"

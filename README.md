@@ -70,7 +70,7 @@ Lumen works as a fast local gallery with **no models installed**. When you want 
 
 | Model | Role | Size | License | Notes |
 | --- | --- | --- | --- | --- |
-| **EmbeddingGemma 2 (Recommended)** | Smart Search (photos + videos) | `301.2 MB` | Gemma Terms | Default; multilingual, adjustable detail (`768` / `512` / `256`) |
+| **EmbeddingGemma 2 (Recommended)** | Smart Search (photos + videos) | `301.2 MB` | Apache-2.0 | Default; multilingual, adjustable detail (`768` / `512` / `256`) |
 | **SigLIP 2** | Smart Search (photos) | `475.0 MB` | Apache-2.0 | Keeps full image shape without cropping |
 | **CLIP (Lightweight)** | Smart Search (photos) | `147.8 MB` | MIT | Smallest and fastest for basic English search |
 | **Faces — Balanced** | Face Grouping | `9.5 MB` | MIT / Apache-2.0 | Compact YuNet + INT8 SFace |
@@ -156,7 +156,7 @@ podman build -f containers/Containerfile.android -t lumen-android .
 
 ## Model Licenses
 
-ML model weights are **never bundled** in Lumen binaries or this repository. When downloaded at runtime from Hugging Face (or GitHub for PP-OCRv6 ONNX weights), each model remains subject to its upstream license. In particular, EmbeddingGemma 2 uses Google's **Gemma Terms of Use** (which include redistribution restrictions and require keeping weights unbundled); SigLIP 2, YuNet, SFace, PP-OCRv6, and MobileSAM use MIT/Apache-2.0; CLIP ViT-B/32 uses MIT.
+ML model weights are **never bundled** in Lumen binaries or this repository. When downloaded at runtime from Hugging Face (or GitHub for PP-OCRv6 ONNX weights), each model remains subject to its upstream license. EmbeddingGemma 2 is licensed under **`Apache-2.0`** (its model card separately asks deployments to follow Google's **Gemma Prohibited Use Policy**); SigLIP 2, PP-OCRv6, and MobileSAM use `Apache-2.0`; YuNet and SFace use `MIT` / `Apache-2.0`; CLIP ViT-B/32 uses `MIT`.
 
 ## License
 
