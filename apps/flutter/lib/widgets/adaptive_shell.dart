@@ -7,6 +7,7 @@ import '../theme/lumen_theme.dart';
 import '../views/categories_view.dart';
 import '../views/duplicates_view.dart';
 import '../views/library_view.dart';
+import '../views/onboarding_view.dart';
 import '../views/people_view.dart';
 import '../views/search_view.dart';
 import '../views/settings_view.dart';
@@ -24,6 +25,10 @@ class AdaptiveShell extends StatelessWidget {
       return const Scaffold(
         body: Center(child: CircularProgressIndicator()),
       );
+    }
+
+    if (!s.onboardingCompleted) {
+      return const OnboardingView();
     }
 
     return PopScope(

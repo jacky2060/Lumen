@@ -129,6 +129,21 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                 }
+                "openUrl" -> {
+                    val url = call.argument<String>("url")
+                    if (url == null) result.error("ARG", "Missing url", null)
+                    else {
+                        try {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (e: Throwable) {
+                            result.error("URL", e.message, null)
+                        }
+                    }
+                }
                 "moveToTrash" -> {
                     val path = call.argument<String>("path")
                     if (path == null) result.error("ARG", "Missing path", null)

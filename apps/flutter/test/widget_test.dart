@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:lumen_app/src/rust/api.dart' as rust;
+import 'package:lumen_app/state/lumen_state.dart';
 import 'package:lumen_app/theme/lumen_theme.dart';
 import 'package:lumen_app/views/viewer_gestures.dart';
 import 'package:lumen_app/widgets/asset_grid.dart';
@@ -249,5 +250,40 @@ void main() {
     expect(quickZoomScale(startScale: 4.0, deltaY: -220.0), closeTo(4.0 / math.e, 1e-4));
     expect(quickZoomScale(startScale: 1.0, deltaY: -500.0), 1.0);
     expect(quickZoomScale(startScale: 4.0, deltaY: 1000.0), 8.0);
+  });
+
+  test('shouldShowOnboardingOnInit skips existing libraries and shows on fresh install', () {
+    expect(
+      shouldShowOnboardingOnInit(
+        prefCompleted: null,
+        hasWatchedDirs: false,
+        totalAssets: 0,
+      ),
+      isTrue,
+    );
+    expect(
+      shouldShowOnboardingOnInit(
+        prefCompleted: true,
+        hasWatchedDirs: false,
+        totalAssets: 0,
+      ),
+      isFalse,
+    );
+    expect(
+      shouldShowOnboardingOnInit(
+        prefCompleted: null,
+        hasWatchedDirs: true,
+        totalAssets: 0,
+      ),
+      isFalse,
+    );
+    expect(
+      shouldShowOnboardingOnInit(
+        prefCompleted: null,
+        hasWatchedDirs: false,
+        totalAssets: 42,
+      ),
+      isFalse,
+    );
   });
 }

@@ -12,6 +12,18 @@ enum PeopleMode { grid, detail }
 
 enum CategoriesMode { categoriesGrid, collectionDetail, settings, albumsGrid }
 
+/// Returns true only on genuinely fresh installs so upgrades never interrupt
+/// existing libraries with the welcome setup guide.
+bool shouldShowOnboardingOnInit({
+  required bool? prefCompleted,
+  required bool hasWatchedDirs,
+  required int totalAssets,
+}) {
+  if (prefCompleted == true) return false;
+  if (hasWatchedDirs || totalAssets > 0) return false;
+  return true;
+}
+
 class LumenState extends ChangeNotifier {
   LumenState({required this.platform});
 
@@ -24,8 +36,10 @@ class LumenState extends ChangeNotifier {
   bool _androidSyncInFlight = false;
 
   bool initialized = false;
+  bool onboardingCompleted = true;
   bool mediaPermissionGranted = true;
   bool useDynamicColor = true;
+  Completer<void>? _downloadDoneCompleter;
 
   // Navigation
   LumenTab activeTab = LumenTab.timeline;
@@ -147,10 +161,27 @@ class LumenState extends ChangeNotifier {
     };
 
     _eventSub = rust.subscribeEvents().listen(_handleEvent);
+
+    await refreshAll();
+    final showOnboarding = shouldShowOnboardingOnInit(
+      prefCompleted: prefs.getBool('onboarding_completed'),
+      hasWatchedDirs: watchedDirs.isNotEmpty,
+      totalAssets: totalAssets,
+    );
+    if (showOnboarding) {
+      onboardingCompleted = false;
+      initialized = true;
+      notifyListeners();
+      return;
+    }
+
+    if (prefs.getBool('onboarding_completed') != true) {
+      await prefs.setBool('onboarding_completed', true);
+    }
+    onboardingCompleted = true;
     initialized = true;
     notifyListeners();
 
-    await refreshAll();
     if (isAndroid && mediaPermissionGranted) {
       unawaited(_syncAndroidMediaStoreAndScan(isStartup: true));
     } else {
@@ -194,9 +225,14 @@ class LumenState extends ChangeNotifier {
         scanCurrentFile = field0.currentFile;
         notifyListeners();
       case rust.FrbEvent_DownloadProgress(:final field0):
+        final wasActive = downloadActive;
         downloadActive = field0.active;
         downloadProgress = field0.progress;
         downloadLabel = field0.label;
+        if (wasActive && !field0.active) {
+          _downloadDoneCompleter?.complete();
+          _downloadDoneCompleter = null;
+        }
         notifyListeners();
       case rust.FrbEvent_WatcherStatus(:final field0):
         watcherStatus = field0;
@@ -925,6 +961,51 @@ class LumenState extends ChangeNotifier {
   Future<void> runScanNow() => rust.runScanNow();
   Future<void> runPipeline(rust.FrbPipelineKind kind) => rust.runPipeline(kind: kind);
   Future<void> cancelScan() => rust.cancelScan();
+  Future<void> completeOnboarding({List<String> modelGroupIds = const []}) async {
+    onboardingCompleted = true;
+    activeTab = LumenTab.timeline;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('onboarding_completed', true);
+
+    if (isAndroid && mediaPermissionGranted) {
+      unawaited(_syncAndroidMediaStoreAndScan(isStartup: true));
+    } else if (!isAndroid) {
+      await rust.startBackgroundServices(runAutoScan: true);
+    }
+
+    if (modelGroupIds.isNotEmpty) {
+      unawaited(downloadModelsQueue(modelGroupIds));
+    }
+  }
+
+  Future<void> reopenOnboarding() async {
+    onboardingCompleted = false;
+    notifyListeners();
+  }
+
+  Future<void> downloadModelsQueue(List<String> groupIds) async {
+    for (final id in groupIds) {
+      final already = models.any((m) => m.id == id && m.installed);
+      if (already) continue;
+      final waiter = Completer<void>();
+      _downloadDoneCompleter = waiter;
+      try {
+        await rust.downloadModel(groupId: id);
+        await waiter.future.timeout(const Duration(minutes: 15), onTimeout: () {});
+      } catch (e) {
+        errorBanner = 'Download failed for $id: $e';
+        notifyListeners();
+      } finally {
+        if (identical(_downloadDoneCompleter, waiter)) {
+          _downloadDoneCompleter = null;
+        }
+      }
+      models = await rust.listModels();
+      notifyListeners();
+    }
+  }
+
   Future<void> downloadModel(String id) => rust.downloadModel(groupId: id);
 
   Future<void> importModel(String id) async {

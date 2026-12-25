@@ -132,6 +132,14 @@ class PlatformBridge {
     }
   }
 
+  Future<void> openUrl(String url) async {
+    if (Platform.isAndroid) {
+      await _channel.invokeMethod('openUrl', {'url': url});
+    } else {
+      await Process.start('xdg-open', [url]);
+    }
+  }
+
   Future<bool> moveToTrash(String path) async {
     if (Platform.isAndroid) {
       final ok = await _channel.invokeMethod<bool>('moveToTrash', {'path': path});

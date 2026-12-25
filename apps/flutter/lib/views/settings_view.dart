@@ -397,6 +397,37 @@ class _SettingsViewState extends State<SettingsView> {
             ),
           ),
         ),
+        const SizedBox(height: 12),
+        Card(
+          child: ListTile(
+            leading: Icon(Icons.auto_awesome_outlined, color: scheme.primary),
+            title: const Text('Run setup guide again'),
+            subtitle: const Text('Re-open the welcome screen for folders, theme, and optional AI models'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: s.reopenOnboarding,
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          child: Column(
+            children: [
+              ListTile(
+                leading: Icon(Icons.info_outline_rounded, color: scheme.primary),
+                title: const Text('About & Support'),
+                subtitle: const Text('github.com/jacky2060/Lumen'),
+                trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+                onTap: () async {
+                  const url = 'https://github.com/jacky2060/Lumen';
+                  try {
+                    await s.platform.openUrl(url);
+                  } catch (e) {
+                    s.showError('Could not open link: $e');
+                  }
+                },
+              ),
+            ],
+          ),
+        ),
       ],
     );
   }
