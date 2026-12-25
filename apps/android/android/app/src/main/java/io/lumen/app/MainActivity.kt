@@ -38,6 +38,9 @@ class MainActivity : NativeActivity() {
                 System.loadLibrary("onnxruntime")
             } catch (_: UnsatisfiedLinkError) {
             }
+            // Register liblumen_android.so with MainActivity's ClassLoader so `external fun` JNI methods resolve.
+            // (NativeActivity uses dlopen() directly, which does not bind Java external methods.)
+            System.loadLibrary("lumen_android")
         }
     }
 
