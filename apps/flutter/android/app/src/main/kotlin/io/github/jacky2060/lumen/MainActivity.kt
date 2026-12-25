@@ -79,6 +79,8 @@ class MainActivity : FlutterActivity() {
                 "getAppPaths" -> {
                     val data = filesDir.absolutePath
                     val cache = cacheDir.absolutePath
+                    // Ensure Android creates no_backup/ with proper ownership & SELinux context.
+                    noBackupFilesDir
                     result.success(
                         mapOf(
                             "dataDir" to data,

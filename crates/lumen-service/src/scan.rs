@@ -125,7 +125,7 @@ pub fn start_scan_all(svc: Arc<LumenService>, is_startup: bool) {
             let should_check_ai = !is_startup || auto.run_on_startup;
 
             if should_check_ai {
-                let mgr_opt = ModelManager::new(svc.cache_dir.join("models")).ok();
+                let mgr_opt = ModelManager::new(svc.models_dir.clone()).ok();
                 let store_opt = LumenStore::open(&svc.db_path).ok();
 
                 if let (Some(mgr), Some(store)) = (mgr_opt, store_opt) {
@@ -548,7 +548,7 @@ pub fn spawn_sha256_backfill(svc: Arc<LumenService>) {
 fn run_embed_phase(svc: &Arc<LumenService>, cancel: &Arc<AtomicBool>) -> Result<(String, bool), String> {
     emit_scan_progress(svc, true, "Indexing", 0, 0, "Loading model...");
     let cfg = svc.config.lock().clone();
-    let mgr = ModelManager::new(svc.cache_dir.join("models")).map_err(|e| e.to_string())?;
+    let mgr = ModelManager::new(svc.models_dir.clone()).map_err(|e| e.to_string())?;
     let engine = open_embedding_engine(
         &mgr,
         cfg.active_search_engine,
@@ -698,7 +698,7 @@ fn run_embed_phase(svc: &Arc<LumenService>, cancel: &Arc<AtomicBool>) -> Result<
 fn run_face_phase(svc: &Arc<LumenService>, cancel: &Arc<AtomicBool>) -> Result<(String, bool), String> {
     emit_scan_progress(svc, true, "Faces", 0, 0, "Loading face models...");
     let cfg = svc.config.lock().clone();
-    let mgr = ModelManager::new(svc.cache_dir.join("models")).map_err(|e| e.to_string())?;
+    let mgr = ModelManager::new(svc.models_dir.clone()).map_err(|e| e.to_string())?;
     let Some(tier) = resolve_face_tier(&mgr, &cfg.active_face_model) else {
         return Err(
             "No Face Grouping model installed. Download 'Faces Balanced' or 'Faces Accurate' in Settings."
@@ -803,7 +803,7 @@ fn run_face_phase(svc: &Arc<LumenService>, cancel: &Arc<AtomicBool>) -> Result<(
 fn run_ocr_phase(svc: &Arc<LumenService>, cancel: &Arc<AtomicBool>) -> Result<(String, bool), String> {
     emit_scan_progress(svc, true, "OCR", 0, 0, "Loading OCR model...");
     let cfg = svc.config.lock().clone();
-    let mgr = ModelManager::new(svc.cache_dir.join("models")).map_err(|e| e.to_string())?;
+    let mgr = ModelManager::new(svc.models_dir.clone()).map_err(|e| e.to_string())?;
     if !mgr.is_group_ready("ocr-core") {
         return Err(
             "OCR model pack 'ocr-core' is not installed. Download it in Settings first."

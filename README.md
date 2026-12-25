@@ -87,7 +87,7 @@ Lumen works as a fast local gallery with **no models installed**. When you want 
 | Platform | Database | Config | Cache / Models |
 | --- | --- | --- | --- |
 | Linux (XDG) | `~/.local/share/lumen/lumen.db` | `~/.config/lumen/config.toml` | `~/.cache/lumen/` |
-| Android | App internal `files/lumen.db` | App internal `files/config.toml` | App `cache/` |
+| Android | App internal `files/lumen.db` | App internal `files/config.toml` | `cache/thumbs/` (models in `no_backup/models/`) |
 
 ## FAQ & Troubleshooting
 

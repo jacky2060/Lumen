@@ -48,6 +48,7 @@ pub fn cleanup_deleted_face_covers(thumb_root: &Path, face_ids: &[i64]) {
 pub struct LumenService {
     pub db_path: PathBuf,
     pub cache_dir: PathBuf,
+    pub models_dir: PathBuf,
     pub config_path: PathBuf,
     pub thumb_root: PathBuf,
     pub config: Mutex<LumenConfig>,
@@ -70,6 +71,38 @@ impl LumenService {
     pub fn new(db_path: PathBuf, cache_dir: PathBuf, config_path: PathBuf, config: LumenConfig) -> Arc<Self> {
         let thumb_root = cache_dir.join("thumbs");
         let _ = std::fs::create_dir_all(&thumb_root);
+        let legacy_models_dir = cache_dir.join("models");
+        let models_dir = if cfg!(target_os = "android") {
+            let mut target = db_path
+                .parent()
+                .and_then(|p| p.parent())
+                .map(|root| root.join("no_backup").join("models"))
+                .unwrap_or_else(|| {
+                    db_path
+                        .parent()
+                        .unwrap_or(cache_dir.as_path())
+                        .join("models")
+                });
+            // One-time seamless move of models previously stored in evictable cacheDir.
+            if legacy_models_dir.is_dir() && !target.exists() {
+                if let Some(parent) = target.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                if let Err(err) = std::fs::rename(&legacy_models_dir, &target) {
+                    tracing::warn!(
+                        from = %legacy_models_dir.display(),
+                        to = %target.display(),
+                        error = %err,
+                        "failed to migrate models dir out of cacheDir; keeping legacy path"
+                    );
+                    target = legacy_models_dir.clone();
+                }
+            }
+            let _ = std::fs::create_dir_all(&target);
+            target
+        } else {
+            legacy_models_dir
+        };
         // Ensure DB exists, is in WAL mode, and is migrated before concurrent workers open it.
         if let Ok(store) = LumenStore::open(&db_path) {
             let _ = ensure_builtin_categories(&store);
@@ -119,6 +152,7 @@ impl LumenService {
         let svc = Arc::new(Self {
             db_path,
             cache_dir,
+            models_dir,
             config_path,
             thumb_root,
             config: Mutex::new(config),
@@ -253,7 +287,7 @@ impl LumenService {
             .embedding_coverage(&active_desc.id.0, &active_desc.revision_tag.0)
             .unwrap_or((0, stats.total_assets));
         let (active_installed, face_installed, ocr_installed) =
-            ModelManager::new(self.cache_dir.join("models"))
+            ModelManager::new(self.models_dir.clone())
                 .ok()
                 .map(|mgr| {
                     (
@@ -553,7 +587,7 @@ impl LumenService {
         }
 
         let cfg = self.config.lock().clone();
-        let mgr = ModelManager::new(self.cache_dir.join("models")).map_err(|e| e.to_string())?;
+        let mgr = ModelManager::new(self.models_dir.clone()).map_err(|e| e.to_string())?;
         let active_group = engine_group_id(cfg.active_search_engine);
         let search_model_missing = !mgr.is_group_ready(active_group);
         let eng = open_embedding_engine(
@@ -701,7 +735,7 @@ impl LumenService {
     }
 
     pub fn recluster_people(&self) -> Result<String, String> {
-        let mgr = ModelManager::new(self.cache_dir.join("models")).map_err(|e| e.to_string())?;
+        let mgr = ModelManager::new(self.models_dir.clone()).map_err(|e| e.to_string())?;
         if !mgr.is_group_ready("face-balanced") && !mgr.is_group_ready("face-accurate") {
             return Err(
                 "No Face Grouping model installed. Download 'Faces Balanced' or 'Faces Accurate' in Settings."
@@ -854,7 +888,7 @@ impl LumenService {
         let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
         ensure_builtin_categories(&store).map_err(|e| e.to_string())?;
         let cfg = self.config.lock().clone();
-        let mgr = ModelManager::new(self.cache_dir.join("models")).map_err(|e| e.to_string())?;
+        let mgr = ModelManager::new(self.models_dir.clone()).map_err(|e| e.to_string())?;
         let active_group = engine_group_id(cfg.active_search_engine);
         if !mgr.is_group_ready(active_group) {
             return Err(format!(
@@ -938,7 +972,7 @@ impl LumenService {
     }
 
     pub fn list_models(&self) -> Result<Vec<ModelInfo>, String> {
-        let mgr = ModelManager::new(self.cache_dir.join("models")).map_err(|e| e.to_string())?;
+        let mgr = ModelManager::new(self.models_dir.clone()).map_err(|e| e.to_string())?;
         Ok(mgr
             .manifest()
             .groups
@@ -990,7 +1024,7 @@ impl LumenService {
         }));
         thread::spawn(move || {
             let mut last_emit = Instant::now() - Duration::from_secs(1);
-            let res = match ModelManager::new(svc.cache_dir.join("models")) {
+            let res = match ModelManager::new(svc.models_dir.clone()) {
                 Ok(mgr) => mgr
                     .download_group(&group_id, |file, done, total| {
                         if last_emit.elapsed() >= Duration::from_millis(120)
@@ -1036,7 +1070,7 @@ impl LumenService {
     }
 
     pub fn import_model(&self, group_id: &str, dir: &str) -> Result<String, String> {
-        let mgr = ModelManager::new(self.cache_dir.join("models")).map_err(|e| e.to_string())?;
+        let mgr = ModelManager::new(self.models_dir.clone()).map_err(|e| e.to_string())?;
         let files = mgr
             .import_local_group(group_id, Path::new(dir))
             .map_err(|e| e.to_string())?;
@@ -1046,7 +1080,7 @@ impl LumenService {
     }
 
     pub fn remove_model(&self, group_id: &str) -> Result<(), String> {
-        let mgr = ModelManager::new(self.cache_dir.join("models")).map_err(|e| e.to_string())?;
+        let mgr = ModelManager::new(self.models_dir.clone()).map_err(|e| e.to_string())?;
         mgr.remove_group(group_id).map_err(|e| e.to_string())?;
         self.emit(LumenEvent::Toast(format!("Removed '{group_id}'")));
         self.emit(LumenEvent::RefreshNeeded(RefreshScope::Models));
