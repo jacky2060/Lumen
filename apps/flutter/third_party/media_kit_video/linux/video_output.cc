@@ -166,16 +166,25 @@ VideoOutput* video_output_new(FlTextureRegistrar* texture_registrar,
       // Obtain the native EGL display directly from GDK (Wayland or X11) so we can run an
       // isolated EGL context and share frames with Flutter via EGLImageKHR.
       GdkDisplay* gdk_display = gdk_display_get_default();
+      auto get_platform_display_ext =
+          reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(
+              eglGetProcAddress("eglGetPlatformDisplayEXT"));
       if (GDK_IS_WAYLAND_DISPLAY(gdk_display)) {
-        target_display = eglGetPlatformDisplay(
-            EGL_PLATFORM_WAYLAND_KHR,
-            gdk_wayland_display_get_wl_display(gdk_display),
-            NULL);
+        auto wl = gdk_wayland_display_get_wl_display(gdk_display);
+        if (get_platform_display_ext) {
+          target_display = get_platform_display_ext(EGL_PLATFORM_WAYLAND_KHR, wl, NULL);
+        }
+        if (target_display == EGL_NO_DISPLAY) {
+          target_display = eglGetDisplay(reinterpret_cast<EGLNativeDisplayType>(wl));
+        }
       } else if (GDK_IS_X11_DISPLAY(gdk_display)) {
-        target_display = eglGetPlatformDisplay(
-            EGL_PLATFORM_X11_KHR,
-            gdk_x11_display_get_xdisplay(gdk_display),
-            NULL);
+        auto x11 = gdk_x11_display_get_xdisplay(gdk_display);
+        if (get_platform_display_ext) {
+          target_display = get_platform_display_ext(EGL_PLATFORM_X11_KHR, x11, NULL);
+        }
+        if (target_display == EGL_NO_DISPLAY) {
+          target_display = eglGetDisplay(reinterpret_cast<EGLNativeDisplayType>(x11));
+        }
       }
       if (target_display == EGL_NO_DISPLAY) {
         target_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
