@@ -20,6 +20,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.util.Log
 import android.view.View
 import android.view.WindowInsets
 import android.webkit.MimeTypeMap
@@ -46,6 +47,8 @@ class MainActivity : NativeActivity() {
 
     @Volatile
     private var lastInsetsDp = floatArrayOf(0f, 0f, 0f, 0f, 0f)
+    @Volatile
+    private var lastPermissionState = false
     private var mediaObserver: ContentObserver? = null
     private var backCallback: OnBackInvokedCallback? = null
 
@@ -70,15 +73,31 @@ class MainActivity : NativeActivity() {
         installInsetsListener()
         installBackHandler()
         registerMediaObserver()
+        lastPermissionState = hasMediaPermission()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        window.decorView.requestApplyInsets()
     }
 
     override fun onResume() {
         super.onResume()
-        if (hasMediaPermission()) {
+        window.decorView.requestApplyInsets()
+        val hasPerm = hasMediaPermission()
+        if (hasPerm && !lastPermissionState) {
+            lastPermissionState = true
+            try {
+                nativeOnPermissionResult(true)
+            } catch (_: UnsatisfiedLinkError) {
+            }
+        } else if (hasPerm) {
             try {
                 nativeTriggerRescan()
             } catch (_: UnsatisfiedLinkError) {
             }
+        } else {
+            lastPermissionState = false
         }
     }
 
@@ -125,38 +144,53 @@ class MainActivity : NativeActivity() {
         }
     }
 
+    private fun readInsetsDp(insets: WindowInsets): FloatArray {
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bars = insets.getInsets(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+            )
+            val ime = insets.getInsets(WindowInsets.Type.ime())
+            floatArrayOf(
+                bars.top / density,
+                bars.bottom / density,
+                bars.left / density,
+                bars.right / density,
+                ime.bottom / density,
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            floatArrayOf(
+                insets.systemWindowInsetTop / density,
+                insets.systemWindowInsetBottom / density,
+                insets.systemWindowInsetLeft / density,
+                insets.systemWindowInsetRight / density,
+                0f,
+            )
+        }
+    }
+
+    private fun pushInsetsDp(result: FloatArray) {
+        lastInsetsDp = result
+        Log.i(
+            "lumen",
+            "insetsDp top=${result[0]} bottom=${result[1]} left=${result[2]} right=${result[3]} ime=${result[4]}",
+        )
+        try {
+            nativeOnInsetsChanged(result[0], result[1], result[2], result[3], result[4])
+        } catch (_: UnsatisfiedLinkError) {
+        }
+    }
+
     private fun installInsetsListener() {
         val root: View = window.decorView
         root.setOnApplyWindowInsetsListener { _, insets ->
-            val density = resources.displayMetrics.density.coerceAtLeast(1f)
-            val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val bars = insets.getInsets(
-                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
-                )
-                val ime = insets.getInsets(WindowInsets.Type.ime())
-                floatArrayOf(
-                    bars.top / density,
-                    bars.bottom / density,
-                    bars.left / density,
-                    bars.right / density,
-                    ime.bottom / density,
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                floatArrayOf(
-                    insets.systemWindowInsetTop / density,
-                    insets.systemWindowInsetBottom / density,
-                    insets.systemWindowInsetLeft / density,
-                    insets.systemWindowInsetRight / density,
-                    0f,
-                )
-            }
-            lastInsetsDp = result
-            try {
-                nativeOnInsetsChanged(result[0], result[1], result[2], result[3], result[4])
-            } catch (_: UnsatisfiedLinkError) {
-            }
+            pushInsetsDp(readInsetsDp(insets))
             insets
+        }
+        root.post {
+            root.rootWindowInsets?.let { pushInsetsDp(readInsetsDp(it)) }
+            root.requestApplyInsets()
         }
     }
 
@@ -185,12 +219,33 @@ class MainActivity : NativeActivity() {
     }
 
     @Suppress("unused")
-    fun getInsetsDp(): FloatArray = lastInsetsDp
+    fun getInsetsDp(): FloatArray {
+        val rootInsets = window.decorView.rootWindowInsets
+        if (rootInsets != null) {
+            val fresh = readInsetsDp(rootInsets)
+            lastInsetsDp = fresh
+            return fresh
+        }
+        return lastInsetsDp
+    }
+
+    @Suppress("unused")
+    fun requestInsetsRefresh() {
+        runOnUiThread {
+            val root = window.decorView
+            root.rootWindowInsets?.let { pushInsetsDp(readInsetsDp(it)) }
+            root.requestApplyInsets()
+        }
+    }
 
     @Suppress("unused")
     fun hasMediaPermission(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED &&
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
+                checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED ||
+                checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
                 checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
         } else {
             checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
@@ -200,7 +255,13 @@ class MainActivity : NativeActivity() {
     @Suppress("unused")
     fun requestMediaPermission() {
         runOnUiThread {
-            val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                arrayOf(
+                    Manifest.permission.READ_MEDIA_IMAGES,
+                    Manifest.permission.READ_MEDIA_VIDEO,
+                    Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 arrayOf(
                     Manifest.permission.READ_MEDIA_IMAGES,
                     Manifest.permission.READ_MEDIA_VIDEO,
@@ -219,8 +280,9 @@ class MainActivity : NativeActivity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_MEDIA_PERMS) {
-            val granted = grantResults.isNotEmpty() &&
-                grantResults.any { it == PackageManager.PERMISSION_GRANTED }
+            val granted = hasMediaPermission()
+            lastPermissionState = granted
+            Log.i("lumen", "onRequestPermissionsResult granted=$granted")
             try {
                 nativeOnPermissionResult(granted)
             } catch (_: UnsatisfiedLinkError) {

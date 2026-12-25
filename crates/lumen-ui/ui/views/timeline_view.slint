@@ -128,6 +128,14 @@ export component TimelineView inherits VerticalLayout {
                     root.select-timeline-group-mode(next);
                 }
             }
+            if is-compact && timeline-grid-mode: FilterChip {
+                label: timeline-grid-density == 0 ? "Grid: S" : (timeline-grid-density == 1 ? "Grid: M" : "Grid: L");
+                compact: true;
+                active: true;
+                clicked => {
+                    timeline-grid-density = Math.mod(timeline-grid-density + 1, 3);
+                }
+            }
         }
     }
 
@@ -180,7 +188,7 @@ export component TimelineView inherits VerticalLayout {
                 spacing: 8px;
                 M3TextField {
                     width: 300px;
-                    placeholder-text: "/home/user/Pictures";
+                    placeholder-text: is-android ? "/storage/emulated/0/Pictures" : "/home/user/Pictures";
                     text <=> root.new-watched-dir;
                     accepted => { root.add-watched-dir(root.new-watched-dir); }
                 }
@@ -190,7 +198,7 @@ export component TimelineView inherits VerticalLayout {
             if (!is-android || media-permission-granted) && timeline-filter == 0 && is-compact: VerticalLayout {
                 spacing: 8px;
                 M3TextField {
-                    placeholder-text: "/home/user/Pictures";
+                    placeholder-text: is-android ? "/storage/emulated/0/Pictures" : "/home/user/Pictures";
                     text <=> root.new-watched-dir;
                     accepted => { root.add-watched-dir(root.new-watched-dir); }
                 }

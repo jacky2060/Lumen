@@ -2236,6 +2236,37 @@ fn dirs_model(dirs: &[PathBuf]) -> ModelRc<slint::SharedString> {
     ModelRc::from(Rc::new(VecModel::from(items)))
 }
 
+pub fn add_watched_dirs_batch(
+    weak: &slint::Weak<MainWindow>,
+    ctx: &Arc<UiContext>,
+    raw_dirs: &[PathBuf],
+) {
+    let mut cfg = ctx.config.lock();
+    let mut added = 0usize;
+    for path in raw_dirs {
+        if !path.is_dir() {
+            continue;
+        }
+        let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+        if !cfg.watched_dirs.contains(&canonical) {
+            cfg.watched_dirs.push(canonical);
+            added += 1;
+        }
+    }
+    if added == 0 {
+        return;
+    }
+    let _ = cfg.save(&ctx.config_path);
+    let dirs = cfg.watched_dirs.clone();
+    drop(cfg);
+    if let Some(w) = weak.upgrade() {
+        w.set_watched_dirs(dirs_model(&dirs));
+        w.set_status_text(format!("Added {added} media folder(s)").into());
+    }
+    #[cfg(not(target_os = "android"))]
+    restart_watcher(weak.clone(), ctx.clone());
+}
+
 pub fn add_watched_dir_impl(weak: &slint::Weak<MainWindow>, ctx: &Arc<UiContext>, raw: &str) {
     if raw.is_empty() {
         set_status(weak, "Enter a directory path first".into());

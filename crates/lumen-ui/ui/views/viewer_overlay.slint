@@ -55,6 +55,15 @@ export component ViewerOverlay inherits Rectangle {
         root.pan-y = 0px;
     }
 
+    function snap-after-gesture() {
+        root.rotation = Math.round((root.rotation / 1deg) / 90.0) * 90 * 1deg;
+        if root.scale < 1.0 {
+            root.scale = 1.0;
+            root.pan-x = 0px;
+            root.pan-y = 0px;
+        }
+    }
+
     init => {
         focus-scope.focus();
     }
@@ -233,6 +242,8 @@ export component ViewerOverlay inherits Rectangle {
                     root.scale = Math.max(0.5, Math.min(8.0, root.gesture-base-scale * self.scale));
                     root.rotation = root.gesture-base-rotation + self.rotation;
                 }
+                ended => { root.snap-after-gesture(); }
+                cancelled => { root.snap-after-gesture(); }
             }
         }
 

@@ -6,8 +6,8 @@ use jni::{JNIEnv, JavaVM};
 use lumen_core::{ExecutionPreference, LumenConfig, LumenPaths, MediaMetadata, Result as LumenResult};
 use lumen_media::{set_media_hooks, MediaHooks};
 use lumen_ui::{
-    add_watched_dir_impl, init_ui, shutdown_ui, start_background_scan_all,
-    start_background_services, MainWindow, PlatformBridge, UiContext,
+    add_watched_dir_impl, add_watched_dirs_batch, init_ui, shutdown_ui,
+    start_background_scan_all, start_background_services, MainWindow, PlatformBridge, UiContext,
 };
 use parking_lot::Mutex;
 use slint::ComponentHandle;
@@ -101,6 +101,14 @@ impl AndroidPlatformBridge {
                 Ok(buf)
             })
             .unwrap_or([0.0; 5])
+    }
+
+    fn request_insets_refresh(&self) {
+        let _ = self.handle.with_env(|env, act| {
+            env.call_method(act, "requestInsetsRefresh", "()V", &[])
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        });
     }
 }
 
@@ -408,8 +416,11 @@ fn android_main(app: slint::android::AndroidApp) {
     *app_state().lock() = Some(AppState {
         window: window.as_weak(),
         ctx: ctx.clone(),
-        bridge,
+        bridge: bridge.clone(),
     });
+
+    // Re-request WindowInsets now that APP_STATE is ready to receive nativeOnInsetsChanged.
+    bridge.request_insets_refresh();
 
     start_background_services(window.as_weak(), ctx.clone(), has_perm);
     let _ = window.run();
@@ -456,10 +467,7 @@ pub extern "system" fn Java_io_lumen_app_MainActivity_nativeOnPermissionResult(
             if granted {
                 if ctx.config.lock().watched_dirs.is_empty() {
                     let dirs = bridge.get_public_media_dirs();
-                    for dir in dirs {
-                        let s = dir.to_string_lossy().into_owned();
-                        add_watched_dir_impl(&weak, &ctx, &s);
-                    }
+                    add_watched_dirs_batch(&weak, &ctx, &dirs);
                 }
                 start_background_scan_all(weak, ctx, false);
             }
