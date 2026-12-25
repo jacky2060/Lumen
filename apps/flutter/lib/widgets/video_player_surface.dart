@@ -68,8 +68,23 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
   }
 
   void _initPlayer() {
-    final player = Player();
-    final controller = VideoController(player);
+    final player = Player(
+      configuration: const PlayerConfiguration(
+        osc: false,
+      ),
+    );
+    // Disable unused mpv Lua/ytdl hooks for local gallery media.
+    final platform = player.platform;
+    if (platform is NativePlayer) {
+      unawaited(platform.setProperty('ytdl', 'no'));
+      unawaited(platform.setProperty('load-scripts', 'no'));
+    }
+    final controller = VideoController(
+      player,
+      configuration: VideoControllerConfiguration(
+        hwdec: Platform.isLinux ? 'no' : null,
+      ),
+    );
     _player = player;
     _controller = controller;
     _error = null;

@@ -19,7 +19,10 @@ apply_standard_settings(${BINARY_NAME})
 # Add preprocessor definitions for the application ID.
 add_definitions(-DAPPLICATION_ID="${APPLICATION_ID}")
 
-# Add dependency libraries. Add any application-specific dependencies here.
+# Link system libgcc_s BEFORE libflutter_linux_gtk so LuaJIT/mpv (and other system
+# libraries) resolve _Unwind_RaiseException to system libgcc_s instead of Flutter's
+# bundled unwinder (fixes SIGSEGV in mpv lua/ytdl_hook on Arch Linux).
+target_link_libraries(${BINARY_NAME} PRIVATE "-Wl,--no-as-needed" gcc_s "-Wl,--as-needed")
 target_link_libraries(${BINARY_NAME} PRIVATE flutter)
 target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK)
 
