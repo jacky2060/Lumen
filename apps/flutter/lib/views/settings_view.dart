@@ -307,34 +307,44 @@ class _SettingsViewState extends State<SettingsView> {
           onAction: () => s.runPipeline(rust.FrbPipelineKind.embed),
           extra: Padding(
             padding: const EdgeInsets.only(top: 8),
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (s.activeEngineIndex == 2) ...[
-                  const Text('Detail:', style: TextStyle(fontSize: 12)),
-                  for (final (idx, lbl) in [(0, 'High'), (1, 'Balanced'), (2, 'Compact')])
-                    ChoiceChip(
-                      label: Text(lbl),
-                      visualDensity: VisualDensity.compact,
-                      selected: s.eg2MrlIndex == idx,
-                      onSelected: (_) => s.setEngineConfig(s.activeEngineIndex, idx, s.epPrefIndex),
-                    ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      const Text('Detail:', style: TextStyle(fontSize: 12)),
+                      for (final (idx, lbl) in [(0, 'High'), (1, 'Balanced'), (2, 'Compact')])
+                        ChoiceChip(
+                          label: Text(lbl),
+                          visualDensity: VisualDensity.compact,
+                          selected: s.eg2MrlIndex == idx,
+                          onSelected: (_) => s.setEngineConfig(s.activeEngineIndex, idx, s.epPrefIndex),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
                 ],
-                if (!s.isAndroid) ...[
-                  if (s.activeEngineIndex == 2) const SizedBox(width: 6),
-                  const Text('Processor:', style: TextStyle(fontSize: 12)),
-                  for (final (idx, lbl) in s.isAndroid
-                      ? [(0, 'Auto'), (1, 'CPU Only'), (2, 'WebGPU (Experimental)')]
-                      : [(0, 'Auto / GPU'), (1, 'CPU Only')])
-                    ChoiceChip(
-                      label: Text(lbl),
-                      visualDensity: VisualDensity.compact,
-                      selected: s.epPrefIndex == idx,
-                      onSelected: (_) => s.setEngineConfig(s.activeEngineIndex, s.eg2MrlIndex, idx),
-                    ),
-                ],
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    const Text('Processor:', style: TextStyle(fontSize: 12)),
+                    for (final (idx, lbl) in s.isAndroid
+                        ? [(0, 'Auto'), (1, 'CPU Only'), (2, 'WebGPU (Experimental)')]
+                        : [(0, 'Auto / GPU'), (1, 'CPU Only')])
+                      ChoiceChip(
+                        label: Text(lbl),
+                        visualDensity: VisualDensity.compact,
+                        selected: s.epPrefIndex == idx,
+                        onSelected: (_) => s.setEngineConfig(s.activeEngineIndex, s.eg2MrlIndex, idx),
+                      ),
+                  ],
+                ),
               ],
             ),
           ),

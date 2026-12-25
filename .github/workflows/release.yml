@@ -7,16 +7,26 @@ on:
 
 permissions:
   contents: write
+  packages: read
 
 jobs:
   appimage:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build AppImage via Containerfile.appimage
         run: |
-          docker build -f containers/Containerfile.appimage -t lumen-appimage .
-          docker run --rm -v "${PWD}:/workspace" lumen-appimage
+          HASH="$(sha256sum containers/Containerfile.appimage | cut -c1-12)"
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}/appimage:${HASH}"
+          if ! docker pull "${IMAGE}"; then
+            docker build -f containers/Containerfile.appimage -t "${IMAGE}" .
+          fi
+          docker run --rm -v "${PWD}:/workspace" "${IMAGE}"
       - uses: actions/upload-artifact@v4
         with:
           name: linux-appimage
@@ -26,6 +36,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Decode optional signing keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -40,7 +55,11 @@ jobs:
           LUMEN_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           LUMEN_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          docker build -f containers/Containerfile.android -t lumen-android .
+          HASH="$(sha256sum containers/Containerfile.android | cut -c1-12)"
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}/android:${HASH}"
+          if ! docker pull "${IMAGE}"; then
+            docker build -f containers/Containerfile.android -t "${IMAGE}" .
+          fi
           EXTRA_ARGS=()
           if [ "${HAS_KEYSTORE:-}" = "1" ]; then
             EXTRA_ARGS+=(-v "${RUNNER_TEMP}/release.jks:/tmp/release.jks:ro" -e LUMEN_KEYSTORE_PATH=/tmp/release.jks -e LUMEN_REQUIRE_SIGNING=1)
@@ -48,7 +67,7 @@ jobs:
           docker run --rm \
             "${EXTRA_ARGS[@]}" \
             -e LUMEN_KEYSTORE_PASSWORD -e LUMEN_KEY_ALIAS -e LUMEN_KEY_PASSWORD \
-            -v "${PWD}:/workspace" lumen-android
+            -v "${PWD}:/workspace" "${IMAGE}"
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk

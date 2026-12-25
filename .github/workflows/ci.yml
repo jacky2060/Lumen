@@ -3,7 +3,17 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
   pull_request:
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   rust-test:
@@ -16,7 +26,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libdav1d-dev pkg-config nasm clang libgtk-3-dev libmpv-dev libepoxy-dev
+            libdav1d-dev pkg-config nasm clang
       - name: Run Rust workspace tests
         run: cargo test --workspace --exclude lumen-ffi
 
@@ -29,6 +39,7 @@ jobs:
           flutter-version: '3.50.4'
           channel: 'stable'
           cache: true
+          pub-cache: true
       - name: Analyze & test Flutter app
         working-directory: apps/flutter
         run: |
@@ -47,6 +58,7 @@ jobs:
           flutter-version: '3.50.4'
           channel: 'stable'
           cache: true
+          pub-cache: true
       - name: Install Linux build deps
         run: |
           sudo apt-get update
@@ -72,26 +84,42 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.50.4'
           channel: 'stable'
           cache: true
-      - name: Install Android SDK components & cargo-ndk
+          pub-cache: true
+      - name: Resolve Android SDK root
+        run: echo "RESOLVED_ANDROID_SDK=${ANDROID_SDK_ROOT:-${ANDROID_HOME}}" >> "$GITHUB_ENV"
+      - name: Cache Android SDK packages
+        id: android-sdk-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.RESOLVED_ANDROID_SDK }}/platforms/android-36
+            ${{ env.RESOLVED_ANDROID_SDK }}/platforms/android-35
+            ${{ env.RESOLVED_ANDROID_SDK }}/build-tools/36.0.0
+            ${{ env.RESOLVED_ANDROID_SDK }}/cmake/3.22.1
+            ${{ env.RESOLVED_ANDROID_SDK }}/ndk/30.0.16248370
+          key: android-sdk-${{ runner.os }}-api36-35-bt36.0.0-cmake3.22.1-ndk30.0.16248370
+      - name: Install Android SDK components
+        if: steps.android-sdk-cache.outputs.cache-hit != 'true'
         run: |
-          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
-          SDKMGR="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          SDKMGR="${RESOLVED_ANDROID_SDK}/cmdline-tools/latest/bin/sdkmanager"
           (set +o pipefail; yes | "${SDKMGR}" --licenses >/dev/null)
           "${SDKMGR}" "platforms;android-36" "platforms;android-35" "build-tools;36.0.0" "cmake;3.22.1" "ndk;30.0.16248370"
-          cargo install cargo-ndk --locked
       - name: Build Android lumen-ffi & release APK
         run: |
-          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
-          export ANDROID_NDK_HOME="${SDK_ROOT}/ndk/30.0.16248370"
+          export ANDROID_NDK_HOME="${RESOLVED_ANDROID_SDK}/ndk/30.0.16248370"
           cargo ndk -t arm64-v8a --platform 29 \
             -o apps/flutter/android/app/src/main/jniLibs \
             build --release -p lumen-ffi --no-default-features --features android
@@ -104,3 +132,4 @@ jobs:
         with:
           name: lumen-android-arm64-apk
           path: apps/flutter/build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 7

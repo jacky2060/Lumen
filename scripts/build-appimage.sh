@@ -9,8 +9,7 @@ BUNDLE_DIR="${ROOT}/apps/flutter/build/linux/x64/release/bundle"
 
 echo "==> Building Lumen v${VERSION} Rust libraries & CLI"
 cd "${ROOT}"
-cargo build --release -p lumen-ffi
-cargo build --release -p lumen-desktop
+cargo build --release -p lumen-ffi -p lumen-desktop
 
 echo "==> Building Flutter Linux release bundle"
 cd "${ROOT}/apps/flutter"
