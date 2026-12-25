@@ -11,6 +11,10 @@ on:
       - '**/*.md'
       - 'docs/**'
 
+permissions:
+  contents: read
+  packages: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -18,20 +22,21 @@ concurrency:
 jobs:
   rust-test:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container:
+      image: ghcr.io/jacky2060/lumen/appimage:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Install Linux native build deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libdav1d-dev pkg-config nasm clang
       - name: Run Rust workspace tests
         run: cargo test --workspace --exclude lumen-ffi
 
   flutter-test:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -49,23 +54,26 @@ jobs:
 
   linux-build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container:
+      image: ghcr.io/jacky2060/lumen/appimage:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    env:
+      PUB_CACHE: /opt/pub-cache
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: subosito/flutter-action@v2
+      - uses: actions/cache@v4
         with:
-          flutter-version: '3.50.4'
-          channel: 'stable'
-          cache: true
-          pub-cache: true
-      - name: Install Linux build deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-3-dev libmpv-dev libepoxy-dev libdav1d-dev cmake ninja-build clang pkg-config nasm
+          path: /opt/pub-cache
+          key: linux-pub-${{ hashFiles('apps/flutter/pubspec.lock') }}
+          restore-keys: |
+            linux-pub-
       - name: Build Rust lumen-ffi & Flutter Linux release
         run: |
+          git config --global --add safe.directory /opt/flutter
           cargo build --release -p lumen-ffi
           cd apps/flutter
           flutter pub get
@@ -78,6 +86,7 @@ jobs:
 
   android-build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
