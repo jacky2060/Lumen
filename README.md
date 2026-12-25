@@ -15,7 +15,10 @@
 
 ## Screenshots
 
-_Screenshots and preview clips will be added before tagging `v0.1.0`._
+<p align="center">
+  <img src="docs/screenshots/desktop-library.png" alt="Lumen desktop Library view showing Albums, Categories, and People" width="900" />
+</p>
+<p align="center"><em>Desktop Library view using public-domain / CC0 photos from Wikimedia Commons and NASA.</em></p>
 
 ## Features
 
