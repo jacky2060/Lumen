@@ -92,24 +92,37 @@ class DuplicatesView extends StatelessWidget {
                                       : Container(color: scheme.surfaceContainerHigh),
                                 ),
                               ),
-                              title: Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(d.asset.filename, maxLines: 1, overflow: TextOverflow.ellipsis),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Chip(
-                                    label: Text(d.isKeeper ? 'KEEP' : 'DUP', style: const TextStyle(fontSize: 10)),
-                                    visualDensity: VisualDensity.compact,
-                                    backgroundColor: d.isKeeper ? scheme.primaryContainer : scheme.errorContainer,
-                                  ),
-                                ],
+                              title: Text(
+                                d.asset.filename,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
                               subtitle: Text(d.detail, maxLines: 1, overflow: TextOverflow.ellipsis),
-                              trailing: IconButton(
-                                tooltip: 'Move to Trash',
-                                icon: Icon(Icons.delete_outline_rounded, color: scheme.error),
-                                onPressed: () => s.trashAsset(d.asset),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: d.isKeeper ? scheme.primaryContainer : scheme.errorContainer,
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: Text(
+                                      d.isKeeper ? 'KEEP' : 'DUP',
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w600,
+                                        color: d.isKeeper ? scheme.onPrimaryContainer : scheme.onErrorContainer,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  IconButton(
+                                    tooltip: 'Move to Trash',
+                                    icon: Icon(Icons.delete_outline_rounded, color: scheme.error),
+                                    onPressed: () => s.trashAsset(d.asset),
+                                  ),
+                                ],
                               ),
                               onTap: () => s.openViewer(allAssets, i),
                             ),

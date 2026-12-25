@@ -282,6 +282,7 @@ class _SettingsViewState extends State<SettingsView> {
             child: Wrap(
               spacing: 8,
               runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 if (s.activeEngineIndex == 2) ...[
                   const Text('EG2 dim:', style: TextStyle(fontSize: 12)),
@@ -294,6 +295,7 @@ class _SettingsViewState extends State<SettingsView> {
                     ),
                 ],
                 if (!s.isAndroid) ...[
+                  if (s.activeEngineIndex == 2) const SizedBox(width: 6),
                   const Text('EP:', style: TextStyle(fontSize: 12)),
                   for (final (idx, lbl) in [(0, 'Auto / WebGPU'), (1, 'CPU Only')])
                     ChoiceChip(
