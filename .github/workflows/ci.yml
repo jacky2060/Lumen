@@ -100,19 +100,7 @@ jobs:
           pub-cache: true
       - name: Resolve Android SDK root
         run: echo "RESOLVED_ANDROID_SDK=${ANDROID_SDK_ROOT:-${ANDROID_HOME}}" >> "$GITHUB_ENV"
-      - name: Cache Android SDK packages
-        id: android-sdk-cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ env.RESOLVED_ANDROID_SDK }}/platforms/android-36
-            ${{ env.RESOLVED_ANDROID_SDK }}/platforms/android-35
-            ${{ env.RESOLVED_ANDROID_SDK }}/build-tools/36.0.0
-            ${{ env.RESOLVED_ANDROID_SDK }}/cmake/3.22.1
-            ${{ env.RESOLVED_ANDROID_SDK }}/ndk/30.0.16248370
-          key: android-sdk-${{ runner.os }}-api36-35-bt36.0.0-cmake3.22.1-ndk30.0.16248370
       - name: Install Android SDK components
-        if: steps.android-sdk-cache.outputs.cache-hit != 'true'
         run: |
           SDKMGR="${RESOLVED_ANDROID_SDK}/cmdline-tools/latest/bin/sdkmanager"
           (set +o pipefail; yes | "${SDKMGR}" --licenses >/dev/null)
