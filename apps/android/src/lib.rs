@@ -83,33 +83,6 @@ impl AndroidPlatformBridge {
             .unwrap_or_default()
     }
 
-    fn get_insets_dp(&self) -> [f32; 5] {
-        self.handle
-            .with_env(|env, act| {
-                let val = env
-                    .call_method(act, "getInsetsDp", "()[F", &[])
-                    .map_err(|e| e.to_string())?;
-                let obj = val.l().map_err(|e| e.to_string())?;
-                if obj.is_null() {
-                    return Ok([0.0; 5]);
-                }
-                let arr = jni::objects::JFloatArray::from(obj);
-                let mut buf = [0.0f32; 5];
-                let len = env.get_array_length(&arr).map_err(|e| e.to_string())?.min(5);
-                env.get_float_array_region(&arr, 0, &mut buf[..len as usize])
-                    .map_err(|e| e.to_string())?;
-                Ok(buf)
-            })
-            .unwrap_or([0.0; 5])
-    }
-
-    fn request_insets_refresh(&self) {
-        let _ = self.handle.with_env(|env, act| {
-            env.call_method(act, "requestInsetsRefresh", "()V", &[])
-                .map_err(|e| e.to_string())?;
-            Ok(())
-        });
-    }
 }
 
 impl PlatformBridge for AndroidPlatformBridge {
@@ -353,14 +326,6 @@ fn app_state() -> &'static Mutex<Option<AppState>> {
     APP_STATE.get_or_init(|| Mutex::new(None))
 }
 
-fn apply_insets(window: &MainWindow, insets: [f32; 5]) {
-    window.set_safe_top(insets[0].max(0.0));
-    window.set_safe_bottom(insets[1].max(0.0));
-    window.set_safe_left(insets[2].max(0.0));
-    window.set_safe_right(insets[3].max(0.0));
-    window.set_ime_bottom(insets[4].max(0.0));
-}
-
 #[unsafe(no_mangle)]
 fn android_main(app: slint::android::AndroidApp) {
     let data_root = app
@@ -409,7 +374,6 @@ fn android_main(app: slint::android::AndroidApp) {
     )
     .expect("failed to initialize Lumen UI");
 
-    apply_insets(&window, bridge.get_insets_dp());
     let has_perm = bridge.has_media_permission();
     window.set_media_permission_granted(has_perm);
 
@@ -419,33 +383,10 @@ fn android_main(app: slint::android::AndroidApp) {
         bridge: bridge.clone(),
     });
 
-    // Re-request WindowInsets now that APP_STATE is ready to receive nativeOnInsetsChanged.
-    bridge.request_insets_refresh();
-
     start_background_services(window.as_weak(), ctx.clone(), has_perm);
     let _ = window.run();
     *app_state().lock() = None;
     shutdown_ui(&ctx);
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_io_lumen_app_MainActivity_nativeOnInsetsChanged(
-    _env: JNIEnv<'_>,
-    _class: JObject<'_>,
-    top: f32,
-    bottom: f32,
-    left: f32,
-    right: f32,
-    ime_bottom: f32,
-) {
-    let weak_opt = app_state().lock().as_ref().map(|s| s.window.clone());
-    if let Some(weak) = weak_opt {
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(w) = weak.upgrade() {
-                apply_insets(&w, [top, bottom, left, right, ime_bottom]);
-            }
-        });
-    }
 }
 
 #[unsafe(no_mangle)]

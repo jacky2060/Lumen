@@ -51,14 +51,14 @@ export component MainWindow inherits Window {
     background: Theme.surface;
     default-font-size: 13px;
 
-    // Mobile safe-area & platform state (all 0px / false on desktop)
+    // Mobile safe-area & platform state (uses Slint 1.19 native safe-area-insets; 0px on desktop)
     in-out property <bool> is-android: false;
     in-out property <bool> media-permission-granted: true;
-    in-out property <length> safe-top: 0px;
-    in-out property <length> safe-bottom: 0px;
-    in-out property <length> safe-left: 0px;
-    in-out property <length> safe-right: 0px;
-    in-out property <length> ime-bottom: 0px;
+    property <length> safe-top: root.safe-area-insets.top;
+    property <length> safe-bottom: root.safe-area-insets.bottom;
+    property <length> safe-left: root.safe-area-insets.left;
+    property <length> safe-right: root.safe-area-insets.right;
+    property <length> ime-bottom: root.virtual-keyboard-size.height;
 
     // Adaptive M3 Window Size Classes
     property <bool> is-compact: root.width < Theme.compact-max;

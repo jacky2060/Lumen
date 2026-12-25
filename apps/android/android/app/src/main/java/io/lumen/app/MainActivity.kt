@@ -21,8 +21,6 @@ import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Log
-import android.view.View
-import android.view.WindowInsets
 import android.webkit.MimeTypeMap
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
@@ -46,19 +44,9 @@ class MainActivity : NativeActivity() {
     }
 
     @Volatile
-    private var lastInsetsDp = floatArrayOf(0f, 0f, 0f, 0f, 0f)
-    @Volatile
     private var lastPermissionState = false
     private var mediaObserver: ContentObserver? = null
     private var backCallback: OnBackInvokedCallback? = null
-
-    private external fun nativeOnInsetsChanged(
-        top: Float,
-        bottom: Float,
-        left: Float,
-        right: Float,
-        imeBottom: Float,
-    )
 
     private external fun nativeOnPermissionResult(granted: Boolean)
     private external fun nativeOnFolderPicked(path: String)
@@ -70,20 +58,13 @@ class MainActivity : NativeActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.setDecorFitsSystemWindows(false)
         }
-        installInsetsListener()
         installBackHandler()
         registerMediaObserver()
         lastPermissionState = hasMediaPermission()
     }
 
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        window.decorView.requestApplyInsets()
-    }
-
     override fun onResume() {
         super.onResume()
-        window.decorView.requestApplyInsets()
         val hasPerm = hasMediaPermission()
         if (hasPerm && !lastPermissionState) {
             lastPermissionState = true
@@ -144,56 +125,6 @@ class MainActivity : NativeActivity() {
         }
     }
 
-    private fun readInsetsDp(insets: WindowInsets): FloatArray {
-        val density = resources.displayMetrics.density.coerceAtLeast(1f)
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bars = insets.getInsets(
-                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
-            )
-            val ime = insets.getInsets(WindowInsets.Type.ime())
-            floatArrayOf(
-                bars.top / density,
-                bars.bottom / density,
-                bars.left / density,
-                bars.right / density,
-                ime.bottom / density,
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            floatArrayOf(
-                insets.systemWindowInsetTop / density,
-                insets.systemWindowInsetBottom / density,
-                insets.systemWindowInsetLeft / density,
-                insets.systemWindowInsetRight / density,
-                0f,
-            )
-        }
-    }
-
-    private fun pushInsetsDp(result: FloatArray) {
-        lastInsetsDp = result
-        Log.i(
-            "lumen",
-            "insetsDp top=${result[0]} bottom=${result[1]} left=${result[2]} right=${result[3]} ime=${result[4]}",
-        )
-        try {
-            nativeOnInsetsChanged(result[0], result[1], result[2], result[3], result[4])
-        } catch (_: UnsatisfiedLinkError) {
-        }
-    }
-
-    private fun installInsetsListener() {
-        val root: View = window.decorView
-        root.setOnApplyWindowInsetsListener { _, insets ->
-            pushInsetsDp(readInsetsDp(insets))
-            insets
-        }
-        root.post {
-            root.rootWindowInsets?.let { pushInsetsDp(readInsetsDp(it)) }
-            root.requestApplyInsets()
-        }
-    }
-
     private fun registerMediaObserver() {
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) {
@@ -216,26 +147,6 @@ class MainActivity : NativeActivity() {
             true,
             observer,
         )
-    }
-
-    @Suppress("unused")
-    fun getInsetsDp(): FloatArray {
-        val rootInsets = window.decorView.rootWindowInsets
-        if (rootInsets != null) {
-            val fresh = readInsetsDp(rootInsets)
-            lastInsetsDp = fresh
-            return fresh
-        }
-        return lastInsetsDp
-    }
-
-    @Suppress("unused")
-    fun requestInsetsRefresh() {
-        runOnUiThread {
-            val root = window.decorView
-            root.rootWindowInsets?.let { pushInsetsDp(readInsetsDp(it)) }
-            root.requestApplyInsets()
-        }
     }
 
     @Suppress("unused")
