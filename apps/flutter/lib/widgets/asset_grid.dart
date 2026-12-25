@@ -237,6 +237,10 @@ class AssetGrid extends StatelessWidget {
   }
 }
 
+bool isGifAsset(rust.FrbAsset asset) =>
+    asset.mimeType.toLowerCase() == 'image/gif' ||
+    asset.filename.toLowerCase().endsWith('.gif');
+
 class AssetTileWidget extends StatelessWidget {
   const AssetTileWidget({
     super.key,
@@ -280,6 +284,27 @@ class AssetTileWidget extends StatelessWidget {
                       shape: BoxShape.circle,
                     ),
                     child: const Icon(Icons.play_arrow_rounded, size: 16, color: Colors.white),
+                  ),
+                ),
+              if (!asset.isVideo && isGifAsset(asset))
+                Positioned(
+                  right: 6,
+                  bottom: 6,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.68),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: const Text(
+                      'GIF',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 9,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.5,
+                      ),
+                    ),
                   ),
                 ),
               if (asset.isFavorite)

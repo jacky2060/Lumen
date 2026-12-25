@@ -21,7 +21,6 @@ lumen-ml-api.workspace = true
 lumen-ml-ort.workspace = true
 lumen-ml-preprocess.workspace = true
 lumen-store.workspace = true
-lumen-ui.workspace = true
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true

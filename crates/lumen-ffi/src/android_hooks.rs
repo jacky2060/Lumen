@@ -227,7 +227,7 @@ impl MediaHooks for AndroidMediaHooks {
 static REGISTERED: OnceLock<()> = OnceLock::new();
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_lumen_lumen_1app_MainActivity_nativeInitHooks(
+pub extern "system" fn Java_io_github_jacky2060_lumen_MainActivity_nativeInitHooks(
     env: JNIEnv<'_>,
     activity: JObject<'_>,
 ) {

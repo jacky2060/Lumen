@@ -7,6 +7,8 @@ import 'package:provider/provider.dart';
 
 import '../src/rust/api.dart' as rust;
 import '../state/lumen_state.dart';
+import '../widgets/asset_grid.dart';
+import '../widgets/video_player_surface.dart';
 
 class ViewerOverlay extends StatefulWidget {
   const ViewerOverlay({super.key});
@@ -22,6 +24,8 @@ class _ViewerOverlayState extends State<ViewerOverlay> {
   double _liveRotation = 0;
   final TransformationController _txCtrl = TransformationController();
   double _currentScale = 1.0;
+  VoidCallback? _toggleVideoPlay;
+  VoidCallback? _toggleVideoMute;
 
   @override
   void initState() {
@@ -111,6 +115,12 @@ class _ViewerOverlayState extends State<ViewerOverlay> {
         const SingleActivator(LogicalKeyboardKey.keyI): () => setState(() => _showInfo = !_showInfo),
         const SingleActivator(LogicalKeyboardKey.keyR): _rotate90,
         const SingleActivator(LogicalKeyboardKey.digit0): _resetTransform,
+        const SingleActivator(LogicalKeyboardKey.space): () {
+          if (asset.isVideo) _toggleVideoPlay?.call();
+        },
+        const SingleActivator(LogicalKeyboardKey.keyM): () {
+          if (asset.isVideo) _toggleVideoMute?.call();
+        },
         const SingleActivator(LogicalKeyboardKey.delete): () => _confirmTrash(context, s, asset),
         const SingleActivator(LogicalKeyboardKey.keyC, control: true): () {
           if (!asset.isVideo && !asset.isCorrupt) s.copyImage(asset.path);
@@ -141,14 +151,31 @@ class _ViewerOverlayState extends State<ViewerOverlay> {
                         ? detail.previewPath
                         : (item.isVideo || item.isCorrupt ? item.thumbPath : item.path);
 
-                    if (item.isVideo || item.isCorrupt) {
+                    if (item.isVideo) {
+                      return VideoPlayerSurface(
+                        key: ValueKey('video_${item.id}'),
+                        path: item.path,
+                        fallbackThumbPath: item.thumbPath,
+                        isActive: isCurrent,
+                        onOpenExternal: () => s.openExternal(item.path),
+                        onControlsReady: (play, mute) {
+                          _toggleVideoPlay = play;
+                          _toggleVideoMute = mute;
+                        },
+                      );
+                    }
+                    if (item.isCorrupt) {
                       return _FallbackMedia(
                         thumbPath: imgPath,
-                        isVideo: item.isVideo,
-                        isCorrupt: item.isCorrupt,
+                        isVideo: false,
+                        isCorrupt: true,
                         onOpenExternal: () => s.openExternal(item.path),
                       );
                     }
+                    // For off-screen GIF/WebP pages, render the static thumb so they don't burn CPU.
+                    final displayPath = (!isCurrent && isGifAsset(item) && item.thumbPath.isNotEmpty)
+                        ? item.thumbPath
+                        : imgPath;
 
                     final isOddQuarter = isCurrent && (_quarterTurns.round() % 2 == 1);
                     return LayoutBuilder(
@@ -175,8 +202,9 @@ class _ViewerOverlayState extends State<ViewerOverlay> {
                                 width: isOddQuarter ? box.maxHeight : box.maxWidth,
                                 height: isOddQuarter ? box.maxWidth : box.maxHeight,
                                 child: Image.file(
-                                  File(imgPath),
+                                  File(displayPath),
                                   fit: BoxFit.contain,
+                                  gaplessPlayback: true,
                                   errorBuilder: (_, _, _) => _FallbackMedia(
                                     thumbPath: item.thumbPath,
                                     isVideo: false,
@@ -240,16 +268,18 @@ class _ViewerOverlayState extends State<ViewerOverlay> {
                             onPressed: () => s.excludeFromCurrentCategory(asset.id),
                             child: const Text('Exclude'),
                           ),
-                        IconButton(
-                          tooltip: 'Rotate 90° (R)',
-                          icon: const Icon(Icons.rotate_right_rounded, color: Color(0xFFF0F1F6)),
-                          onPressed: _rotate90,
-                        ),
-                        IconButton(
-                          tooltip: 'Reset (0)',
-                          icon: const Icon(Icons.refresh_rounded, color: Color(0xFFF0F1F6)),
-                          onPressed: _resetTransform,
-                        ),
+                        if (!asset.isVideo) ...[
+                          IconButton(
+                            tooltip: 'Rotate 90° (R)',
+                            icon: const Icon(Icons.rotate_right_rounded, color: Color(0xFFF0F1F6)),
+                            onPressed: _rotate90,
+                          ),
+                          IconButton(
+                            tooltip: 'Reset (0)',
+                            icon: const Icon(Icons.refresh_rounded, color: Color(0xFFF0F1F6)),
+                            onPressed: _resetTransform,
+                          ),
+                        ],
                         IconButton(
                           tooltip: 'Info (I)',
                           icon: Icon(
@@ -267,7 +297,7 @@ class _ViewerOverlayState extends State<ViewerOverlay> {
                 Positioned(
                   left: 16,
                   right: 16,
-                  bottom: 82,
+                  bottom: asset.isVideo ? 140 : 82,
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [

@@ -15,7 +15,7 @@ class AppPaths {
 }
 
 class PlatformBridge {
-  static const MethodChannel _channel = MethodChannel('io.lumen.app/platform');
+  static const MethodChannel _channel = MethodChannel('io.github.jacky2060.lumen/platform');
 
   VoidCallback? onMediaChanged;
 

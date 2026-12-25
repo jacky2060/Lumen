@@ -40,7 +40,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Launch the Slint desktop GUI (default when no subcommand is given).
+    /// Launch the Flutter desktop GUI (`lumen_app`) if installed.
     Gui,
     /// Scan one or more directories and sync assets into SQLite.
     Scan {
@@ -206,6 +206,27 @@ struct ScanSummary {
     elapsed_ms: u128,
 }
 
+fn launch_flutter_gui() -> Result<()> {
+    let mut candidates = vec![PathBuf::from("lumen_app")];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.insert(0, dir.join("lumen_app"));
+        }
+    }
+    for bin in candidates {
+        if let Ok(mut child) = std::process::Command::new(&bin).spawn() {
+            let status = child.wait()?;
+            if status.success() {
+                return Ok(());
+            }
+            anyhow::bail!("lumen_app exited with status {status}");
+        }
+    }
+    anyhow::bail!(
+        "Could not find the Flutter GUI binary 'lumen_app'. Build it under apps/flutter or add it to PATH."
+    )
+}
+
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
@@ -222,8 +243,7 @@ fn main() -> Result<()> {
 
     match cli.command.unwrap_or(Commands::Gui) {
         Commands::Gui => {
-            lumen_ui::run_desktop_ui(db_path, cache_dir, config_path, config)
-                .map_err(|e| anyhow::anyhow!("UI error: {e}"))?;
+            launch_flutter_gui()?;
         }
         Commands::Scan {
             dirs,

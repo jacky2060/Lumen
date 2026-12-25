@@ -525,7 +525,7 @@ pub fn init_service(
         }
         #[cfg(target_os = "android")]
         {
-            let p = LumenPaths::from_root(std::path::Path::new("/data/user/0/io.lumen.app/files"));
+            let p = LumenPaths::from_root(std::path::Path::new("/data/user/0/io.github.jacky2060.lumen/files"));
             let _ = p.ensure_dirs();
             (p.db_file(), p.cache_dir.clone(), p.config_file())
         }

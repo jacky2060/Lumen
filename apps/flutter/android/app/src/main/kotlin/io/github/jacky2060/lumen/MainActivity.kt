@@ -1,4 +1,4 @@
-package io.lumen.lumen_app
+package io.github.jacky2060.lumen
 
 import android.Manifest
 import android.content.ClipData
@@ -28,7 +28,7 @@ import java.io.File
 
 class MainActivity : FlutterActivity() {
     companion object {
-        private const val CHANNEL = "io.lumen.app/platform"
+        private const val CHANNEL = "io.github.jacky2060.lumen/platform"
         private const val REQ_TRASH_CONFIRM = 1003
 
         init {

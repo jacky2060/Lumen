@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace = "io.lumen.lumen_app"
+    namespace = "io.github.jacky2060.lumen"
     compileSdk = 36
     ndkVersion = "30.0.16248370"
 
@@ -14,7 +14,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "io.lumen.lumen_app"
+        applicationId = "io.github.jacky2060.lumen"
         minSdk = 29
         targetSdk = 35
         versionCode = flutter.versionCode
