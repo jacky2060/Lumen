@@ -45,7 +45,10 @@ if [[ -d /opt/lumen-mpv/lib ]]; then
     "/usr/lib/x86_64-linux-gnu/libass.so*" \
     "/usr/lib/x86_64-linux-gnu/libunibreak.so*" \
     "/usr/lib/x86_64-linux-gnu/libXpresent.so*" \
-    "/usr/lib/x86_64-linux-gnu/libXss.so*"; do
+    "/usr/lib/x86_64-linux-gnu/libXss.so*" \
+    "/usr/lib/x86_64-linux-gnu/libjpeg.so*" \
+    "/usr/lib/x86_64-linux-gnu/libbz2.so*" \
+    "/usr/lib/x86_64-linux-gnu/liblcms2.so*"; do
     if compgen -G "${pat}" > /dev/null; then
       cp -a ${pat} "${APPDIR}/usr/bin/lib/"
     fi
