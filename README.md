@@ -40,7 +40,7 @@
 
 ## Status & Known Limitations
 
-- **Early pre-release (`v0.1.0`):** Core gallery, search, and playback work end-to-end, but expect rough edges as features continue to settle.
+- **Early pre-release (`v0.1.x`):** Core gallery, search, and playback work end-to-end, but expect rough edges as features continue to settle.
 - **Android architecture & OS:** Pre-built APKs target **`arm64-v8a`** on **Android 10+ (`minSdk 29`)** only.
 - **Android ML acceleration:** Inference currently runs on **CPU / XNNPACK** (WebGPU and deprecated NNAPI are intentionally disabled on Android for stability).
 - **Subject Cutout (Coming Soon):** `MobileSAM` is listed in the model manifest for upcoming background-isolation features and is not yet active in the UI.
