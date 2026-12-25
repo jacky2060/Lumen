@@ -33,13 +33,27 @@ class LumenApp extends StatefulWidget {
 class _LumenAppState extends State<LumenApp> {
   ColorScheme? _lightDynamic;
   ColorScheme? _darkDynamic;
+  late final AppLifecycleListener _lifecycle;
 
   @override
   void initState() {
     super.initState();
+    _lifecycle = AppLifecycleListener(
+      onResume: () {
+        if (Platform.isAndroid && mounted) {
+          context.read<LumenState>().syncPermissionOnResume();
+        }
+      },
+    );
     if (Platform.isAndroid) {
       _loadDynamicPalette();
     }
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
   }
 
   Future<void> _loadDynamicPalette() async {

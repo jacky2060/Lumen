@@ -64,13 +64,23 @@ class PlatformBridge {
     final statuses = await [
       Permission.photos,
       Permission.videos,
-      Permission.storage,
     ].request();
-    final anyGranted = statuses.values.any(
-      (s) => s.isGranted || s.isLimited,
-    );
+    var anyGranted = statuses.values.any((s) => s.isGranted || s.isLimited);
     if (anyGranted) return true;
-    return await hasMediaPermission();
+    if (await hasMediaPermission()) return true;
+
+    // Android 12 and below use READ_EXTERNAL_STORAGE.
+    final storage = await Permission.storage.request();
+    if (storage.isGranted || storage.isLimited) return true;
+    if (await hasMediaPermission()) return true;
+
+    // If permanently denied, system won't show a dialog — open App Settings so the button works.
+    final permanentlyDenied = statuses.values.any((s) => s.isPermanentlyDenied) ||
+        storage.isPermanentlyDenied;
+    if (permanentlyDenied) {
+      await openAppSettings();
+    }
+    return false;
   }
 
   Future<List<String>> getPublicMediaDirs() async {

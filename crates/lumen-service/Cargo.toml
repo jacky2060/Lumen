@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = ["webgpu"]
+webgpu = ["lumen-ml-ort/webgpu"]
+
 [dependencies]
 chrono.workspace = true
 crossbeam-channel.workspace = true
@@ -13,7 +17,7 @@ lumen-core.workspace = true
 lumen-indexer.workspace = true
 lumen-media.workspace = true
 lumen-ml-api.workspace = true
-lumen-ml-ort.workspace = true
+lumen-ml-ort = { path = "../lumen-ml-ort", default-features = false }
 lumen-ml-preprocess.workspace = true
 lumen-store.workspace = true
 parking_lot.workspace = true

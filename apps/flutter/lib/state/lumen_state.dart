@@ -453,9 +453,35 @@ class LumenState extends ChangeNotifier {
   Future<void> requestAndroidMediaPermission() async {
     final granted = await platform.requestMediaPermission();
     mediaPermissionGranted = granted;
-    notifyListeners();
     if (granted) {
+      toastText = 'Loading your gallery...';
+      notifyListeners();
       await _syncAndroidMediaStoreAndScan(isStartup: false);
+      if (toastText == 'Loading your gallery...') {
+        toastText = '';
+      }
+      notifyListeners();
+    } else {
+      toastText = 'Enable Photos & Videos permission to load your gallery.';
+      notifyListeners();
+    }
+  }
+
+  Future<void> syncPermissionOnResume() async {
+    if (!isAndroid || !initialized) return;
+    final granted = await platform.hasMediaPermission();
+    if (granted && !mediaPermissionGranted) {
+      mediaPermissionGranted = true;
+      toastText = 'Loading your gallery...';
+      notifyListeners();
+      await _syncAndroidMediaStoreAndScan(isStartup: false);
+      if (toastText == 'Loading your gallery...') {
+        toastText = '';
+      }
+      notifyListeners();
+    } else if (granted != mediaPermissionGranted) {
+      mediaPermissionGranted = granted;
+      notifyListeners();
     }
   }
 

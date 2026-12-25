@@ -325,7 +325,10 @@ class _SettingsViewState extends State<SettingsView> {
                 if (!s.isAndroid) ...[
                   if (s.activeEngineIndex == 2) const SizedBox(width: 6),
                   const Text('Processor:', style: TextStyle(fontSize: 12)),
-                  for (final (idx, lbl) in [(0, 'Auto / GPU'), (1, 'CPU Only')])
+                  for (final (idx, lbl) in [
+                    (0, s.isAndroid ? 'Auto' : 'Auto / GPU'),
+                    (1, 'CPU Only'),
+                  ])
                     ChoiceChip(
                       label: Text(lbl),
                       visualDensity: VisualDensity.compact,
