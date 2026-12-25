@@ -12,7 +12,7 @@ crate-type = ["cdylib", "staticlib"]
 [features]
 default = ["desktop"]
 desktop = ["lumen-ml-ort/webgpu", "lumen-service/webgpu"]
-android = ["lumen-ml-ort/xnnpack", "lumen-ml-ort/load-dynamic"]
+android = ["lumen-ml-ort/webgpu", "lumen-ml-ort/xnnpack", "lumen-ml-ort/load-dynamic"]
 
 [dependencies]
 flutter_rust_bridge = "=2.13.0"

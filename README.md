@@ -42,7 +42,7 @@
 
 - **Early pre-release (`v0.1.x`):** Core gallery, search, and playback work end-to-end, but expect rough edges as features continue to settle.
 - **Android architecture & OS:** Pre-built APKs target **`arm64-v8a`** on **Android 10+ (`minSdk 29`)** only.
-- **Android ML acceleration:** Inference currently runs on **CPU / XNNPACK** (WebGPU and deprecated NNAPI are intentionally disabled on Android for stability).
+- **Android ML acceleration:** Inference defaults to **CPU / XNNPACK** for stability, with an optional **WebGPU (Experimental)** toggle in Settings (deprecated NNAPI is not used).
 - **Subject Cutout (Coming Soon):** `MobileSAM` is listed in the model manifest for upcoming background-isolation features and is not yet active in the UI.
 
 ## Download & Install
@@ -96,7 +96,7 @@ Lumen works as a fast local gallery with **no models installed**. When you want 
 - **Does the Linux AppImage require system `mpv`?**  
   No. The AppImage ships with a minimal codec-only `libmpv` + `FFmpeg` build. Source builds link against your system `libmpv`.
 - **Why does Android run AI models on CPU instead of GPU/NNAPI?**  
-  NNAPI is deprecated, and WebGPU is kept off on Android for now so indexing remains reliable across devices using ONNX Runtime's CPU/XNNPACK backend.
+  NNAPI is deprecated, and WebGPU can lose the GPU context on some mobile drivers (`DeviceLost`). Lumen defaults to ONNX Runtime's reliable CPU/XNNPACK backend on Android, and you can opt into **WebGPU (Experimental)** in **Settings**.
 - **Video playback or hardware decoding fails on a Linux source build:**  
   Install your distro's Mesa/VAAPI drivers (e.g., `intel-media-driver` or `mesa-va-drivers`). The Flutter Linux plugin automatically calls `setlocale(LC_NUMERIC, "C")` before initializing `libmpv`.
 - **How do I re-run the welcome guide?**  

@@ -175,7 +175,11 @@ impl Default for LumenConfig {
             video_max_frames: 12,
             active_search_engine: SearchEngineKind::EmbeddingGemma2,
             eg2_mrl_dim: MrlDim::Full768,
-            default_execution_provider: ExecutionPreference::WebGpuThenCpu,
+            default_execution_provider: if cfg!(target_os = "android") {
+                ExecutionPreference::Auto
+            } else {
+                ExecutionPreference::WebGpuThenCpu
+            },
             model_ep_overrides: BTreeMap::new(),
             near_duplicate_threshold: 0.94,
             theme_mode: ThemeMode::System,

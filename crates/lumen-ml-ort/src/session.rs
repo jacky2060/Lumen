@@ -21,7 +21,7 @@ pub fn shared_env() -> Result<&'static Environment, MlError> {
 /// Builds an ONNX Runtime session using the requested execution preference,
 /// falling back cleanly to CPU when WebGPU is unavailable or fails initialization.
 /// Returns `(session, active_ep_name)`.
-#[cfg_attr(not(all(feature = "webgpu", not(target_os = "android"))), allow(unused_variables))]
+#[cfg_attr(not(feature = "webgpu"), allow(unused_variables))]
 pub fn create_session(
     model_path: &Path,
     preference: ExecutionPreference,
@@ -32,8 +32,15 @@ pub fn create_session(
     }
     let threads = intra_threads.clamp(1, 16);
 
-    #[cfg(all(feature = "webgpu", not(target_os = "android")))]
-    if matches!(preference, ExecutionPreference::WebGpuThenCpu | ExecutionPreference::Auto) {
+    #[cfg(feature = "webgpu")]
+    let try_webgpu = if cfg!(target_os = "android") {
+        // Opt-in only on Android: Auto defaults to XNNPACK for stability.
+        preference == ExecutionPreference::WebGpuThenCpu
+    } else {
+        matches!(preference, ExecutionPreference::WebGpuThenCpu | ExecutionPreference::Auto)
+    };
+    #[cfg(feature = "webgpu")]
+    if try_webgpu {
         match build_with_webgpu(model_path, threads) {
             Ok(session) => {
                 tracing::info!(model = %model_path.display(), ep = "webgpu", "loaded ORT session");
@@ -91,7 +98,7 @@ fn build_with_xnnpack(model_path: &Path, threads: usize) -> Result<Session, MlEr
         .map_err(|e| MlError::Runtime(e.to_string()))
 }
 
-#[cfg(all(feature = "webgpu", not(target_os = "android")))]
+#[cfg(feature = "webgpu")]
 fn build_with_webgpu(model_path: &Path, threads: usize) -> Result<Session, MlError> {
     use ort::ep::WebGPU;
     let env = shared_env()?;

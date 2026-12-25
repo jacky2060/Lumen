@@ -643,7 +643,11 @@ fn run_embed_phase(svc: &Arc<LumenService>, cancel: &Arc<AtomicBool>) -> Result<
             }
             if should_abort_after_error(&err, consecutive_failures) {
                 let ep_hint = if desc.active_ep == "webgpu" {
-                    " Try switching EP to CPU Only in Settings."
+                    if cfg!(target_os = "android") {
+                        " Try switching Processor back to Auto in Settings."
+                    } else {
+                        " Try switching Processor to CPU Only in Settings."
+                    }
                 } else {
                     ""
                 };

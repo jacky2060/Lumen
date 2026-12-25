@@ -1,5 +1,5 @@
 use crate::frb_generated::StreamSink;
-use lumen_core::{ExecutionPreference, LumenConfig, LumenPaths};
+use lumen_core::{LumenConfig, LumenPaths};
 use lumen_service::{
     AlbumSummary, AppConfigSnapshot, AssetSummary, AutoScanSettingsDto, BarcodeInfo,
     CategorySummary, DownloadProgressEvent, DuplicateEntry, HandoverResultDto, LibraryStatsDto,
@@ -531,10 +531,7 @@ pub fn init_service(
         }
     };
 
-    let mut cfg = LumenConfig::load_or_default(&paths.2).unwrap_or_default();
-    if cfg!(target_os = "android") && cfg.default_execution_provider == ExecutionPreference::WebGpuThenCpu {
-        cfg.default_execution_provider = ExecutionPreference::Auto;
-    }
+    let cfg = LumenConfig::load_or_default(&paths.2).unwrap_or_default();
 
     let instance = LumenService::new(paths.0, paths.1, paths.2, cfg);
     let snap = instance.config_snapshot().into();

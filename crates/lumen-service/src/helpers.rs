@@ -333,15 +333,25 @@ pub fn idx_to_mrl(i: i32) -> MrlDim {
 }
 
 pub fn ep_to_idx(e: ExecutionPreference) -> i32 {
-    match e {
-        ExecutionPreference::Auto | ExecutionPreference::WebGpuThenCpu => 0,
-        ExecutionPreference::CpuOnly => 1,
+    if cfg!(target_os = "android") {
+        match e {
+            ExecutionPreference::Auto => 0,
+            ExecutionPreference::CpuOnly => 1,
+            ExecutionPreference::WebGpuThenCpu => 2,
+        }
+    } else {
+        match e {
+            ExecutionPreference::Auto | ExecutionPreference::WebGpuThenCpu => 0,
+            ExecutionPreference::CpuOnly => 1,
+        }
     }
 }
 
 pub fn idx_to_ep(i: i32) -> ExecutionPreference {
     match i {
         1 => ExecutionPreference::CpuOnly,
+        2 => ExecutionPreference::WebGpuThenCpu,
+        _ if cfg!(target_os = "android") => ExecutionPreference::Auto,
         _ => ExecutionPreference::WebGpuThenCpu,
     }
 }
