@@ -367,7 +367,7 @@ fn android_main(app: slint::android::AndroidApp) {
     let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr() as *mut _) }
         .expect("failed to obtain JavaVM from AndroidApp");
     let activity_ref = {
-        let mut env = vm.attach_current_thread().expect("JNI attach failed");
+        let env = vm.attach_current_thread().expect("JNI attach failed");
         let raw_act = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _) };
         let global = env.new_global_ref(&raw_act).expect("global ref failed");
         std::mem::forget(raw_act);

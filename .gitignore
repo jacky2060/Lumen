@@ -1,4 +1,9 @@
 reference
 /target
 *.tmp
+apps/android/android/local.properties
+apps/android/android/.gradle/
+apps/android/android/app/build/
+apps/android/android/app/src/main/jniLibs/
+
 
