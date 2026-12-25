@@ -15,6 +15,33 @@ String formatDuration(Duration d) {
   return '${two(mins)}:${two(secs)}';
 }
 
+class _PlaybackState {
+  const _PlaybackState({
+    this.playing = false,
+    this.muted = false,
+    this.position = Duration.zero,
+    this.duration = Duration.zero,
+  });
+
+  final bool playing;
+  final bool muted;
+  final Duration position;
+  final Duration duration;
+
+  _PlaybackState copyWith({
+    bool? playing,
+    bool? muted,
+    Duration? position,
+    Duration? duration,
+  }) =>
+      _PlaybackState(
+        playing: playing ?? this.playing,
+        muted: muted ?? this.muted,
+        position: position ?? this.position,
+        duration: duration ?? this.duration,
+      );
+}
+
 class VideoPlayerSurface extends StatefulWidget {
   const VideoPlayerSurface({
     super.key,
@@ -39,11 +66,8 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
   Player? _player;
   VideoController? _controller;
   final List<StreamSubscription> _subs = [];
-
-  bool _playing = false;
-  bool _muted = false;
-  Duration _position = Duration.zero;
-  Duration _duration = Duration.zero;
+  // Isolate high-frequency playback updates so the Video widget itself never rebuilds per frame.
+  final ValueNotifier<_PlaybackState> _state = ValueNotifier(const _PlaybackState());
   String? _error;
 
   @override
@@ -82,25 +106,27 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
     final controller = VideoController(
       player,
       configuration: VideoControllerConfiguration(
-        hwdec: Platform.isLinux ? 'no' : null,
+        // Use VAAPI copy-back (Intel/AMD Mesa) before fallback; avoids slow pure-CPU decode & VDPAU probe.
+        hwdec: Platform.isLinux ? 'vaapi-copy,auto-copy' : null,
       ),
     );
     _player = player;
     _controller = controller;
     _error = null;
+    _state.value = const _PlaybackState();
 
     _subs.addAll([
       player.stream.playing.listen((v) {
-        if (mounted) setState(() => _playing = v);
+        _state.value = _state.value.copyWith(playing: v);
       }),
       player.stream.position.listen((v) {
-        if (mounted) setState(() => _position = v);
+        _state.value = _state.value.copyWith(position: v);
       }),
       player.stream.duration.listen((v) {
-        if (mounted) setState(() => _duration = v);
+        _state.value = _state.value.copyWith(duration: v);
       }),
       player.stream.volume.listen((v) {
-        if (mounted) setState(() => _muted = v <= 0.01);
+        _state.value = _state.value.copyWith(muted: v <= 0.01);
       }),
       player.stream.error.listen((err) {
         if (mounted && err.isNotEmpty) {
@@ -121,9 +147,7 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
     final p = _player;
     _player = null;
     _controller = null;
-    _playing = false;
-    _position = Duration.zero;
-    _duration = Duration.zero;
+    _state.value = const _PlaybackState();
     if (p != null) {
       unawaited(p.dispose());
     }
@@ -136,12 +160,13 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
 
   void toggleMute() {
     final p = _player;
-    if (p != null) unawaited(p.setVolume(_muted ? 100.0 : 0.0));
+    if (p != null) unawaited(p.setVolume(_state.value.muted ? 100.0 : 0.0));
   }
 
   @override
   void dispose() {
     _disposePlayer();
+    _state.dispose();
     super.dispose();
   }
 
@@ -200,9 +225,6 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
       );
     }
 
-    final maxMs = _duration.inMilliseconds.toDouble();
-    final curMs = _position.inMilliseconds.toDouble().clamp(0.0, maxMs > 0 ? maxMs : 1.0);
-
     return Stack(
       children: [
         Positioned.fill(
@@ -216,7 +238,6 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
             ),
           ),
         ),
-        // Floating video controls above the viewer bottom action pill
         Positioned(
           left: 16,
           right: 16,
@@ -224,61 +245,68 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
           child: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 560),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: const Color(0xD91B1D24),
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: Colors.white12),
-                ),
-                child: Row(
-                  children: [
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: _playing ? 'Pause (Space)' : 'Play (Space)',
-                      icon: Icon(
-                        _playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                        color: const Color(0xFFF0F1F6),
-                      ),
-                      onPressed: togglePlay,
+              child: ValueListenableBuilder<_PlaybackState>(
+                valueListenable: _state,
+                builder: (context, st, _) {
+                  final maxMs = st.duration.inMilliseconds.toDouble();
+                  final curMs = st.position.inMilliseconds.toDouble().clamp(0.0, maxMs > 0 ? maxMs : 1.0);
+                  return Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: const Color(0xD91B1D24),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: Colors.white12),
                     ),
-                    Text(
-                      formatDuration(_position),
-                      style: const TextStyle(color: Colors.white70, fontSize: 11),
-                    ),
-                    Expanded(
-                      child: SliderTheme(
-                        data: SliderTheme.of(context).copyWith(
-                          trackHeight: 3,
-                          thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                    child: Row(
+                      children: [
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: st.playing ? 'Pause (Space)' : 'Play (Space)',
+                          icon: Icon(
+                            st.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                            color: const Color(0xFFF0F1F6),
+                          ),
+                          onPressed: togglePlay,
                         ),
-                        child: Slider(
-                          value: maxMs > 0 ? curMs : 0.0,
-                          max: maxMs > 0 ? maxMs : 1.0,
-                          onChanged: maxMs > 0
-                              ? (v) => unawaited(
-                                    _player?.seek(Duration(milliseconds: v.round())),
-                                  )
-                              : null,
+                        Text(
+                          formatDuration(st.position),
+                          style: const TextStyle(color: Colors.white70, fontSize: 11),
                         ),
-                      ),
+                        Expanded(
+                          child: SliderTheme(
+                            data: SliderTheme.of(context).copyWith(
+                              trackHeight: 3,
+                              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                            ),
+                            child: Slider(
+                              value: maxMs > 0 ? curMs : 0.0,
+                              max: maxMs > 0 ? maxMs : 1.0,
+                              onChanged: maxMs > 0
+                                  ? (v) => unawaited(
+                                        _player?.seek(Duration(milliseconds: v.round())),
+                                      )
+                                  : null,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          formatDuration(st.duration),
+                          style: const TextStyle(color: Colors.white70, fontSize: 11),
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: st.muted ? 'Unmute (M)' : 'Mute (M)',
+                          icon: Icon(
+                            st.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                            color: const Color(0xFFF0F1F6),
+                            size: 20,
+                          ),
+                          onPressed: toggleMute,
+                        ),
+                      ],
                     ),
-                    Text(
-                      formatDuration(_duration),
-                      style: const TextStyle(color: Colors.white70, fontSize: 11),
-                    ),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: _muted ? 'Unmute (M)' : 'Mute (M)',
-                      icon: Icon(
-                        _muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-                        color: const Color(0xFFF0F1F6),
-                        size: 20,
-                      ),
-                      onPressed: toggleMute,
-                    ),
-                  ],
-                ),
+                  );
+                },
               ),
             ),
           ),
