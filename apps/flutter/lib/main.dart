@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
@@ -37,7 +39,9 @@ class _LumenAppState extends State<LumenApp> {
   @override
   void initState() {
     super.initState();
-    _loadDynamicPalette();
+    if (Platform.isAndroid) {
+      _loadDynamicPalette();
+    }
   }
 
   Future<void> _loadDynamicPalette() async {
