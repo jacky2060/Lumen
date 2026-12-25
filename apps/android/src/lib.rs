@@ -6,7 +6,7 @@ use jni::{JNIEnv, JavaVM};
 use lumen_core::{ExecutionPreference, LumenConfig, LumenPaths, MediaMetadata, Result as LumenResult};
 use lumen_media::{set_media_hooks, MediaHooks};
 use lumen_ui::{
-    add_watched_dir_impl, add_watched_dirs_batch, init_ui, shutdown_ui,
+    add_watched_dir_impl, add_watched_dirs_batch, init_ui, refresh_all_async, shutdown_ui,
     start_background_scan_all, start_background_services, MainWindow, PlatformBridge, UiContext,
 };
 use parking_lot::Mutex;
@@ -429,10 +429,13 @@ pub extern "system" fn Java_io_lumen_app_MainActivity_nativeOnPermissionResult(
                 w.set_media_permission_granted(granted);
             }
             if granted {
+                ctx.user_cancelled
+                    .store(false, std::sync::atomic::Ordering::Release);
                 if ctx.config.lock().watched_dirs.is_empty() {
                     let dirs = bridge.get_public_media_dirs();
                     add_watched_dirs_batch(&weak, &ctx, &dirs);
                 }
+                refresh_all_async(weak.clone(), ctx.clone());
                 start_background_scan_all(weak, ctx, false);
             }
         });
@@ -473,30 +476,4 @@ pub extern "system" fn Java_io_lumen_app_MainActivity_nativeTriggerRescan(
             start_background_scan_all(weak, ctx, true);
         }
     }
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_io_lumen_app_MainActivity_nativeOnBackPressed(
-    _env: JNIEnv<'_>,
-    _class: JObject<'_>,
-) -> jni::sys::jboolean {
-    let weak_opt = app_state().lock().as_ref().map(|s| s.window.clone());
-    let Some(weak) = weak_opt else {
-        return 0;
-    };
-    let handled = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (tx, rx) = std::sync::mpsc::channel();
-    let handled2 = handled.clone();
-    if slint::invoke_from_event_loop(move || {
-        if let Some(w) = weak.upgrade() {
-            handled2.store(w.invoke_handle_back(), std::sync::atomic::Ordering::Release);
-        }
-        let _ = tx.send(());
-    })
-    .is_err()
-    {
-        return 0;
-    }
-    let _ = rx.recv_timeout(std::time::Duration::from_millis(120));
-    u8::from(handled.load(std::sync::atomic::Ordering::Acquire))
 }

@@ -142,9 +142,13 @@ export component ViewerOverlay inherits Rectangle {
             height: 100%;
             clip: true;
 
+            property <bool> is-quarter-turn: Math.mod(Math.abs(Math.round((root.rotation / 1deg) / 90.0)), 2) == 1;
+            property <length> fit-w: is-quarter-turn ? parent.height : parent.width;
+            property <length> fit-h: is-quarter-turn ? parent.width : parent.height;
+
             if has-image: Image {
-                width: parent.width * scale;
-                height: parent.height * scale;
+                width: fit-w * scale;
+                height: fit-h * scale;
                 x: (parent.width - self.width) / 2 + pan-x;
                 y: (parent.height - self.height) / 2 + pan-y;
                 source: preview;

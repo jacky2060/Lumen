@@ -22,8 +22,6 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Log
 import android.webkit.MimeTypeMap
-import android.window.OnBackInvokedCallback
-import android.window.OnBackInvokedDispatcher
 import androidx.core.content.FileProvider
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -46,82 +44,59 @@ class MainActivity : NativeActivity() {
     @Volatile
     private var lastPermissionState = false
     private var mediaObserver: ContentObserver? = null
-    private var backCallback: OnBackInvokedCallback? = null
 
     private external fun nativeOnPermissionResult(granted: Boolean)
     private external fun nativeOnFolderPicked(path: String)
     private external fun nativeTriggerRescan()
-    private external fun nativeOnBackPressed(): Boolean
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.setDecorFitsSystemWindows(false)
         }
-        installBackHandler()
         registerMediaObserver()
         lastPermissionState = hasMediaPermission()
+        Log.i("lumen", "onCreate sdk=${Build.VERSION.SDK_INT} hasMediaPermission=$lastPermissionState")
     }
 
     override fun onResume() {
         super.onResume()
-        val hasPerm = hasMediaPermission()
-        if (hasPerm && !lastPermissionState) {
-            lastPermissionState = true
-            try {
-                nativeOnPermissionResult(true)
-            } catch (_: UnsatisfiedLinkError) {
-            }
-        } else if (hasPerm) {
-            try {
-                nativeTriggerRescan()
-            } catch (_: UnsatisfiedLinkError) {
-            }
-        } else {
-            lastPermissionState = false
+        syncPermissionState("onResume", hasMediaPermission(), triggerRescanIfAlreadyGranted = true)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            syncPermissionState("onWindowFocusChanged", hasMediaPermission(), triggerRescanIfAlreadyGranted = false)
         }
     }
 
     override fun onDestroy() {
         mediaObserver?.let { contentResolver.unregisterContentObserver(it) }
         mediaObserver = null
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
-            backCallback = null
-        }
         super.onDestroy()
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        val consumed = try {
-            nativeOnBackPressed()
-        } catch (_: UnsatisfiedLinkError) {
-            false
-        }
-        if (!consumed) {
-            @Suppress("DEPRECATION")
-            super.onBackPressed()
-        }
-    }
-
-    private fun installBackHandler() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val cb = OnBackInvokedCallback {
-                val consumed = try {
-                    nativeOnBackPressed()
-                } catch (_: UnsatisfiedLinkError) {
-                    false
-                }
-                if (!consumed) {
-                    moveTaskToBack(true)
-                }
+    private fun syncPermissionState(
+        source: String,
+        granted: Boolean,
+        triggerRescanIfAlreadyGranted: Boolean,
+    ) {
+        val prev = lastPermissionState
+        lastPermissionState = granted
+        Log.i("lumen", "syncPermissionState source=$source prev=$prev granted=$granted")
+        if (granted && !prev) {
+            try {
+                nativeOnPermissionResult(true)
+            } catch (e: UnsatisfiedLinkError) {
+                Log.e("lumen", "nativeOnPermissionResult failed from $source", e)
             }
-            backCallback = cb
-            onBackInvokedDispatcher.registerOnBackInvokedCallback(
-                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-                cb,
-            )
+        } else if (granted && triggerRescanIfAlreadyGranted) {
+            try {
+                nativeTriggerRescan()
+            } catch (e: UnsatisfiedLinkError) {
+                Log.e("lumen", "nativeTriggerRescan failed from $source", e)
+            }
         }
     }
 
@@ -191,12 +166,18 @@ class MainActivity : NativeActivity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_MEDIA_PERMS) {
-            val granted = hasMediaPermission()
+            for (i in permissions.indices) {
+                val res = grantResults.getOrNull(i) ?: PackageManager.PERMISSION_DENIED
+                Log.i("lumen", "permResult ${permissions[i]}=$res")
+            }
+            val grantedFromResults = grantResults.any { it == PackageManager.PERMISSION_GRANTED }
+            val granted = grantedFromResults || hasMediaPermission()
             lastPermissionState = granted
             Log.i("lumen", "onRequestPermissionsResult granted=$granted")
             try {
                 nativeOnPermissionResult(granted)
-            } catch (_: UnsatisfiedLinkError) {
+            } catch (e: UnsatisfiedLinkError) {
+                Log.e("lumen", "nativeOnPermissionResult failed", e)
             }
         }
     }
@@ -208,7 +189,9 @@ class MainActivity : NativeActivity() {
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
         )
-        return candidates.filter { it.exists() }.map { it.absolutePath }.toTypedArray()
+        val dirs = candidates.filter { it.exists() }.map { it.absolutePath }
+        Log.i("lumen", "getPublicMediaDirs=$dirs")
+        return dirs.toTypedArray()
     }
 
     @Suppress("unused")

@@ -50,6 +50,7 @@ export component MainWindow inherits Window {
     preferred-height: 820px;
     background: Theme.surface;
     default-font-size: 13px;
+    forward-focus: root-focus;
 
     // Mobile safe-area & platform state (uses Slint 1.19 native safe-area-insets; 0px on desktop)
     in-out property <bool> is-android: false;
@@ -313,6 +314,22 @@ export component MainWindow inherits Window {
         }
         return false;
     }
+
+    changed active-tab => { TooltipState.visible = false; }
+    changed viewer-open => { TooltipState.visible = false; }
+    changed confirm-open => { TooltipState.visible = false; }
+
+    root-focus := FocusScope {
+        width: 100%;
+        height: 100%;
+        capture-key-pressed(event) => {
+            if event.text == Key.Back {
+                if root.handle-back() {
+                    return accept;
+                }
+            }
+            return reject;
+        }
 
     HorizontalLayout {
         x: root.safe-left;
@@ -859,10 +876,6 @@ export component MainWindow inherits Window {
         }
     }
 
-    changed active-tab => { TooltipState.visible = false; }
-    changed viewer-open => { TooltipState.visible = false; }
-    changed confirm-open => { TooltipState.visible = false; }
-
     // Single window-level tooltip overlay (avoids PopupWindow hover/Exit flicker in Slint 1.19)
     if TooltipState.visible && TooltipState.text != "": Rectangle {
         property <length> tip-w: tip-lbl.preferred-width + 16px;
@@ -887,5 +900,6 @@ export component MainWindow inherits Window {
             horizontal-alignment: center;
             vertical-alignment: center;
         }
+    }
     }
 }
