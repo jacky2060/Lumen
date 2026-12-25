@@ -60,12 +60,34 @@ pub fn find_existing_thumb_path(
     None
 }
 
+fn face_cover_filename(cover: &PersonCover) -> String {
+    // Include content + crop fingerprint alongside face_id so resetting/rebuilding
+    // lumen.db (which reuses AUTOINCREMENT face_id values) or sharing a cache dir
+    // can never serve a stale face avatar from a deleted photo.
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mut feed = |bytes: &[u8]| {
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    feed(cover.asset_sha256.as_bytes());
+    feed(&[0]);
+    feed(cover.asset_path.as_bytes());
+    feed(&[0]);
+    feed(&cover.left.to_bits().to_le_bytes());
+    feed(&cover.top.to_bits().to_le_bytes());
+    feed(&cover.right.to_bits().to_le_bytes());
+    feed(&cover.bottom.to_bits().to_le_bytes());
+    format!("{}_{h:016x}_v3.jpg", cover.face_id)
+}
+
 /// Generates (or returns cached) high-quality padded square JPEG crop for a person cluster avatar.
 /// Crops from the full-resolution original image when available so faces stay sharp instead of
 /// magnifying macroblocks from tiny 256 px grid thumbnails.
 pub fn ensure_face_cover_path(thumb_root: &Path, cover: &PersonCover) -> Option<PathBuf> {
     let faces_dir = thumb_root.join("faces");
-    let dest = faces_dir.join(format!("{}_v2.jpg", cover.face_id));
+    let dest = faces_dir.join(face_cover_filename(cover));
     if dest.exists() {
         return Some(dest);
     }
@@ -319,5 +341,26 @@ mod tests {
         pending.push_front(mk(3));
         assert_eq!(pending.front().unwrap().asset_id, 3);
         assert_eq!(pending.len(), 3);
+    }
+
+    #[test]
+    fn face_cover_filename_distinguishes_reused_face_ids() {
+        let mk = |sha: &str, path: &str, left: f32| PersonCover {
+            face_id: 1,
+            left,
+            top: 0.1,
+            right: 0.5,
+            bottom: 0.6,
+            asset_path: path.to_string(),
+            asset_sha256: sha.to_string(),
+            asset_orientation: None,
+        };
+        let a = face_cover_filename(&mk("aaa", "/p/1.jpg", 0.1));
+        let b = face_cover_filename(&mk("bbb", "/p/2.jpg", 0.1));
+        let c = face_cover_filename(&mk("aaa", "/p/1.jpg", 0.2));
+        assert!(a.starts_with("1_") && a.ends_with("_v3.jpg"));
+        assert_ne!(a, b);
+        assert_ne!(a, c);
+        assert_eq!(a, face_cover_filename(&mk("aaa", "/p/1.jpg", 0.1)));
     }
 }

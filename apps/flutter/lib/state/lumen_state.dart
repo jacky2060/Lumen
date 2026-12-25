@@ -144,48 +144,55 @@ class LumenState extends ChangeNotifier {
       '$totalAssets items • $favoriteCount fav • $duplicateCount dup';
 
   Future<void> init() async {
-    final prefs = await SharedPreferences.getInstance();
-    useDynamicColor = prefs.getBool('use_dynamic_color') ?? true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      useDynamicColor = prefs.getBool('use_dynamic_color') ?? true;
 
-    final paths = await platform.getAppPaths();
-    final snap = await rust.initService(
-      dataDir: paths.dataDir,
-      cacheDir: paths.cacheDir,
-      configFile: paths.configFile,
-    );
-    _applyConfig(snap);
+      final paths = await platform.getAppPaths();
+      final snap = await rust.initService(
+        dataDir: paths.dataDir,
+        cacheDir: paths.cacheDir,
+        configFile: paths.configFile,
+      );
+      _applyConfig(snap);
 
-    mediaPermissionGranted = await platform.hasMediaPermission();
-    platform.onMediaChanged = () {
-      unawaited(_syncAndroidMediaStoreAndScan(isStartup: false));
-    };
+      mediaPermissionGranted = await platform.hasMediaPermission();
+      platform.onMediaChanged = () {
+        unawaited(_syncAndroidMediaStoreAndScan(isStartup: false));
+      };
 
-    _eventSub = rust.subscribeEvents().listen(_handleEvent);
+      _eventSub = rust.subscribeEvents().listen(_handleEvent);
 
-    await refreshAll();
-    final showOnboarding = shouldShowOnboardingOnInit(
-      prefCompleted: prefs.getBool('onboarding_completed'),
-      hasWatchedDirs: watchedDirs.isNotEmpty,
-      totalAssets: totalAssets,
-    );
-    if (showOnboarding) {
-      onboardingCompleted = false;
+      await refreshAll();
+      final showOnboarding = shouldShowOnboardingOnInit(
+        prefCompleted: prefs.getBool('onboarding_completed'),
+        hasWatchedDirs: watchedDirs.isNotEmpty,
+        totalAssets: totalAssets,
+      );
+      if (showOnboarding) {
+        onboardingCompleted = false;
+        initialized = true;
+        notifyListeners();
+        return;
+      }
+
+      if (prefs.getBool('onboarding_completed') != true) {
+        await prefs.setBool('onboarding_completed', true);
+      }
+      onboardingCompleted = true;
       initialized = true;
       notifyListeners();
-      return;
-    }
 
-    if (prefs.getBool('onboarding_completed') != true) {
-      await prefs.setBool('onboarding_completed', true);
-    }
-    onboardingCompleted = true;
-    initialized = true;
-    notifyListeners();
-
-    if (isAndroid && mediaPermissionGranted) {
-      unawaited(_syncAndroidMediaStoreAndScan(isStartup: true));
-    } else {
-      await rust.startBackgroundServices(runAutoScan: !isAndroid);
+      if (isAndroid && mediaPermissionGranted) {
+        unawaited(_syncAndroidMediaStoreAndScan(isStartup: true));
+      } else {
+        await rust.startBackgroundServices(runAutoScan: !isAndroid);
+      }
+    } catch (e) {
+      errorBanner = 'Startup error: $e';
+      onboardingCompleted = true;
+      initialized = true;
+      notifyListeners();
     }
   }
 
@@ -471,7 +478,7 @@ class LumenState extends ChangeNotifier {
           pruneVideos: perms.videos,
         );
         if (changed > 0) {
-          await refreshTimeline();
+          await refreshAll();
         }
       } else if (!isStartup) {
         await rust.runScanAll(isStartup: false);

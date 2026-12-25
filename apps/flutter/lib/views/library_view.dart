@@ -51,7 +51,7 @@ class LibraryView extends StatelessWidget {
             _ShortcutTile(
               icon: Icons.content_copy_rounded,
               title: 'Duplicates',
-              subtitle: '${s.duplicateCount} groups',
+              subtitle: s.duplicateCount == 1 ? '1 group' : '${s.duplicateCount} groups',
               onTap: () => s.navigate(LumenTab.duplicates),
             ),
             _ShortcutTile(

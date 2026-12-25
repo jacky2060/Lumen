@@ -31,9 +31,17 @@ pub fn cleanup_deleted_face_covers(thumb_root: &Path, face_ids: &[i64]) {
         return;
     }
     let faces_dir = thumb_root.join("faces");
-    for fid in face_ids {
-        let _ = std::fs::remove_file(faces_dir.join(format!("{fid}.jpg")));
-        let _ = std::fs::remove_file(faces_dir.join(format!("{fid}_v2.jpg")));
+    let prefixes: Vec<String> = face_ids.iter().map(|fid| format!("{fid}_")).collect();
+    let exact: HashSet<String> = face_ids.iter().map(|fid| format!("{fid}.jpg")).collect();
+    if let Ok(entries) = std::fs::read_dir(&faces_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if exact.contains(name.as_ref()) || prefixes.iter().any(|p| name.starts_with(p.as_str()))
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
 }
 
@@ -62,6 +70,10 @@ impl LumenService {
     pub fn new(db_path: PathBuf, cache_dir: PathBuf, config_path: PathBuf, config: LumenConfig) -> Arc<Self> {
         let thumb_root = cache_dir.join("thumbs");
         let _ = std::fs::create_dir_all(&thumb_root);
+        // Ensure DB exists, is in WAL mode, and is migrated before concurrent workers open it.
+        if let Ok(store) = LumenStore::open(&db_path) {
+            let _ = ensure_builtin_categories(&store);
+        }
         let workers = 4;
 
         // Self-weak pattern so thumb worker threads can emit LumenEvent::ThumbReady
@@ -390,11 +402,8 @@ impl LumenService {
         if upserted > 0 {
             scan::spawn_sha256_backfill(self.clone());
         }
-        if pruned > 0 {
+        if pruned > 0 || upserted > 0 {
             self.emit(LumenEvent::RefreshNeeded(RefreshScope::All));
-            self.emit_stats();
-        } else if upserted > 0 {
-            self.emit(LumenEvent::RefreshNeeded(RefreshScope::Timeline));
             self.emit_stats();
         }
         Ok(upserted + pruned)
