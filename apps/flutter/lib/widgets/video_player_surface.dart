@@ -106,8 +106,8 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
     final controller = VideoController(
       player,
       configuration: VideoControllerConfiguration(
-        // Use VAAPI copy-back (Intel/AMD Mesa) before fallback; avoids slow pure-CPU decode & VDPAU probe.
-        hwdec: Platform.isLinux ? 'vaapi-copy,auto-copy' : null,
+        // Zero-copy VAAPI on isolated GDK EGL context, with copy-back fallback.
+        hwdec: Platform.isLinux ? 'vaapi,vaapi-copy,auto-copy' : null,
       ),
     );
     _player = player;
