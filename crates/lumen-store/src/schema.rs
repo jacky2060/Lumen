@@ -1,7 +1,19 @@
 use lumen_core::{LumenError, Result};
 use rusqlite::Connection;
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 pub const SCHEMA_VERSION: i64 = 1;
+
+fn migrate_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn is_sqlite_busy(msg: &str) -> bool {
+    let m = msg.to_ascii_lowercase();
+    m.contains("database is locked") || m.contains("busy")
+}
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -185,25 +197,17 @@ CREATE TABLE IF NOT EXISTS duplicate_dismissals (
 "#;
 
 pub fn migrate(conn: &Connection) -> Result<()> {
-    // Always set busy_timeout FIRST so concurrent fresh opens wait instead of
-    // immediately failing with SQLITE_BUSY during WAL mode switch or DDL.
+    // Always set busy_timeout FIRST so connections wait on normal lock contention.
     conn.pragma_update(None, "busy_timeout", 5000)
         .map_err(|e| LumenError::Database(e.to_string()))?;
     conn.pragma_update(None, "foreign_keys", "ON")
         .map_err(|e| LumenError::Database(e.to_string()))?;
 
+    // Fast path: if already in WAL mode and migrated to SCHEMA_VERSION, skip locks
+    // and DDL completely so concurrent readers never contend for a write lock.
     let current_journal: String = conn
         .pragma_query_value(None, "journal_mode", |r| r.get(0))
         .unwrap_or_default();
-    if !current_journal.eq_ignore_ascii_case("wal") {
-        conn.pragma_update(None, "journal_mode", "WAL")
-            .map_err(|e| LumenError::Database(e.to_string()))?;
-    }
-    conn.pragma_update(None, "synchronous", "NORMAL")
-        .map_err(|e| LumenError::Database(e.to_string()))?;
-
-    // Fast path: if already migrated to SCHEMA_VERSION, skip DDL & meta writes
-    // so read-only callers never contend for a SQLite write lock.
     let existing_version: Option<i64> = conn
         .query_row(
             "SELECT CAST(value AS INTEGER) FROM schema_meta WHERE key = 'schema_version'",
@@ -211,20 +215,61 @@ pub fn migrate(conn: &Connection) -> Result<()> {
             |r| r.get(0),
         )
         .ok();
-    if existing_version == Some(SCHEMA_VERSION) {
+    if current_journal.eq_ignore_ascii_case("wal") && existing_version == Some(SCHEMA_VERSION) {
+        conn.pragma_update(None, "synchronous", "NORMAL")
+            .map_err(|e| LumenError::Database(e.to_string()))?;
         return Ok(());
     }
 
-    conn.execute_batch(SCHEMA_V1)
-        .map_err(|e| LumenError::Database(format!("schema migration failed: {e}")))?;
+    // Serialize journal_mode=WAL + DDL within this process and retry SQLITE_BUSY
+    // across processes (SQLite's journal_mode transition can return SQLITE_BUSY
+    // immediately without invoking busy_timeout).
+    let _guard = migrate_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut last_err = None;
+    for attempt in 0..10u32 {
+        let res = (|| -> Result<()> {
+            let j: String = conn
+                .pragma_query_value(None, "journal_mode", |r| r.get(0))
+                .unwrap_or_default();
+            if !j.eq_ignore_ascii_case("wal") {
+                conn.pragma_update(None, "journal_mode", "WAL")
+                    .map_err(|e| LumenError::Database(e.to_string()))?;
+            }
+            conn.pragma_update(None, "synchronous", "NORMAL")
+                .map_err(|e| LumenError::Database(e.to_string()))?;
 
-    conn.execute(
-        "INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('schema_version', ?1)",
-        [SCHEMA_VERSION.to_string()],
-    )
-    .map_err(|e| LumenError::Database(e.to_string()))?;
+            let ver: Option<i64> = conn
+                .query_row(
+                    "SELECT CAST(value AS INTEGER) FROM schema_meta WHERE key = 'schema_version'",
+                    [],
+                    |r| r.get(0),
+                )
+                .ok();
+            if ver == Some(SCHEMA_VERSION) {
+                return Ok(());
+            }
 
-    Ok(())
+            conn.execute_batch(SCHEMA_V1)
+                .map_err(|e| LumenError::Database(format!("schema migration failed: {e}")))?;
+
+            conn.execute(
+                "INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('schema_version', ?1)",
+                [SCHEMA_VERSION.to_string()],
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+            Ok(())
+        })();
+
+        match res {
+            Ok(()) => return Ok(()),
+            Err(LumenError::Database(ref msg)) if is_sqlite_busy(msg) && attempt < 9 => {
+                last_err = Some(LumenError::Database(msg.clone()));
+                std::thread::sleep(Duration::from_millis(10 * u64::from(attempt + 1)));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| LumenError::Database("schema migration failed".into())))
 }
 
 #[cfg(test)]
@@ -235,24 +280,26 @@ mod tests {
 
     #[test]
     fn concurrent_fresh_open_succeeds_without_sqlite_busy() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = Arc::new(dir.path().join("fresh.db"));
-        let barrier = Arc::new(std::sync::Barrier::new(8));
+        for _ in 0..10 {
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = Arc::new(dir.path().join("fresh.db"));
+            let barrier = Arc::new(std::sync::Barrier::new(8));
 
-        let handles: Vec<_> = (0..8)
-            .map(|_| {
-                let p = db_path.clone();
-                let b = barrier.clone();
-                thread::spawn(move || {
-                    b.wait();
-                    let store = LumenStore::open(&p).expect("concurrent open should succeed");
-                    store.list_albums().expect("query after open should succeed");
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    let p = db_path.clone();
+                    let b = barrier.clone();
+                    thread::spawn(move || {
+                        b.wait();
+                        let store = LumenStore::open(&p).expect("concurrent open should succeed");
+                        store.list_albums().expect("query after open should succeed");
+                    })
                 })
-            })
-            .collect();
+                .collect();
 
-        for h in handles {
-            h.join().unwrap();
+            for h in handles {
+                h.join().unwrap();
+            }
         }
     }
 }
