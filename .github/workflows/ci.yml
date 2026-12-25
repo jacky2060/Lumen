@@ -83,17 +83,19 @@ jobs:
           cache: true
       - name: Install Android SDK components & cargo-ndk
         run: |
-          yes | sdkmanager --licenses >/dev/null
-          sdkmanager "platforms;android-36" "build-tools;36.0.0" "cmake;3.22.1" "ndk;30.0.16248370"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
+          SDKMGR="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          (set +o pipefail; yes | "${SDKMGR}" --licenses >/dev/null)
+          "${SDKMGR}" "platforms;android-36" "platforms;android-35" "build-tools;36.0.0" "cmake;3.22.1" "ndk;30.0.16248370"
           cargo install cargo-ndk --locked
       - name: Build Android lumen-ffi & release APK
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/30.0.16248370
         run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
+          export ANDROID_NDK_HOME="${SDK_ROOT}/ndk/30.0.16248370"
           cargo ndk -t arm64-v8a --platform 29 \
             -o apps/flutter/android/app/src/main/jniLibs \
             build --release -p lumen-ffi --no-default-features --features android
-          ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm -D --defined-only \
+          "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -D --defined-only \
             apps/flutter/android/app/src/main/jniLibs/arm64-v8a/liblumen_ffi.so | grep -q nativeInitHooks
           cd apps/flutter
           flutter pub get
