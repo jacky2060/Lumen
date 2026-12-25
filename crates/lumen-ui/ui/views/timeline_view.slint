@@ -29,6 +29,7 @@ export component TimelineView inherits VerticalLayout {
     callback timeline-layout-changed(int);
     callback open-viewer(int);
     callback load-more-timeline();
+    callback timeline-visible-rows-changed(int, int);
     callback run-scan-now();
     callback add-watched-dir(string);
     callback browse-watched-dir();
@@ -238,6 +239,7 @@ export component TimelineView inherits VerticalLayout {
         }
         open-viewer(id) => { root.open-viewer(id); }
         load-more => { root.load-more-timeline(); }
+        visible-rows-changed(f, l) => { root.timeline-visible-rows-changed(f, l); }
     }
 
     // Optional List view

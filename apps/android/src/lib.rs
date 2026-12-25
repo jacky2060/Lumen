@@ -312,6 +312,29 @@ impl MediaHooks for AndroidMediaHooks {
             env.convert_byte_array(arr).map_err(|e| e.to_string())
         })
     }
+
+    fn load_os_thumbnail(&self, path: &Path, max_edge: u32) -> Option<DynamicImage> {
+        let p = path.to_string_lossy().into_owned();
+        self.decode_png_bytes("loadOsThumbnailPng", |env, act| {
+            let jpath = env.new_string(&p).map_err(|e| e.to_string())?;
+            let obj = env
+                .call_method(
+                    act,
+                    "loadOsThumbnailPng",
+                    "(Ljava/lang/String;I)[B",
+                    &[JValue::Object(&jpath), JValue::Int(max_edge as i32)],
+                )
+                .map_err(|e| e.to_string())?
+                .l()
+                .map_err(|e| e.to_string())?;
+            if obj.is_null() {
+                return Ok(Vec::new());
+            }
+            let arr = JByteArray::from(obj);
+            env.convert_byte_array(arr).map_err(|e| e.to_string())
+        })
+        .and_then(|r| r.ok())
+    }
 }
 
 struct AppState {

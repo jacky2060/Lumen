@@ -1,10 +1,12 @@
 slint::include_modules!();
 
 mod platform;
+mod thumb_loader;
 
 pub use platform::{validate_rgba_buffer, PlatformBridge};
 #[cfg(not(target_os = "android"))]
 pub use platform::DesktopPlatformBridge;
+use thumb_loader::{ThumbLoader, ThumbRequest, GRID_THUMB_EDGE};
 
 use chrono::{Datelike, Local, NaiveDate, TimeZone};
 use lru::LruCache;
@@ -16,8 +18,8 @@ use lumen_indexer::{
     ensure_builtin_categories, rescore_categories, HandoverClient, SmartScanDag,
 };
 use lumen_media::{
-    decode_image, extract_video_frames, scan_barcodes, MediaWatchEvent, MediaWatcher,
-    ThumbnailCache, ThumbnailKey,
+    decode_image, extract_video_frames, resolve_thumb_key, scan_barcodes, MediaWatchEvent,
+    MediaWatcher, ThumbnailCache, ThumbnailKey,
 };
 use lumen_ml_api::{FaceDetector, FaceEmbedder, OcrEngine, RgbFrame};
 use lumen_ml_ort::{
@@ -87,7 +89,10 @@ pub struct UiContext {
     pub user_cancelled: AtomicBool,
     pub scan_cancel: Mutex<Arc<AtomicBool>>,
     pub watcher_stop: Mutex<Option<Arc<AtomicBool>>>,
-    pub thumb_cache: Mutex<LruCache<String, Arc<DecodedThumb>>>,
+    pub thumb_cache: Arc<Mutex<LruCache<String, Arc<DecodedThumb>>>>,
+    pub thumb_loader: Arc<ThumbLoader>,
+    pub timeline_rows_meta: Mutex<Vec<Vec<Asset>>>,
+    pub timeline_slot_map: Mutex<std::collections::HashMap<i64, (usize, usize)>>,
     pub bridge: Arc<dyn PlatformBridge>,
 }
 
@@ -472,6 +477,28 @@ pub fn init_ui(
     bridge: Arc<dyn PlatformBridge>,
 ) -> Result<(MainWindow, Arc<UiContext>), slint::PlatformError> {
     let window = MainWindow::new()?;
+    let thumb_cache = Arc::new(Mutex::new(LruCache::new(NonZeroUsize::new(800).unwrap())));
+    let worker_count = if bridge.is_android() { 2 } else { 4 };
+    let weak_flush = window.as_weak();
+    let flush_ctx_holder: Arc<Mutex<Option<Arc<UiContext>>>> = Arc::new(Mutex::new(None));
+    let flush_holder_cb = flush_ctx_holder.clone();
+    let thumb_loader = ThumbLoader::new(
+        cache_dir.join("thumbs"),
+        thumb_cache.clone(),
+        worker_count,
+        move || {
+            let weak2 = weak_flush.clone();
+            let holder = flush_holder_cb.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ctx) = holder.lock().clone() else {
+                    return;
+                };
+                slint::Timer::single_shot(Duration::from_millis(40), move || {
+                    flush_completed_timeline_thumbs(&weak2, &ctx);
+                });
+            });
+        },
+    );
     let ctx = Arc::new(UiContext {
         db_path,
         cache_dir,
@@ -499,9 +526,13 @@ pub fn init_ui(
         user_cancelled: AtomicBool::new(false),
         scan_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
         watcher_stop: Mutex::new(None),
-        thumb_cache: Mutex::new(LruCache::new(NonZeroUsize::new(600).unwrap())),
+        thumb_cache,
+        thumb_loader,
+        timeline_rows_meta: Mutex::new(Vec::new()),
+        timeline_slot_map: Mutex::new(std::collections::HashMap::new()),
         bridge,
     });
+    *flush_ctx_holder.lock() = Some(ctx.clone());
 
     // Populate initial settings fields.
     window.set_is_android(ctx.bridge.is_android());
@@ -1543,6 +1574,12 @@ pub fn init_ui(
         });
     }
     {
+        let c = ctx.clone();
+        window.on_timeline_visible_rows_changed(move |first, last| {
+            enqueue_visible_timeline_thumbs(&c, first, last);
+        });
+    }
+    {
         let weak = window.as_weak();
         let c = ctx.clone();
         window.on_load_more_timeline(move || {
@@ -1695,8 +1732,9 @@ pub fn start_background_services(
     }
 }
 
-/// Cleanly stops background watcher and scanning threads on shutdown.
+/// Cleanly stops background watcher, thumbnail loader, and scanning threads on shutdown.
 pub fn shutdown_ui(ctx: &Arc<UiContext>) {
+    ctx.thumb_loader.stop();
     if let Some(stop) = ctx.watcher_stop.lock().take() {
         stop.store(true, Ordering::Relaxed);
     }
@@ -1908,8 +1946,78 @@ pub fn refresh_all_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
     });
 }
 
+fn enqueue_visible_timeline_thumbs(ctx: &Arc<UiContext>, first_row: i32, last_row: i32) {
+    let generation = ctx.timeline_gen.counter.load(Ordering::Acquire);
+    let rows = ctx.timeline_rows_meta.lock();
+    if rows.is_empty() {
+        return;
+    }
+    let start = first_row.max(0) as usize;
+    let end = (last_row.max(0) as usize).min(rows.len().saturating_sub(1));
+    if start > end {
+        return;
+    }
+    let mut batch = Vec::new();
+    let cache = ctx.thumb_cache.lock();
+    for r in &rows[start..=end] {
+        for a in r {
+            let base = resolve_thumb_key(&a.sha256, &a.path, a.size_bytes, a.mtime_ms);
+            let k256 = format!("{base}_{GRID_THUMB_EDGE}");
+            let k512 = format!("{}_512", a.sha256);
+            if cache.contains(&k256) || (a.sha256.len() >= 2 && cache.contains(&k512)) {
+                continue;
+            }
+            batch.push(ThumbRequest {
+                asset_id: a.id.0,
+                path: a.path.clone(),
+                sha256: a.sha256.clone(),
+                size_bytes: a.size_bytes,
+                mtime_ms: a.mtime_ms,
+                kind: a.kind,
+                orientation: a.orientation,
+                max_edge: GRID_THUMB_EDGE,
+                generation,
+            });
+        }
+    }
+    drop(cache);
+    drop(rows);
+    ctx.thumb_loader.request_visible(batch, generation);
+}
+
+fn flush_completed_timeline_thumbs(weak: &slint::Weak<MainWindow>, ctx: &Arc<UiContext>) {
+    let generation = ctx.timeline_gen.counter.load(Ordering::Acquire);
+    let completed = ctx.thumb_loader.take_completed(generation);
+    if completed.is_empty() {
+        return;
+    }
+    let Some(w) = weak.upgrade() else {
+        return;
+    };
+    let rows_rc = w.get_asset_rows();
+    let slots = ctx.timeline_slot_map.lock();
+    for item in completed {
+        let Some(&(row_idx, col_idx)) = slots.get(&item.asset_id) else {
+            continue;
+        };
+        let Some(row) = rows_rc.row_data(row_idx) else {
+            continue;
+        };
+        let Some(items_vec) = row.items.as_any().downcast_ref::<VecModel<AssetTile>>() else {
+            continue;
+        };
+        let Some(mut tile) = items_vec.row_data(col_idx) else {
+            continue;
+        };
+        tile.thumb = thumb_to_slint_image(&item.thumb);
+        tile.has_thumb = true;
+        items_vec.set_row_data(col_idx, tile);
+    }
+}
+
 fn refresh_timeline_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
     let token = ctx.timeline_gen.next();
+    ctx.thumb_loader.reset_generation(token);
     let filter = *ctx.active_timeline_filter.lock();
     thread::spawn(move || {
         let Ok(store) = LumenStore::open(&ctx.db_path) else {
@@ -1928,66 +2036,127 @@ fn refresh_timeline_async(weak: slint::Weak<MainWindow>, ctx: Arc<UiContext>) {
         let shown_count = filtered.len();
         let has_more_raw = total_matching > shown_count;
         let count_label = format!("Showing {shown_count} of {total_matching}");
-        let thumb_root = ctx.cache_dir.join("thumbs");
         let ids: Vec<i64> = filtered.iter().map(|a| a.id.0).collect();
 
         if !ctx.timeline_gen.is_current(token) {
             return;
         }
-        // Decode thumbnails in parallel OFF the Slint UI thread (with RAM LRU caching).
-        let prepared: Vec<(Asset, Option<Arc<DecodedThumb>>)> = filtered
-            .into_par_iter()
+        *ctx.visible_asset_ids.lock() = ids;
+
+        let cols = ctx.grid_cols.load(Ordering::Relaxed).max(1);
+        let group_mode = ctx.group_mode.load(Ordering::Relaxed);
+        let today = Local::now().date_naive();
+        let keyed: Vec<(Asset, String)> = filtered
+            .into_iter()
             .map(|a| {
-                let thumb = load_cached_thumb_rgba(&ctx, &thumb_root, &a.sha256, 512);
-                (a, thumb)
+                let dk = format_date_key(a.captured_at.unwrap_or(a.mtime_ms / 1000));
+                (a, dk)
             })
             .collect();
+        let grouped_assets =
+            group_tiles_by_date(&keyed, cols, group_mode, today, |(_, dk)| dk.as_str());
 
-        if !ctx.timeline_gen.is_current(token) {
-            return;
+        let mut rows_meta: Vec<Vec<Asset>> = Vec::with_capacity(grouped_assets.len());
+        let mut slot_map = std::collections::HashMap::with_capacity(keyed.len());
+        for (row_idx, gr) in grouped_assets.iter().enumerate() {
+            if let GroupedGridRow::Tiles(items) = gr {
+                for (col_idx, (a, _)) in items.iter().enumerate() {
+                    slot_map.insert(a.id.0, (row_idx, col_idx));
+                }
+                rows_meta.push(items.iter().map(|(a, _)| a.clone()).collect());
+            } else {
+                rows_meta.push(Vec::new());
+            }
         }
-        *ctx.visible_asset_ids.lock() = ids;
+        *ctx.timeline_rows_meta.lock() = rows_meta;
+        *ctx.timeline_slot_map.lock() = slot_map;
+
+        let ctx_ui = ctx.clone();
         let _ = slint::invoke_from_event_loop(move || {
-            if !ctx.timeline_gen.is_current(token) {
+            if !ctx_ui.timeline_gen.is_current(token) {
                 return;
             }
             if let Some(w) = weak.upgrade() {
-                let cols = ctx.grid_cols.load(Ordering::Relaxed).max(1);
-                let group_mode = ctx.group_mode.load(Ordering::Relaxed);
-                let rows: Vec<AssetTile> = prepared
-                    .into_iter()
-                    .map(|(a, thumb_opt)| {
-                        let thumb = thumb_opt.map(|d| thumb_to_slint_image(&d));
-                        let filename = a
-                            .path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        let dims = match (a.width, a.height) {
-                            (Some(wi), Some(hi)) => format!("{wi}×{hi}"),
-                            _ => "unknown".into(),
-                        };
-                        let meta_label = format!("{}  •  {}", dims, format_bytes(a.size_bytes));
-                        let ts_secs = a.captured_at.unwrap_or(a.mtime_ms / 1000);
-                        let date_key = format_date_key(ts_secs);
-                        AssetTile {
-                            id: a.id.0 as i32,
-                            filename: filename.into(),
-                            path: a.path.to_string_lossy().into_owned().into(),
-                            meta_label: meta_label.into(),
-                            date_key: date_key.into(),
-                            is_video: a.kind == AssetKind::Video,
-                            is_favorite: a.is_favorite,
-                            badge: if a.is_corrupt { "CORRUPT".into() } else { "".into() },
-                            has_thumb: thumb.is_some(),
-                            thumb: thumb.unwrap_or_default(),
-                        }
+                let cache = ctx_ui.thumb_cache.lock();
+                let to_tile = |a: &Asset| -> AssetTile {
+                    let base = resolve_thumb_key(&a.sha256, &a.path, a.size_bytes, a.mtime_ms);
+                    let k256 = format!("{base}_{GRID_THUMB_EDGE}");
+                    let thumb_opt = cache
+                        .peek(&k256)
+                        .cloned()
+                        .or_else(|| {
+                            if a.sha256.len() >= 2 {
+                                cache.peek(&format!("{}_512", a.sha256)).cloned()
+                            } else {
+                                None
+                            }
+                        });
+                    let thumb = thumb_opt.map(|d| thumb_to_slint_image(&d));
+                    let filename = a
+                        .path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let dims = match (a.width, a.height) {
+                        (Some(wi), Some(hi)) => format!("{wi}×{hi}"),
+                        _ => "unknown".into(),
+                    };
+                    let meta_label = format!("{}  •  {}", dims, format_bytes(a.size_bytes));
+                    let ts_secs = a.captured_at.unwrap_or(a.mtime_ms / 1000);
+                    let date_key = format_date_key(ts_secs);
+                    AssetTile {
+                        id: a.id.0 as i32,
+                        filename: filename.into(),
+                        path: a.path.to_string_lossy().into_owned().into(),
+                        meta_label: meta_label.into(),
+                        date_key: date_key.into(),
+                        is_video: a.kind == AssetKind::Video,
+                        is_favorite: a.is_favorite,
+                        badge: if a.is_corrupt { "CORRUPT".into() } else { "".into() },
+                        has_thumb: thumb.is_some(),
+                        thumb: thumb.unwrap_or_default(),
+                    }
+                };
+
+                let grid_rows: Vec<AssetGridRow> = grouped_assets
+                    .iter()
+                    .map(|row| match row {
+                        GroupedGridRow::MajorHeader { title, count } => AssetGridRow {
+                            is_header: true,
+                            is_major_header: true,
+                            header_title: title.clone().into(),
+                            header_count: format_item_count(*count).into(),
+                            items: ModelRc::default(),
+                        },
+                        GroupedGridRow::DayHeader { title, count } => AssetGridRow {
+                            is_header: true,
+                            is_major_header: false,
+                            header_title: title.clone().into(),
+                            header_count: format_item_count(*count).into(),
+                            items: ModelRc::default(),
+                        },
+                        GroupedGridRow::Tiles(items) => AssetGridRow {
+                            is_header: false,
+                            is_major_header: false,
+                            header_title: "".into(),
+                            header_count: "".into(),
+                            items: ModelRc::from(Rc::new(VecModel::from(
+                                items.iter().map(|(a, _)| to_tile(a)).collect::<Vec<_>>(),
+                            ))),
+                        },
                     })
                     .collect();
-                w.set_asset_rows(build_grouped_grid_model(&rows, cols, group_mode));
-                w.set_assets(ModelRc::from(Rc::new(VecModel::from(rows))));
+
+                let flat_tiles: Vec<AssetTile> = keyed.iter().map(|(a, _)| to_tile(a)).collect();
+                drop(cache);
+
+                w.set_asset_rows(ModelRc::from(Rc::new(VecModel::from(grid_rows))));
+                w.set_assets(ModelRc::from(Rc::new(VecModel::from(flat_tiles))));
                 w.set_timeline_has_more(has_more_raw);
                 w.set_timeline_count_label(count_label.into());
+
+                // Kick off visible thumbnails immediately after first blank-square paint.
+                enqueue_visible_timeline_thumbs(&ctx_ui, 0, 14);
             }
         });
     });
@@ -3047,8 +3216,6 @@ fn run_source_sync_phase(
     let discovered = lumen_media::walk_media_dirs(&cfg.watched_dirs, &cfg.ignore_globs)
         .map_err(|e| e.to_string())?;
     let store = LumenStore::open(&ctx.db_path).map_err(|e| e.to_string())?;
-    let tc = ThumbnailCache::new(ctx.cache_dir.join("thumbs"), 128)
-        .map_err(|e| e.to_string())?;
 
     let pending: Vec<_> = discovered
         .into_iter()
@@ -3062,55 +3229,46 @@ fn run_source_sync_phase(
     let mut processed = 0usize;
     let mut synced = 0usize;
     let mut failed_upserts = 0usize;
-    let mut consecutive_db_errors = 0usize;
     let mut last_emit = Instant::now() - Duration::from_secs(1);
+    let mut last_refresh = Instant::now() - Duration::from_secs(10);
 
     if total > 0 {
         let start = Instant::now();
-        for chunk in pending.chunks(32) {
+        // Fast metadata-only discovery: no full image decode, no ffmpeg/MediaMetadataRetriever,
+        // no full-file SHA-256. Thumbnails load on-demand for visible rows via ThumbLoader.
+        for chunk in pending.chunks(200) {
             if cancel.load(Ordering::Relaxed) {
                 return Ok((
                     format!("Scan cancelled ({processed}/{total}, synced {synced})"),
                     true,
                 ));
             }
-            let results: Vec<lumen_store::AssetUpsert> = chunk
+            let batch: Vec<lumen_store::AssetUpsert> = chunk
                 .par_iter()
                 .filter_map(|f| {
                     if cancel.load(Ordering::Relaxed) {
                         return None;
                     }
-                    process_file_for_scan(
-                        &tc,
+                    Some(fast_discover_file(
                         &f.path,
                         f.format,
                         f.size_bytes,
                         f.mtime_ms,
-                        cfg.thumbnail_max_edge,
-                    )
+                    ))
                 })
                 .collect();
 
-            for upsert in &results {
-                match store.upsert_asset(upsert) {
-                    Ok(_) => {
-                        synced += 1;
-                        consecutive_db_errors = 0;
-                    }
-                    Err(err) => {
-                        failed_upserts += 1;
-                        consecutive_db_errors += 1;
-                        tracing::warn!(path = %upsert.path.display(), error = %err, "DB upsert failed");
-                        if consecutive_db_errors >= MAX_CONSECUTIVE_FAILURES {
-                            return Err(format!(
-                                "Scan stopped after repeated database errors ({synced} synced, {failed_upserts} failed): {err}"
-                            ));
-                        }
-                    }
+            match store.upsert_assets_batch(&batch) {
+                Ok((ok, err_cnt)) => {
+                    synced += ok;
+                    failed_upserts += err_cnt;
+                }
+                Err(err) => {
+                    return Err(format!("Scan database batch error: {err}"));
                 }
             }
             processed += chunk.len();
-            if last_emit.elapsed() >= Duration::from_millis(66) || processed >= total {
+            if last_emit.elapsed() >= Duration::from_millis(80) || processed >= total {
                 let fname = chunk
                     .last()
                     .and_then(|f| f.path.file_name())
@@ -3119,13 +3277,17 @@ fn run_source_sync_phase(
                 update_scan_progress(weak, true, "Scanning", processed, total, &fname);
                 last_emit = Instant::now();
             }
-            refresh_timeline_async(weak.clone(), ctx.clone());
+            // Refresh timeline sparingly (first chunk + >=750ms throttle + end) so UI never floods.
+            if last_refresh.elapsed() >= Duration::from_millis(750) || processed >= total {
+                refresh_timeline_async(weak.clone(), ctx.clone());
+                last_refresh = Instant::now();
+            }
         }
         tracing::info!(
             synced,
             total,
             elapsed_ms = start.elapsed().as_millis(),
-            "parallel background scan finished"
+            "fast metadata discovery finished"
         );
     }
 
@@ -3141,12 +3303,88 @@ fn run_source_sync_phase(
         0
     };
 
+    // Spawn low-priority SHA-256 backfill for exact-duplicate detection without blocking UI.
+    spawn_sha256_backfill(ctx.clone());
+
     let msg = if failed_upserts > 0 {
         format!("Synced {synced} new/updated • pruned {pruned} • {failed_upserts} failed")
     } else {
         format!("Synced {synced} new/updated • pruned {pruned}")
     };
     Ok((msg, false))
+}
+
+fn fast_discover_file(
+    path: &Path,
+    format: lumen_media::MediaFormat,
+    size_bytes: u64,
+    mtime_ms: i64,
+) -> lumen_store::AssetUpsert {
+    if size_bytes == 0 {
+        return lumen_store::AssetUpsert {
+            path: path.to_path_buf(),
+            sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+            kind: format.kind,
+            mime_type: format.mime_type.to_string(),
+            size_bytes: 0,
+            mtime_ms,
+            metadata: MediaMetadata::default(),
+            is_corrupt: true,
+            last_error: Some("0-byte file".into()),
+        };
+    }
+    let mut meta = match format.kind {
+        AssetKind::Image => lumen_media::read_exif_metadata(path),
+        AssetKind::Video => MediaMetadata::default(),
+    };
+    if meta.captured_at.is_none() {
+        meta.captured_at = Some(mtime_ms / 1000);
+    }
+    lumen_store::AssetUpsert {
+        path: path.to_path_buf(),
+        // Deferred to background SHA-256 backfill (find_exact_duplicates ignores empty sha256).
+        sha256: String::new(),
+        kind: format.kind,
+        mime_type: format.mime_type.to_string(),
+        size_bytes,
+        mtime_ms,
+        metadata: meta,
+        is_corrupt: false,
+        last_error: None,
+    }
+}
+
+fn spawn_sha256_backfill(ctx: Arc<UiContext>) {
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if RUNNING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let _ = thread::Builder::new()
+        .name("lumen-sha256".into())
+        .spawn(move || {
+            let Ok(store) = LumenStore::open(&ctx.db_path) else {
+                RUNNING.store(false, Ordering::Release);
+                return;
+            };
+            loop {
+                let batch = store.assets_needing_sha256(64).unwrap_or_default();
+                if batch.is_empty() {
+                    break;
+                }
+                let hashed: Vec<(AssetId, String)> = batch
+                    .par_iter()
+                    .filter_map(|a| lumen_media::sha256_file(&a.path).ok().map(|h| (a.id, h)))
+                    .collect();
+                for (id, sha) in hashed {
+                    let _ = store.update_asset_sha256(id, &sha);
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            RUNNING.store(false, Ordering::Release);
+        });
 }
 
 fn process_file_for_scan(

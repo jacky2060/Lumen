@@ -255,6 +255,7 @@ export component MainWindow inherits Window {
     callback run-ocr-index();
     callback cancel-scan();
     callback load-more-timeline();
+    callback timeline-visible-rows-changed(int, int);
     callback rename-person(string, string);
     callback toggle-person-hidden(string, bool);
     callback delete-person(string);
@@ -482,6 +483,7 @@ export component MainWindow inherits Window {
                     timeline-layout-changed(c) => { root.timeline-layout-changed(c); }
                     open-viewer(id) => { root.open-viewer(id); }
                     load-more-timeline => { root.load-more-timeline(); }
+                    timeline-visible-rows-changed(f, l) => { root.timeline-visible-rows-changed(f, l); }
                     run-scan-now => { root.run-scan-now(); }
                     add-watched-dir(d) => { root.add-watched-dir(d); }
                     browse-watched-dir => { root.browse-watched-dir(); }

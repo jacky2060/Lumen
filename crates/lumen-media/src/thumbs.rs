@@ -4,8 +4,30 @@ use image::{DynamicImage, ImageFormat};
 use lru::LruCache;
 use lumen_core::{AssetKind, LumenError, Result};
 use parking_lot::Mutex;
+use sha2::{Digest, Sha256};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+
+/// Computes a fast, zero-disk-read thumbnail cache key from file metadata.
+/// Automatically invalidates whenever a file's path, size, or mtime changes.
+pub fn fast_thumb_key(path: &Path, size_bytes: u64, mtime_ms: i64) -> String {
+    let mut h = Sha256::new();
+    h.update(path.to_string_lossy().as_bytes());
+    h.update(b"\0");
+    h.update(size_bytes.to_le_bytes());
+    h.update(mtime_ms.to_le_bytes());
+    hex::encode(h.finalize())
+}
+
+/// Uses the real content SHA-256 when already computed (preserving existing disk caches),
+/// otherwise falls back to `fast_thumb_key` without reading file contents.
+pub fn resolve_thumb_key(sha256: &str, path: &Path, size_bytes: u64, mtime_ms: i64) -> String {
+    if sha256.len() >= 2 {
+        sha256.to_string()
+    } else {
+        fast_thumb_key(path, size_bytes, mtime_ms)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ThumbnailKey {
@@ -84,7 +106,7 @@ impl ThumbnailCache {
         self.memory.lock().get(key).cloned()
     }
 
-    fn write_atomic(&self, dest: &Path, image: &DynamicImage) -> Result<()> {
+    pub fn write_atomic(&self, dest: &Path, image: &DynamicImage) -> Result<()> {
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| LumenError::io_path(parent, e))?;
         }
@@ -100,5 +122,24 @@ impl ThumbnailCache {
         }
         std::fs::rename(&tmp, dest).map_err(|e| LumenError::io_path(dest, e))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_and_resolve_thumb_key_behave_deterministically() {
+        let p = Path::new("/tmp/photo.jpg");
+        let k1 = fast_thumb_key(p, 100, 1_700_000_000_000);
+        let k2 = fast_thumb_key(p, 100, 1_700_000_000_000);
+        let k3 = fast_thumb_key(p, 101, 1_700_000_000_000);
+        assert_eq!(k1, k2);
+        assert_ne!(k1, k3);
+        assert_eq!(k1.len(), 64);
+
+        assert_eq!(resolve_thumb_key("abcdef", p, 100, 1), "abcdef");
+        assert_eq!(resolve_thumb_key("", p, 100, 1_700_000_000_000), k1);
     }
 }

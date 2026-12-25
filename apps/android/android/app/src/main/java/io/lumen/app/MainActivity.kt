@@ -366,6 +366,19 @@ class MainActivity : NativeActivity() {
     }
 
     @Suppress("unused")
+    fun loadOsThumbnailPng(path: String, maxEdge: Int): ByteArray? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val uri = queryMediaStoreUri(path) ?: return null
+        return try {
+            val size = android.util.Size(maxEdge.coerceAtLeast(64), maxEdge.coerceAtLeast(64))
+            val bmp = contentResolver.loadThumbnail(uri, size, null)
+            encodePng(bmp)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    @Suppress("unused")
     fun decodeImageFallbackPng(path: String): ByteArray? {
         return try {
             val source = ImageDecoder.createSource(File(path))

@@ -161,6 +161,134 @@ impl LumenStore {
         Ok(AssetId(id))
     }
 
+    /// Upserts a batch of assets inside a single SQLite transaction (orders of magnitude faster
+    /// than individual autocommit writes during initial discovery).
+    pub fn upsert_assets_batch(&self, items: &[AssetUpsert]) -> Result<(usize, usize)> {
+        if items.is_empty() {
+            return Ok((0, 0));
+        }
+        self.conn
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let now = Utc::now().timestamp();
+        let mut synced = 0usize;
+        let mut failed = 0usize;
+        {
+            let mut stmt = match self.conn.prepare_cached(
+                r#"
+                INSERT INTO assets (
+                    path, sha256, kind, mime_type, size_bytes, mtime_ms,
+                    width, height, duration_ms, orientation, captured_at,
+                    camera_make, camera_model, gps_lat, gps_lon,
+                    is_corrupt, last_error, indexed_at
+                ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5, ?6,
+                    ?7, ?8, ?9, ?10, ?11,
+                    ?12, ?13, ?14, ?15,
+                    ?16, ?17, ?18
+                )
+                ON CONFLICT(path) DO UPDATE SET
+                    sha256 = CASE WHEN excluded.sha256 != '' THEN excluded.sha256
+                                  WHEN assets.size_bytes = excluded.size_bytes AND assets.mtime_ms = excluded.mtime_ms THEN assets.sha256
+                                  ELSE '' END,
+                    kind = excluded.kind,
+                    mime_type = excluded.mime_type,
+                    size_bytes = excluded.size_bytes,
+                    mtime_ms = excluded.mtime_ms,
+                    width = COALESCE(excluded.width, assets.width),
+                    height = COALESCE(excluded.height, assets.height),
+                    duration_ms = COALESCE(excluded.duration_ms, assets.duration_ms),
+                    orientation = COALESCE(excluded.orientation, assets.orientation),
+                    captured_at = COALESCE(excluded.captured_at, assets.captured_at),
+                    camera_make = COALESCE(excluded.camera_make, assets.camera_make),
+                    camera_model = COALESCE(excluded.camera_model, assets.camera_model),
+                    gps_lat = COALESCE(excluded.gps_lat, assets.gps_lat),
+                    gps_lon = COALESCE(excluded.gps_lon, assets.gps_lon),
+                    is_corrupt = excluded.is_corrupt,
+                    last_error = excluded.last_error,
+                    indexed_at = excluded.indexed_at
+                "#,
+            ) {
+                Ok(s) => s,
+                Err(e) => {
+                    let _ = self.conn.execute_batch("ROLLBACK");
+                    return Err(LumenError::Database(e.to_string()));
+                }
+            };
+
+            for input in items {
+                let path_str = input.path.to_string_lossy();
+                let m = &input.metadata;
+                match stmt.execute(params![
+                    path_str,
+                    input.sha256,
+                    input.kind.as_str(),
+                    input.mime_type,
+                    input.size_bytes as i64,
+                    input.mtime_ms,
+                    m.width.map(|v| v as i64),
+                    m.height.map(|v| v as i64),
+                    m.duration_ms.map(|v| v as i64),
+                    m.orientation.map(|v| v as i64),
+                    m.captured_at,
+                    m.camera_make,
+                    m.camera_model,
+                    m.gps_lat,
+                    m.gps_lon,
+                    i64::from(input.is_corrupt),
+                    input.last_error,
+                    now,
+                ]) {
+                    Ok(_) => synced += 1,
+                    Err(e) => {
+                        failed += 1;
+                        let _ = e;
+                    }
+                }
+            }
+        }
+        self.conn
+            .execute_batch("COMMIT")
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        Ok((synced, failed))
+    }
+
+    /// Returns non-corrupt assets whose full-file SHA-256 hash has not been computed yet.
+    pub fn assets_needing_sha256(&self, limit: usize) -> Result<Vec<Asset>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, path, sha256, kind, mime_type, size_bytes, mtime_ms,
+                        width, height, duration_ms, orientation, captured_at,
+                        camera_make, camera_model, gps_lat, gps_lon,
+                        is_favorite, is_corrupt, last_error
+                 FROM assets
+                 WHERE sha256 = '' AND is_corrupt = 0 AND size_bytes > 0
+                 ORDER BY captured_at DESC, id DESC
+                 LIMIT ?1",
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![limit as i64], row_to_asset)
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| LumenError::Database(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    /// Updates an asset's computed SHA-256 hash after background hashing finishes.
+    pub fn update_asset_sha256(&self, id: AssetId, sha256: &str) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE assets SET sha256 = ?2 WHERE id = ?1",
+                params![id.0, sha256],
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        Ok(())
+    }
+
     /// Updates an asset's path on rename/move without losing favorites, albums, or ML rows.
     pub fn update_asset_path(&self, old_path: &Path, new_path: &Path) -> Result<bool> {
         let changed = self
@@ -580,7 +708,7 @@ impl LumenStore {
             .conn
             .prepare(
                 "SELECT sha256 FROM assets
-                 WHERE is_corrupt = 0 AND size_bytes > 0
+                 WHERE is_corrupt = 0 AND size_bytes > 0 AND sha256 != ''
                  GROUP BY sha256
                  HAVING COUNT(*) > 1
                  ORDER BY SUM(size_bytes) DESC",
@@ -852,5 +980,28 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn batch_upsert_and_duplicates_ignore_empty_sha256() {
+        let store = LumenStore::open_in_memory().unwrap();
+        let items = vec![
+            sample_upsert("/tmp/unhashed1.jpg", "", 500),
+            sample_upsert("/tmp/unhashed2.jpg", "", 500),
+            sample_upsert("/tmp/hashed1.jpg", "abc123", 500),
+            sample_upsert("/tmp/hashed2.jpg", "abc123", 500),
+        ];
+        let (synced, failed) = store.upsert_assets_batch(&items).unwrap();
+        assert_eq!((synced, failed), (4, 0));
+
+        // Unhashed rows must not be grouped as false exact duplicates.
+        let dupes = store.find_exact_duplicates().unwrap();
+        assert_eq!(dupes.len(), 1);
+        assert_eq!(dupes[0].sha256, "abc123");
+
+        let pending = store.assets_needing_sha256(10).unwrap();
+        assert_eq!(pending.len(), 2);
+        store.update_asset_sha256(pending[0].id, "deadbeef").unwrap();
+        assert_eq!(store.assets_needing_sha256(10).unwrap().len(), 1);
     }
 }

@@ -27,6 +27,11 @@ pub trait MediaHooks: Send + Sync {
     fn decode_image_fallback(&self, _path: &Path) -> Option<Result<DynamicImage>> {
         None
     }
+
+    /// Optional fast OS-cached thumbnail loader (e.g. Android `ContentResolver.loadThumbnail`).
+    fn load_os_thumbnail(&self, _path: &Path, _max_edge: u32) -> Option<DynamicImage> {
+        None
+    }
 }
 
 static HOOKS: OnceLock<Arc<dyn MediaHooks>> = OnceLock::new();
@@ -38,4 +43,9 @@ pub fn set_media_hooks(hooks: Arc<dyn MediaHooks>) {
 
 pub(crate) fn media_hooks() -> Option<&'static dyn MediaHooks> {
     HOOKS.get().map(|h| h.as_ref())
+}
+
+/// Requests a fast OS-cached thumbnail when a platform hook is registered.
+pub fn load_os_thumbnail(path: &Path, max_edge: u32) -> Option<DynamicImage> {
+    media_hooks().and_then(|h| h.load_os_thumbnail(path, max_edge))
 }

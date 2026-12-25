@@ -15,10 +15,21 @@ export component AssetGrid inherits ScrollView {
 
     callback open-viewer(int);
     callback load-more();
+    callback visible-rows-changed(int, int);
 
     property <length> gap: compact ? 3px : 6px;
     property <length> usable-w: Math.max(120px, Math.min(grid-width, self.visible-width));
     property <length> tile-size: Math.max(64px, (usable-w - (Math.max(1, cols) - 1) * gap) / Math.max(1, cols));
+    property <length> est-row-stride: tile-size + gap;
+    property <int> first-vis-row: Math.max(0, Math.floor((-self.content-y) / Math.max(1px, est-row-stride)) - 2);
+    property <int> last-vis-row: Math.max(first-vis-row, Math.ceil((-self.content-y + self.visible-height) / Math.max(1px, est-row-stride)) + 3);
+
+    changed first-vis-row => {
+        root.visible-rows-changed(root.first-vis-row, root.last-vis-row);
+    }
+    changed last-vis-row => {
+        root.visible-rows-changed(root.first-vis-row, root.last-vis-row);
+    }
 
     VerticalLayout {
         spacing: gap;
@@ -72,13 +83,6 @@ export component AssetGrid inherits ScrollView {
                         height: parent.height;
                         source: tile.thumb;
                         image-fit: cover;
-                    }
-                    if !tile.has-thumb: Text {
-                        text: tile.is-video ? "VID" : "IMG";
-                        color: Theme.on-surface-dim;
-                        font-size: 11px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
                     }
 
                     if tile.is-video: Rectangle {
