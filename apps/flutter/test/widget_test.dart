@@ -242,6 +242,35 @@ void main() {
       targetScale: 20.0,
     );
     expect(clamped.scale, 8.0);
+
+    // Already zoomed and panned: scene point under finger must stay anchored.
+    final sameScale = computeFocalZoom(
+      focalX: 180,
+      focalY: 320,
+      viewW: 400,
+      viewH: 800,
+      targetScale: 2.5,
+      startScale: 2.5,
+      startTx: -300,
+      startTy: -500,
+    );
+    expect(sameScale.tx, closeTo(-300.0, 1e-6));
+    expect(sameScale.ty, closeTo(-500.0, 1e-6));
+
+    final sceneX = (180 - (-300)) / 2.5;
+    final sceneY = (320 - (-500)) / 2.5;
+    final zoomedMore = computeFocalZoom(
+      focalX: 180,
+      focalY: 320,
+      viewW: 400,
+      viewH: 800,
+      targetScale: 4.0,
+      startScale: 2.5,
+      startTx: -300,
+      startTy: -500,
+    );
+    expect((180 - zoomedMore.tx) / zoomedMore.scale, closeTo(sceneX, 1e-6));
+    expect((320 - zoomedMore.ty) / zoomedMore.scale, closeTo(sceneY, 1e-6));
   });
 
   test('quickZoomScale zooms in on downward drag and clamps cleanly', () {

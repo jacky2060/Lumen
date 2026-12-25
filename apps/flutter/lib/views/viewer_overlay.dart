@@ -49,6 +49,7 @@ class _ViewerOverlayState extends State<ViewerOverlay>
   Offset _quickZoomFocal = Offset.zero;
   Offset _quickZoomStartPos = Offset.zero;
   double _quickZoomStartScale = 1.0;
+  Offset _quickZoomStartTranslation = Offset.zero;
 
   final TransformationController _txCtrl = TransformationController();
   double _currentScale = 1.0;
@@ -65,6 +66,7 @@ class _ViewerOverlayState extends State<ViewerOverlay>
       _currentScale > 1.01 ||
       _activePointerIds.length >= 2 ||
       _isMultiTouchGesture ||
+      _secondTapActive ||
       _isQuickZooming ||
       _dismissOffsetY > 0.0;
 
@@ -155,10 +157,17 @@ class _ViewerOverlayState extends State<ViewerOverlay>
     _pendingSingleTapTimer?.cancel();
     _pendingSingleTapTimer = null;
     _tapDownTime = null;
-    _secondTapActive = false;
     _lastTapUpTime = null;
-    if (_isQuickZooming) {
-      setState(() => _isQuickZooming = false);
+    if (_secondTapActive || _isQuickZooming) {
+      if (mounted) {
+        setState(() {
+          _secondTapActive = false;
+          _isQuickZooming = false;
+        });
+      } else {
+        _secondTapActive = false;
+        _isQuickZooming = false;
+      }
     }
   }
 
@@ -444,10 +453,14 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                                         angleRad: angleRad,
                                       )
                                     : 1.0;
+                                final blockInteractiveViewer =
+                                    isCurrent && (_secondTapActive || _isQuickZooming);
                                 final content = InteractiveViewer(
                                   transformationController: isCurrent ? _txCtrl : null,
                                   minScale: 1.0,
                                   maxScale: 8.0,
+                                  panEnabled: !blockInteractiveViewer,
+                                  scaleEnabled: !blockInteractiveViewer,
                                   onInteractionStart: (d) {
                                     if (!isCurrent) return;
                                     _zoomCtrl.stop();
@@ -520,11 +533,16 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                                         (e.localPosition - _lastTapUpPos).distance <= 40.0) {
                                       _pendingSingleTapTimer?.cancel();
                                       _pendingSingleTapTimer = null;
-                                      _secondTapActive = true;
-                                      _quickZoomFocal = e.localPosition;
-                                      _quickZoomStartPos = e.localPosition;
-                                      _quickZoomStartScale = _currentScale;
-                                      _isQuickZooming = false;
+                                      final m = _txCtrl.value;
+                                      final t = m.getTranslation();
+                                      setState(() {
+                                        _secondTapActive = true;
+                                        _quickZoomFocal = e.localPosition;
+                                        _quickZoomStartPos = e.localPosition;
+                                        _quickZoomStartScale = m.getMaxScaleOnAxis();
+                                        _quickZoomStartTranslation = Offset(t.x, t.y);
+                                        _isQuickZooming = false;
+                                      });
                                     }
                                   },
                                   onPointerMove: (e) {
@@ -554,6 +572,9 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                                         viewW: box.maxWidth,
                                         viewH: box.maxHeight,
                                         targetScale: nextScale,
+                                        startScale: _quickZoomStartScale,
+                                        startTx: _quickZoomStartTranslation.dx,
+                                        startTy: _quickZoomStartTranslation.dy,
                                       );
                                       _txCtrl.value = Matrix4.diagonal3Values(
                                         z.scale,
@@ -571,29 +592,35 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                                     }
                                     if (_secondTapActive) {
                                       final wasQuick = _isQuickZooming;
-                                      _secondTapActive = false;
-                                      _lastTapUpTime = null;
-                                      if (wasQuick) {
-                                        setState(() {
-                                          _isQuickZooming = false;
+                                      setState(() {
+                                        _secondTapActive = false;
+                                        _isQuickZooming = false;
+                                        _lastTapUpTime = null;
+                                        if (wasQuick) {
                                           _currentScale = _txCtrl.value.getMaxScaleOnAxis();
-                                        });
-                                      } else if (_currentScale > 1.2) {
-                                        _animateMatrixTo(Matrix4.identity());
-                                      } else {
-                                        final z = computeFocalZoom(
-                                          focalX: _quickZoomFocal.dx,
-                                          focalY: _quickZoomFocal.dy,
-                                          viewW: box.maxWidth,
-                                          viewH: box.maxHeight,
-                                          targetScale: 2.5,
-                                        );
-                                        final target = Matrix4.diagonal3Values(
-                                          z.scale,
-                                          z.scale,
-                                          1.0,
-                                        )..setTranslationRaw(z.tx, z.ty, 0.0);
-                                        _animateMatrixTo(target);
+                                        }
+                                      });
+                                      if (!wasQuick) {
+                                        if (_currentScale > 1.2) {
+                                          _animateMatrixTo(Matrix4.identity());
+                                        } else {
+                                          final z = computeFocalZoom(
+                                            focalX: _quickZoomFocal.dx,
+                                            focalY: _quickZoomFocal.dy,
+                                            viewW: box.maxWidth,
+                                            viewH: box.maxHeight,
+                                            targetScale: 2.5,
+                                            startScale: _quickZoomStartScale,
+                                            startTx: _quickZoomStartTranslation.dx,
+                                            startTy: _quickZoomStartTranslation.dy,
+                                          );
+                                          final target = Matrix4.diagonal3Values(
+                                            z.scale,
+                                            z.scale,
+                                            1.0,
+                                          )..setTranslationRaw(z.tx, z.ty, 0.0);
+                                          _animateMatrixTo(target);
+                                        }
                                       }
                                       return;
                                     }

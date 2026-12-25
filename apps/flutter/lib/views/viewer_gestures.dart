@@ -50,23 +50,30 @@ double rotationFitScale({
   return math.min(viewW / rotW, viewH / rotH);
 }
 
-/// Computes clamped scale + translation so ([focalX], [focalY]) stays anchored
-/// under the finger/cursor inside a ([viewW], [viewH]) viewport without pulling
-/// image edges inward to expose empty margins.
+/// Computes clamped scale + translation so the scene point currently under
+/// ([focalX], [focalY]) stays anchored under the finger/cursor inside a
+/// ([viewW], [viewH]) viewport without pulling image edges inward to expose
+/// empty margins.
 ({double scale, double tx, double ty}) computeFocalZoom({
   required double focalX,
   required double focalY,
   required double viewW,
   required double viewH,
   required double targetScale,
+  double startScale = 1.0,
+  double startTx = 0.0,
+  double startTy = 0.0,
   double minScale = 1.0,
   double maxScale = 8.0,
 }) {
   final s = targetScale.clamp(minScale, maxScale);
+  final safeStartScale = startScale > 0.0 ? startScale : 1.0;
+  final sceneX = (focalX - startTx) / safeStartScale;
+  final sceneY = (focalY - startTy) / safeStartScale;
   final minTx = -(viewW * (s - 1.0)).clamp(0.0, double.infinity);
   final minTy = -(viewH * (s - 1.0)).clamp(0.0, double.infinity);
-  final tx = (-focalX * (s - 1.0)).clamp(minTx, 0.0);
-  final ty = (-focalY * (s - 1.0)).clamp(minTy, 0.0);
+  final tx = (focalX - sceneX * s).clamp(minTx, 0.0);
+  final ty = (focalY - sceneY * s).clamp(minTy, 0.0);
   return (scale: s, tx: tx, ty: ty);
 }
 
