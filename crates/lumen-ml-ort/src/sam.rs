@@ -17,7 +17,7 @@ impl MobileSamCutoutEngine {
         let group = "mobilesam";
         if !models.is_group_ready(group) {
             return Err(MlError::ModelNotAvailable(format!(
-                "model group '{group}' is not installed (run `lumen models download {group}`)"
+                "'{group}' is not installed. Download it in Settings."
             )));
         }
         let threads = std::thread::available_parallelism()

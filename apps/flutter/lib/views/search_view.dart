@@ -254,6 +254,7 @@ class _SearchViewState extends State<SearchView> {
                                 separatorBuilder: (_, _) => const SizedBox(height: 6),
                                 itemBuilder: (context, i) {
                                   final h = s.searchHits[i];
+                                  if (h.asset.thumbPath.isEmpty) s.requestThumbsFor([h.asset]);
                                   final assets = s.searchHits.map((x) => x.asset).toList();
                                   final selected = s.selectedAssetIds.contains(h.asset.id);
                                   return ListTile(

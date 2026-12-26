@@ -306,8 +306,78 @@ class LumenState extends ChangeNotifier {
       }
       if (_patchListThumb(personAssets, entry.key, entry.value)) changed = true;
       if (_patchListThumb(collectionAssets, entry.key, entry.value)) changed = true;
+      if (_patchSearchHitThumbs(entry.key, entry.value)) changed = true;
     }
     if (changed) notifyListeners();
+  }
+
+  @visibleForTesting
+  bool applyThumbUpdateForTest(int assetId, String thumbPath) {
+    var changed = false;
+    final idx = _timelineIndexById[assetId];
+    if (idx != null && idx < timelineAssets.length) {
+      final a = timelineAssets[idx];
+      if (a.thumbPath != thumbPath) {
+        timelineAssets[idx] = _copyAssetThumb(a, thumbPath);
+        changed = true;
+      }
+    }
+    if (_patchListThumb(personAssets, assetId, thumbPath)) changed = true;
+    if (_patchListThumb(collectionAssets, assetId, thumbPath)) changed = true;
+    if (_patchSearchHitThumbs(assetId, thumbPath)) changed = true;
+    return changed;
+  }
+
+  bool _patchSearchHitThumbs(int id, String path) {
+    var changed = false;
+    for (var i = 0; i < searchHits.length; i++) {
+      final h = searchHits[i];
+      if (h.asset.id == id && h.asset.thumbPath != path) {
+        searchHits[i] = rust.FrbSearchHit(
+          asset: _copyAssetThumb(h.asset, path),
+          semanticScore: h.semanticScore,
+          channels: h.channels,
+        );
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  @visibleForTesting
+  void removePathsFromCachedLists(Set<String> paths) {
+    if (paths.isEmpty) return;
+    final removedIds = <int>{};
+    for (final a in timelineAssets) {
+      if (paths.contains(a.path)) removedIds.add(a.id);
+    }
+    for (final a in personAssets) {
+      if (paths.contains(a.path)) removedIds.add(a.id);
+    }
+    for (final a in collectionAssets) {
+      if (paths.contains(a.path)) removedIds.add(a.id);
+    }
+    for (final h in searchHits) {
+      if (paths.contains(h.asset.path)) removedIds.add(h.asset.id);
+    }
+    for (final d in duplicates) {
+      if (paths.contains(d.asset.path)) removedIds.add(d.asset.id);
+    }
+
+    timelineAssets.removeWhere((a) => paths.contains(a.path));
+    _timelineIndexById
+      ..clear()
+      ..addEntries(
+        List.generate(timelineAssets.length, (i) => MapEntry(timelineAssets[i].id, i)),
+      );
+    personAssets.removeWhere((a) => paths.contains(a.path));
+    collectionAssets.removeWhere((a) => paths.contains(a.path));
+    searchHits.removeWhere((h) => paths.contains(h.asset.path));
+    duplicates.removeWhere((d) => paths.contains(d.asset.path));
+    selectedAssetIds.removeAll(removedIds);
+    if (_selectionAnchorId != null && removedIds.contains(_selectionAnchorId)) {
+      _selectionAnchorId = null;
+    }
   }
 
   bool _patchListThumb(List<rust.FrbAsset> list, int id, String path) {
@@ -389,6 +459,9 @@ class LumenState extends ChangeNotifier {
   }
 
   Future<void> refreshAll() async {
+    final personId = activePerson?.id;
+    final colId = activeCollectionId;
+    final colIsAlbum = collectionIsAlbum;
     await Future.wait([
       rust.getLibraryStats().then(_applyStats),
       refreshTimeline(notify: false),
@@ -397,6 +470,16 @@ class LumenState extends ChangeNotifier {
       rust.listAlbums().then((v) => albums = v),
       rust.listDuplicates(nearMode: dupesNearMode).then((v) => duplicates = v),
       rust.listModels().then((v) => models = v),
+      if (personId != null)
+        rust.listPersonAssets(personId: personId).then((v) {
+          if (activePerson?.id == personId) personAssets = v;
+        }),
+      if (colId.isNotEmpty)
+        rust.listCollectionAssets(id: colId, isAlbum: colIsAlbum).then((v) {
+          if (activeCollectionId == colId && collectionIsAlbum == colIsAlbum) {
+            collectionAssets = v;
+          }
+        }),
     ]);
     notifyListeners();
   }
@@ -822,6 +905,7 @@ class LumenState extends ChangeNotifier {
         return;
       }
       await rust.removeAssetRecords(paths: confirmed);
+      removePathsFromCachedLists(confirmed.toSet());
       clearSelection(notify: false);
       toastText = confirmed.length == 1
           ? 'Moved 1 item to Trash'
@@ -986,6 +1070,7 @@ class LumenState extends ChangeNotifier {
         return;
       }
       await rust.removeAssetRecord(path: asset.path);
+      removePathsFromCachedLists({asset.path});
       if (viewerOpen) closeViewer();
       toastText = 'Moved ${asset.filename} to Trash';
       await refreshAll();

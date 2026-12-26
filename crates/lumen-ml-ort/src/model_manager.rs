@@ -135,7 +135,7 @@ impl ModelManager {
                     continue;
                 }
                 return Err(MlError::Download(format!(
-                    "artifact '{}' has no download URL; use `lumen models import {group_id} <dir>`",
+                    "artifact '{}' has no download URL; import '{group_id}' from a folder in Settings",
                     art.file_name
                 )));
             };

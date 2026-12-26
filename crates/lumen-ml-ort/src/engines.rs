@@ -68,7 +68,7 @@ pub fn open_embedding_engine(
     let group_id = engine_group_id(kind);
     if !models.is_group_ready(group_id) {
         return Err(MlError::ModelNotAvailable(format!(
-            "model group '{group_id}' is not installed (run `lumen models download {group_id}` or `lumen models import {group_id} <dir>`)"
+            "'{group_id}' is not installed. Download or import it in Settings."
         )));
     }
     let ep = lumen_ml_api::resolve_ep(group_id, default_ep, overrides);

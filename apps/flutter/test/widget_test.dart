@@ -429,4 +429,67 @@ void main() {
     expect(shared, isTrue);
     expect(deleted, isTrue);
   });
+
+  test('LumenState patches searchHit thumbs and prunes deleted paths across all lists', () {
+    rust.FrbAsset mk(int id) => rust.FrbAsset(
+          id: id,
+          path: '/tmp/$id.jpg',
+          filename: '$id.jpg',
+          isVideo: false,
+          mimeType: 'image/jpeg',
+          sizeBytes: BigInt.from(100),
+          mtimeMs: 0,
+          dateKey: '2026-12-26',
+          sha256: '',
+          isFavorite: false,
+          isCorrupt: false,
+          thumbPath: '',
+        );
+
+    final a1 = mk(1);
+    final a2 = mk(2);
+    final state = LumenState(platform: PlatformBridge())
+      ..timelineAssets = [a1, a2]
+      ..personAssets = [a1, a2]
+      ..collectionAssets = [a1, a2]
+      ..searchHits = [
+        rust.FrbSearchHit(asset: a1, semanticScore: 0.42, channels: 'SEM'),
+        rust.FrbSearchHit(asset: a2, semanticScore: 0.31, channels: 'META'),
+      ]
+      ..duplicates = [
+        rust.FrbDuplicateEntry(
+          groupIndex: 0,
+          groupLabel: 'Group 1',
+          detail: 'Exact',
+          isKeeper: true,
+          asset: a1,
+        ),
+        rust.FrbDuplicateEntry(
+          groupIndex: 0,
+          groupLabel: 'Group 1',
+          detail: 'Exact',
+          isKeeper: false,
+          asset: a2,
+        ),
+      ];
+    state.toggleAssetSelection(1);
+
+    // Search thumbnail updates must propagate cleanly preserving score & channels.
+    expect(state.applyThumbUpdateForTest(1, '/cache/1_256.jpg'), isTrue);
+    expect(state.searchHits[0].asset.thumbPath, '/cache/1_256.jpg');
+    expect(state.searchHits[0].semanticScore, 0.42);
+    expect(state.searchHits[0].channels, 'SEM');
+    expect(state.personAssets[0].thumbPath, '/cache/1_256.jpg');
+    expect(state.collectionAssets[0].thumbPath, '/cache/1_256.jpg');
+    expect(state.applyThumbUpdateForTest(1, '/cache/1_256.jpg'), isFalse);
+
+    // Removing deleted paths must prune every cached list and selection set.
+    state.removePathsFromCachedLists({'/tmp/1.jpg'});
+    expect(state.timelineAssets.map((a) => a.id), [2]);
+    expect(state.personAssets.map((a) => a.id), [2]);
+    expect(state.collectionAssets.map((a) => a.id), [2]);
+    expect(state.searchHits.map((h) => h.asset.id), [2]);
+    expect(state.duplicates.map((d) => d.asset.id), [2]);
+    expect(state.selectedAssetIds, isEmpty);
+  });
 }
