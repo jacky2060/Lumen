@@ -13,7 +13,10 @@ use lumen_core::{
 };
 use lumen_indexer::{ensure_builtin_categories, rescore_categories, HandoverClient, SmartScanDag};
 use lumen_media::{decode_image, scan_barcodes};
-use lumen_ml_ort::{engine_descriptor, engine_group_id, open_embedding_engine, ModelManager};
+use lumen_ml_ort::{
+    default_near_duplicate_threshold, engine_descriptor, engine_group_id, open_embedding_engine,
+    ModelManager,
+};
 use lumen_store::{AssetUpsert, LumenStore, MergeUndoSnapshot, SearchFilters};
 use parking_lot::Mutex;
 use std::collections::{HashSet, VecDeque};
@@ -22,6 +25,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
+
+#[derive(Clone, PartialEq, Eq)]
+struct NearDupesCacheKey {
+    model_id: String,
+    revision_tag: String,
+    mrl_dim: Option<usize>,
+    threshold_bits: u32,
+    emb_count: usize,
+    max_indexed_at: i64,
+}
+
+struct NearDupesCache {
+    key: NearDupesCacheKey,
+    groups: Vec<(Vec<AssetId>, f32)>,
+}
 
 pub type EventCallback = Arc<dyn Fn(LumenEvent) + Send + Sync>;
 
@@ -57,6 +75,7 @@ pub struct LumenService {
     pub download_running: AtomicBool,
     download_queue: Mutex<VecDeque<String>>,
     last_merge_undo: Mutex<Option<MergeUndoSnapshot>>,
+    near_dupes_cache: Mutex<Option<NearDupesCache>>,
     pub user_cancelled: AtomicBool,
     pub shutting_down: AtomicBool,
     pub scan_cancel: Mutex<Arc<AtomicBool>>,
@@ -163,6 +182,7 @@ impl LumenService {
             download_running: AtomicBool::new(false),
             download_queue: Mutex::new(VecDeque::new()),
             last_merge_undo: Mutex::new(None),
+            near_dupes_cache: Mutex::new(None),
             user_cancelled: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
             scan_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
@@ -1076,27 +1096,138 @@ impl LumenService {
             } else {
                 None
             };
-            if let Ok(idx) = store.load_vector_index(&desc.id.0, &desc.revision_tag.0, mrl) {
-                if let Ok(groups) = store.resolve_near_duplicates(&idx, cfg.near_duplicate_threshold) {
-                    for (gi, g) in groups.into_iter().enumerate() {
-                        let label = format!("Near Group {} (sim ≥ {:.3})", gi + 1, g.min_pair_similarity);
-                        for (i, a) in g.assets.into_iter().enumerate() {
-                            let detail = format!(
-                                "{}×{} • {}",
-                                a.width.unwrap_or(0),
-                                a.height.unwrap_or(0),
-                                format_bytes(a.size_bytes)
-                            );
-                            out.push(DuplicateEntry {
-                                group_index: gi as u32,
-                                group_label: label.clone(),
-                                asset: self.asset_to_summary(&a),
-                                detail,
-                                is_keeper: i == 0,
-                            });
-                        }
+            let threshold = cfg
+                .near_duplicate_threshold_override
+                .unwrap_or_else(|| default_near_duplicate_threshold(cfg.active_search_engine));
+            let (emb_count, max_indexed_at) = store
+                .embedding_fingerprint(&desc.id.0, &desc.revision_tag.0)
+                .unwrap_or((0, 0));
+            let cache_key = NearDupesCacheKey {
+                model_id: desc.id.0.clone(),
+                revision_tag: desc.revision_tag.0.clone(),
+                mrl_dim: mrl,
+                threshold_bits: threshold.to_bits(),
+                emb_count,
+                max_indexed_at,
+            };
+
+            let raw_groups = {
+                let cached = self.near_dupes_cache.lock();
+                if let Some(c) = cached.as_ref() {
+                    if c.key == cache_key {
+                        Some(c.groups.clone())
+                    } else {
+                        None
                     }
+                } else {
+                    None
                 }
+            };
+
+            let groups = match raw_groups {
+                Some(g) => g,
+                None => {
+                    let computed = store
+                        .load_vector_index(&desc.id.0, &desc.revision_tag.0, mrl)
+                        .map(|idx| idx.find_near_duplicate_ids(threshold))
+                        .unwrap_or_default();
+                    *self.near_dupes_cache.lock() = Some(NearDupesCache {
+                        key: cache_key,
+                        groups: computed.clone(),
+                    });
+                    computed
+                }
+            };
+
+            let mut out_group_idx = 0u32;
+            for (ids, min_sim) in groups {
+                let mut assets: Vec<Asset> = ids
+                    .into_iter()
+                    .filter_map(|id| store.get_asset(id).ok().flatten())
+                    .map(|mut a| {
+                        // Fast desktop discovery leaves width/height empty; read header-only
+                        // dimensions for near-dupe candidates so keeper sorting and labels are exact.
+                        if a.kind == AssetKind::Image
+                            && (a.width.unwrap_or(0) == 0 || a.height.unwrap_or(0) == 0)
+                        {
+                            if let Ok((w, h)) = image::image_dimensions(&a.path) {
+                                if w > 0 && h > 0 {
+                                    a.width = Some(w);
+                                    a.height = Some(h);
+                                }
+                            }
+                        }
+                        a
+                    })
+                    .collect();
+                if assets.len() < 2 {
+                    continue;
+                }
+                // Keeper suggestion: favorite first, then highest pixel count, then largest file size.
+                assets.sort_by(|a, b| {
+                    b.is_favorite
+                        .cmp(&a.is_favorite)
+                        .then_with(|| {
+                            let pa = a.width.unwrap_or(0) as u64 * a.height.unwrap_or(0) as u64;
+                            let pb = b.width.unwrap_or(0) as u64 * b.height.unwrap_or(0) as u64;
+                            pb.cmp(&pa)
+                        })
+                        .then_with(|| b.size_bytes.cmp(&a.size_bytes))
+                });
+
+                // Resolve summaries once so we reuse thumb_path for both dHash verification and output.
+                let summarized: Vec<(Asset, AssetSummary)> = assets
+                    .into_iter()
+                    .map(|a| {
+                        let s = self.asset_to_summary(&a);
+                        (a, s)
+                    })
+                    .collect();
+
+                // Lightweight perceptual dHash check on existing cached thumbnails to drop
+                // semantically similar but visually distinct photos (e.g. different rabbit shots).
+                let keeper_hash = compute_dhash_from_thumb(Path::new(&summarized[0].1.thumb_path));
+
+                let filtered: Vec<(Asset, AssetSummary)> = if let Some(kh) = keeper_hash {
+                    summarized
+                        .into_iter()
+                        .enumerate()
+                        .filter(|(i, (_, s))| {
+                            if *i == 0 {
+                                return true;
+                            }
+                            match compute_dhash_from_thumb(Path::new(&s.thumb_path)) {
+                                Some(h) => (kh ^ h).count_ones() <= DHASH_MAX_HAMMING,
+                                // Keep candidate if thumbnail isn't cached yet.
+                                None => true,
+                            }
+                        })
+                        .map(|(_, pair)| pair)
+                        .collect()
+                } else {
+                    summarized
+                };
+
+                if filtered.len() < 2 {
+                    continue;
+                }
+                let label = format!("Near Group {} (sim ≥ {:.3})", out_group_idx + 1, min_sim);
+                for (i, (a, summary)) in filtered.into_iter().enumerate() {
+                    let detail = match (a.width, a.height) {
+                        (Some(w), Some(h)) if w > 0 && h > 0 => {
+                            format!("{w}×{h} • {}", format_bytes(a.size_bytes))
+                        }
+                        _ => format_bytes(a.size_bytes),
+                    };
+                    out.push(DuplicateEntry {
+                        group_index: out_group_idx,
+                        group_label: label.clone(),
+                        asset: summary,
+                        detail,
+                        is_keeper: i == 0,
+                    });
+                }
+                out_group_idx += 1;
             }
         } else {
             let groups = store.find_exact_duplicates().map_err(|e| e.to_string())?;

@@ -22,6 +22,17 @@ pub fn engine_group_id(kind: SearchEngineKind) -> &'static str {
     }
 }
 
+/// Model-calibrated default cosine similarity threshold for near-duplicate detection.
+/// CLIP ViT-B/32 operates in a narrow cone where same-subject photos often score 0.90-0.96,
+/// so it requires a tighter threshold than EmbeddingGemma 2 or SigLIP 2.
+pub fn default_near_duplicate_threshold(kind: SearchEngineKind) -> f32 {
+    match kind {
+        SearchEngineKind::ClipVitB32 => 0.985,
+        SearchEngineKind::EmbeddingGemma2 => 0.965,
+        SearchEngineKind::Siglip2NaflexBaseInt8 => 0.970,
+    }
+}
+
 pub fn engine_descriptor(kind: SearchEngineKind, active_ep: &str) -> ModelDescriptor {
     match kind {
         SearchEngineKind::Siglip2NaflexBaseInt8 => ModelDescriptor {

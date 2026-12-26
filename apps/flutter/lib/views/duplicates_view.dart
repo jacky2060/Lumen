@@ -21,6 +21,8 @@ class DuplicatesView extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final pad = isCompact ? 8.0 : 16.0;
 
+    final allAssets = s.duplicates.map((x) => x.asset).toList(growable: false);
+
     return Padding(
       padding: EdgeInsets.fromLTRB(pad, 10, pad, 0),
       child: Column(
@@ -49,7 +51,26 @@ class DuplicatesView extends StatelessWidget {
           ),
           const SizedBox(height: 10),
           Expanded(
-            child: s.duplicates.isEmpty
+            child: s.dupesLoading
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const CircularProgressIndicator(),
+                        const SizedBox(height: 12),
+                        Text(
+                          s.dupesNearMode
+                              ? 'Finding near duplicates...'
+                              : 'Loading exact duplicates...',
+                          style: Theme.of(context)
+                              .textTheme
+                              .bodyMedium
+                              ?.copyWith(color: scheme.onSurfaceVariant),
+                        ),
+                      ],
+                    ),
+                  )
+                : s.duplicates.isEmpty
                 ? Center(
                     child: Text(
                       s.dupesNearMode && !s.hasActiveEmbeddings
@@ -64,8 +85,10 @@ class DuplicatesView extends StatelessWidget {
                     separatorBuilder: (_, _) => const SizedBox(height: 6),
                     itemBuilder: (context, i) {
                       final d = s.duplicates[i];
+                      if (d.asset.thumbPath.isEmpty) {
+                        s.requestThumbsFor([d.asset]);
+                      }
                       final showHeader = i == 0 || s.duplicates[i - 1].groupIndex != d.groupIndex;
-                      final allAssets = s.duplicates.map((x) => x.asset).toList();
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -89,7 +112,14 @@ class DuplicatesView extends StatelessWidget {
                                   height: 48,
                                   child: d.asset.thumbPath.isNotEmpty
                                       ? Image.file(File(d.asset.thumbPath), fit: BoxFit.cover, cacheWidth: 128)
-                                      : Container(color: scheme.surfaceContainerHigh),
+                                      : Container(
+                                          color: scheme.surfaceContainerHigh,
+                                          child: Icon(
+                                            Icons.image_outlined,
+                                            size: 20,
+                                            color: scheme.onSurfaceVariant,
+                                          ),
+                                        ),
                                 ),
                               ),
                               title: Text(

@@ -144,6 +144,8 @@ class LumenState extends ChangeNotifier {
   List<rust.FrbAsset> collectionAssets = [];
 
   bool dupesNearMode = false;
+  bool dupesLoading = false;
+  int _dupesGen = 0;
   List<rust.FrbDuplicateEntry> duplicates = [];
 
   List<rust.FrbModelInfo> models = [];
@@ -578,8 +580,15 @@ class LumenState extends ChangeNotifier {
         albums = await rust.listAlbums();
         notifyListeners();
       case rust.FrbRefreshScope.duplicates:
-        duplicates = await rust.listDuplicates(nearMode: dupesNearMode);
-        notifyListeners();
+        if (activeTab == LumenTab.duplicates || !dupesNearMode) {
+          final gen = ++_dupesGen;
+          final list = await rust.listDuplicates(nearMode: dupesNearMode);
+          if (gen == _dupesGen) {
+            duplicates = list;
+            dupesLoading = false;
+            notifyListeners();
+          }
+        }
       case rust.FrbRefreshScope.models:
         models = await rust.listModels();
         notifyListeners();
@@ -608,9 +617,10 @@ class LumenState extends ChangeNotifier {
       rust.listAlbums().then((v) {
         if (gen == _refreshGen) albums = v;
       }),
-      rust.listDuplicates(nearMode: dupesNearMode).then((v) {
-        if (gen == _refreshGen) duplicates = v;
-      }),
+      if (activeTab == LumenTab.duplicates || !dupesNearMode)
+        rust.listDuplicates(nearMode: dupesNearMode).then((v) {
+          if (gen == _refreshGen) duplicates = v;
+        }),
       rust.listModels().then((v) {
         if (gen == _refreshGen) models = v;
       }),
@@ -1013,6 +1023,9 @@ class LumenState extends ChangeNotifier {
     if (tab == LumenTab.categories) {
       collectionIsAlbum = false;
       categoriesMode = CategoriesMode.categoriesGrid;
+    }
+    if (tab == LumenTab.duplicates && dupesNearMode && duplicates.isEmpty) {
+      unawaited(setDupesNearMode(true));
     }
     activeTab = tab;
     notifyListeners();
@@ -1423,9 +1436,20 @@ class LumenState extends ChangeNotifier {
   }
 
   Future<void> setDupesNearMode(bool near) async {
+    final gen = ++_dupesGen;
     dupesNearMode = near;
-    duplicates = await rust.listDuplicates(nearMode: near);
+    dupesLoading = true;
     notifyListeners();
+    try {
+      final list = await rust.listDuplicates(nearMode: near);
+      if (gen != _dupesGen) return;
+      duplicates = list;
+    } finally {
+      if (gen == _dupesGen) {
+        dupesLoading = false;
+        notifyListeners();
+      }
+    }
   }
 
   // ---- Settings / Models / Scanning ----

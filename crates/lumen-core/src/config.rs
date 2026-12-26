@@ -156,7 +156,8 @@ pub struct LumenConfig {
     pub eg2_mrl_dim: MrlDim,
     pub default_execution_provider: ExecutionPreference,
     pub model_ep_overrides: BTreeMap<String, ExecutionPreference>,
-    pub near_duplicate_threshold: f32,
+    #[serde(default)]
+    pub near_duplicate_threshold_override: Option<f32>,
     pub theme_mode: ThemeMode,
     pub active_face_model: String,
     pub auto_scan: AutoScanConfig,
@@ -181,7 +182,7 @@ impl Default for LumenConfig {
                 ExecutionPreference::WebGpuThenCpu
             },
             model_ep_overrides: BTreeMap::new(),
-            near_duplicate_threshold: 0.94,
+            near_duplicate_threshold_override: None,
             theme_mode: ThemeMode::System,
             active_face_model: "face-balanced".to_string(),
             auto_scan: AutoScanConfig::default(),

@@ -327,7 +327,9 @@ pub fn handle_near_dupes(
     } else {
         None
     };
-    let thresh = threshold.unwrap_or(config.near_duplicate_threshold);
+    let thresh = threshold
+        .or(config.near_duplicate_threshold_override)
+        .unwrap_or_else(|| lumen_ml_ort::default_near_duplicate_threshold(config.active_search_engine));
     let index = store.load_vector_index(&desc.id.0, &desc.revision_tag.0, mrl_dim)?;
     let groups = store.resolve_near_duplicates(&index, thresh)?;
 

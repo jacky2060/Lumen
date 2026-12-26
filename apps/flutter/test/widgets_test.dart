@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lumen_app/services/platform_bridge.dart';
 import 'package:lumen_app/src/rust/api.dart' as rust;
 import 'package:lumen_app/state/lumen_state.dart';
+import 'package:lumen_app/views/duplicates_view.dart';
 import 'package:lumen_app/views/library_view.dart';
 import 'package:lumen_app/views/people_view.dart';
 import 'package:lumen_app/views/viewer_overlay.dart';
@@ -436,6 +437,36 @@ void main() {
     final stopRect = tester.getRect(stopBtn);
     expect(stopRect.height, greaterThanOrEqualTo(40));
     expect(stopRect.right, greaterThan(340));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('DuplicatesView renders loading indicator and empty states cleanly', (tester) async {
+    final state = LumenState(platform: PlatformBridge())
+      ..activeTab = LumenTab.duplicates
+      ..dupesNearMode = true
+      ..dupesLoading = true;
+
+    Widget wrap() => ChangeNotifierProvider<LumenState>.value(
+          value: state,
+          child: const MaterialApp(
+            home: Scaffold(
+              body: DuplicatesView(isCompact: true, bottomClearance: 96),
+            ),
+          ),
+        );
+
+    await tester.pumpWidget(wrap());
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.text('Finding near duplicates...'), findsOneWidget);
+
+    state.dupesLoading = false;
+    state.notifyListeners();
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(
+      find.text('Generate embeddings in Settings for near-duplicate detection.'),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 }

@@ -356,6 +356,39 @@ pub fn idx_to_ep(i: i32) -> ExecutionPreference {
     }
 }
 
+/// Maximum Hamming distance (out of 64 bits) for two cached thumbnails' 9×8 dHashes
+/// to still be considered visual near-duplicates after passing embedding similarity.
+pub const DHASH_MAX_HAMMING: u32 = 12;
+
+/// Computes a 64-bit horizontal difference hash (dHash) from an image by resizing to 9×8 luma.
+pub fn compute_dhash_from_image(img: &image::DynamicImage) -> u64 {
+    let gray = img
+        .resize_exact(9, 8, image::imageops::FilterType::Triangle)
+        .to_luma8();
+    let mut hash = 0u64;
+    let mut bit = 0u32;
+    for y in 0..8 {
+        for x in 0..8 {
+            let left = gray.get_pixel(x, y)[0];
+            let right = gray.get_pixel(x + 1, y)[0];
+            if left > right {
+                hash |= 1u64 << bit;
+            }
+            bit += 1;
+        }
+    }
+    hash
+}
+
+/// Computes a 64-bit dHash from an existing cached thumbnail file on disk.
+pub fn compute_dhash_from_thumb(path: &std::path::Path) -> Option<u64> {
+    if path.as_os_str().is_empty() || !path.is_file() {
+        return None;
+    }
+    let img = image::open(path).ok()?;
+    Some(compute_dhash_from_image(&img))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,5 +431,25 @@ mod tests {
         let (x, y, side) = compute_padded_square_crop(100, 100, 0.0, 0.0, 0.2, 0.2, 2.0).unwrap();
         assert_eq!((x, y, side), (0, 0, 40));
         assert!(compute_padded_square_crop(0, 100, 0.1, 0.1, 0.5, 0.5, 1.4).is_none());
+    }
+
+    #[test]
+    fn dhash_matches_resized_gradient_and_rejects_inverted_layout() {
+        let make = |invert: bool, w: u32, h: u32| {
+            let buf = image::RgbImage::from_fn(w, h, |x, y| {
+                let mut v = ((x * 255) / w.max(1)) as i32;
+                v = (v + ((y * 40) / h.max(1)) as i32).clamp(0, 255);
+                if invert {
+                    v = 255 - v;
+                }
+                image::Rgb([v as u8, v as u8, v as u8])
+            });
+            image::DynamicImage::ImageRgb8(buf)
+        };
+        let h_orig = compute_dhash_from_image(&make(false, 256, 256));
+        let h_small = compute_dhash_from_image(&make(false, 64, 64));
+        let h_inv = compute_dhash_from_image(&make(true, 256, 256));
+        assert!((h_orig ^ h_small).count_ones() <= DHASH_MAX_HAMMING);
+        assert!((h_orig ^ h_inv).count_ones() > DHASH_MAX_HAMMING);
     }
 }

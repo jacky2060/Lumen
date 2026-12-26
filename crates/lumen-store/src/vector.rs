@@ -77,72 +77,144 @@ impl VectorIndex {
         hits
     }
 
-    /// Finds connected-component near-duplicate groups whose pairwise cosine similarity >= `threshold`.
+    /// Finds near-duplicate groups using cache-tiled upper-triangle pair discovery
+    /// followed by strict complete-linkage (clique) clustering so dissimilar items
+    /// can never chain transitively into mega-groups.
+    /// Returns `(asset_ids, exact_min_all_pairs_similarity)` sorted by size desc, then sim desc.
     pub fn find_near_duplicate_ids(&self, threshold: f32) -> Vec<(Vec<AssetId>, f32)> {
         let n = self.asset_ids.len();
-        if n < 2 {
+        if n < 2 || self.dim == 0 {
             return Vec::new();
         }
         let dim = self.dim;
-        let mut parent: Vec<usize> = (0..n).collect();
+        const TILE: usize = 16;
 
-        fn find(parent: &mut [usize], mut x: usize) -> usize {
-            while parent[x] != x {
-                parent[x] = parent[parent[x]];
-                x = parent[x];
-            }
-            x
-        }
-
-        // Parallel upper-triangle pair discovery.
-        let edges: Vec<(usize, usize, f32)> = (0..n)
+        // Parallel cache-tiled upper-triangle pair discovery:
+        // keeps up to TILE query rows hot in L1 while streaming each candidate row once.
+        let num_tiles = (n + TILE - 1) / TILE;
+        let edges: Vec<(usize, usize, f32)> = (0..num_tiles)
             .into_par_iter()
-            .flat_map(|i| {
-                let vi = &self.vectors[i * dim..(i + 1) * dim];
+            .flat_map(|tile_idx| {
+                let i_start = tile_idx * TILE;
+                let i_end = (i_start + TILE).min(n);
+                let rows = i_end - i_start;
                 let mut local = Vec::new();
-                for j in (i + 1)..n {
-                    let vj = &self.vectors[j * dim..(j + 1) * dim];
-                    let sim = dot_product(vi, vj);
-                    if sim >= threshold {
-                        local.push((i, j, sim));
+
+                // Pairs inside the same tile (upper triangle).
+                for i in i_start..i_end {
+                    let vi = &self.vectors[i * dim..(i + 1) * dim];
+                    for j in (i + 1)..i_end {
+                        let vj = &self.vectors[j * dim..(j + 1) * dim];
+                        let sim = dot_product(vi, vj);
+                        if sim >= threshold {
+                            local.push((i, j, sim));
+                        }
+                    }
+                }
+
+                // Pairs between this tile and all later rows `j >= i_end`.
+                if i_end < n {
+                    let mut acc = [0.0f32; TILE];
+                    for j in i_end..n {
+                        let vj = &self.vectors[j * dim..(j + 1) * dim];
+                        for r in 0..rows {
+                            let i = i_start + r;
+                            let vi = &self.vectors[i * dim..(i + 1) * dim];
+                            acc[r] = dot_product(vi, vj);
+                        }
+                        for r in 0..rows {
+                            let sim = acc[r];
+                            if sim >= threshold {
+                                local.push((i_start + r, j, sim));
+                            }
+                        }
                     }
                 }
                 local
             })
             .collect();
 
-        for &(i, j, _) in &edges {
-            let ri = find(&mut parent, i);
-            let rj = find(&mut parent, j);
-            if ri != rj {
-                parent[rj] = ri;
-            }
+        if edges.is_empty() {
+            return Vec::new();
         }
 
-        let mut components: std::collections::HashMap<usize, (Vec<AssetId>, f32)> =
+        // Sort candidate edges descending by similarity so strongest pairs seed clusters first.
+        let mut sorted_edges = edges;
+        sorted_edges.sort_unstable_by(|a, b| {
+            b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        // Build sparse adjacency lookup only for nodes that have at least one edge >= threshold.
+        let mut adj: std::collections::HashMap<usize, Vec<(usize, f32)>> =
             std::collections::HashMap::new();
-        for i in 0..n {
-            let r = find(&mut parent, i);
-            components
-                .entry(r)
-                .or_insert_with(|| (Vec::new(), 1.0))
-                .0
-                .push(self.asset_ids[i]);
+        for &(i, j, sim) in &sorted_edges {
+            adj.entry(i).or_default().push((j, sim));
+            adj.entry(j).or_default().push((i, sim));
         }
-        for &(i, _, sim) in &edges {
-            let r = find(&mut parent, i);
-            if let Some(entry) = components.get_mut(&r) {
-                if sim < entry.1 {
-                    entry.1 = sim;
+
+        let mut assigned = vec![false; n];
+        let mut groups: Vec<(Vec<AssetId>, f32)> = Vec::new();
+
+        let edge_sim = |adj: &std::collections::HashMap<usize, Vec<(usize, f32)>>,
+                        u: usize,
+                        v: usize|
+         -> Option<f32> {
+            adj.get(&u)?
+                .iter()
+                .find(|&&(nbr, _)| nbr == v)
+                .map(|&(_, s)| s)
+        };
+
+        for &(seed_i, seed_j, seed_sim) in &sorted_edges {
+            if assigned[seed_i] || assigned[seed_j] {
+                continue;
+            }
+            assigned[seed_i] = true;
+            assigned[seed_j] = true;
+            let mut members = vec![seed_i, seed_j];
+            let mut min_sim = seed_sim;
+
+            // Collect candidate neighbors connected to seed_i (already sorted desc by sim).
+            if let Some(nbrs) = adj.get(&seed_i) {
+                for &(cand, sim_i) in nbrs {
+                    if assigned[cand] || sim_i < threshold {
+                        continue;
+                    }
+                    // Strict clique check: `cand` must be >= threshold with EVERY member in group.
+                    let mut all_ok = true;
+                    let mut cand_min = sim_i;
+                    for &m in &members[1..] {
+                        match edge_sim(&adj, cand, m) {
+                            Some(s) if s >= threshold => {
+                                if s < cand_min {
+                                    cand_min = s;
+                                }
+                            }
+                            _ => {
+                                all_ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if all_ok {
+                        assigned[cand] = true;
+                        members.push(cand);
+                        if cand_min < min_sim {
+                            min_sim = cand_min;
+                        }
+                    }
                 }
             }
+
+            let ids = members.into_iter().map(|idx| self.asset_ids[idx]).collect();
+            groups.push((ids, min_sim));
         }
 
-        let mut groups: Vec<(Vec<AssetId>, f32)> = components
-            .into_values()
-            .filter(|(ids, _)| ids.len() > 1)
-            .collect();
-        groups.sort_unstable_by(|a, b| b.0.len().cmp(&a.0.len()));
+        groups.sort_unstable_by(|a, b| {
+            b.0.len()
+                .cmp(&a.0.len())
+                .then_with(|| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal))
+        });
         groups
     }
 }
@@ -229,6 +301,25 @@ impl LumenStore {
             )
             .map_err(|e| LumenError::Database(e.to_string()))?;
         Ok((indexed as usize, total as usize))
+    }
+
+    /// Lightweight fingerprint `(row_count, max_indexed_at)` for invalidating cached near-dupe results.
+    pub fn embedding_fingerprint(
+        &self,
+        model_id: &str,
+        revision_tag: &str,
+    ) -> Result<(usize, i64)> {
+        let (cnt, max_ts): (i64, i64) = self
+            .conn_ref()
+            .query_row(
+                "SELECT COUNT(*), COALESCE(MAX(indexed_at), 0)
+                 FROM embeddings
+                 WHERE model_id = ?1 AND revision_tag = ?2",
+                params![model_id, revision_tag],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        Ok((cnt as usize, max_ts))
     }
 
     /// Loads embeddings for `model_id` into RAM, optionally truncating/renormalizing MRL dimensions.
@@ -394,5 +485,62 @@ mod tests {
         let near = store.resolve_near_duplicates(&idx768, 0.95).unwrap();
         assert_eq!(near.len(), 1);
         assert_eq!(near[0].assets.len(), 2);
+    }
+
+    #[test]
+    fn near_duplicates_reject_transitive_chains_and_span_tiles_cleanly() {
+        let store = LumenStore::open_in_memory().unwrap();
+        // Build a 3-node transitive chain: sim(a,b) >= 0.95, sim(b,c) >= 0.95, sim(a,c) < 0.95.
+        let a = upsert(&store, "/tmp/chain_a.jpg");
+        let b = upsert(&store, "/tmp/chain_b.jpg");
+        let c = upsert(&store, "/tmp/chain_c.jpg");
+
+        let mk_vec = |angle_deg: f32| {
+            let rad = angle_deg.to_radians();
+            let mut v = vec![0.0f32; 16];
+            v[0] = rad.cos();
+            v[1] = rad.sin();
+            l2_normalize(&v)
+        };
+        // Adjacent angle 14 deg -> cos(14°) ≈ 0.970 >= 0.95
+        // End-to-end 28 deg -> cos(28°) ≈ 0.883 < 0.95
+        store.upsert_embedding(a, "m", "r", &mk_vec(0.0)).unwrap();
+        store.upsert_embedding(b, "m", "r", &mk_vec(14.0)).unwrap();
+        store.upsert_embedding(c, "m", "r", &mk_vec(28.0)).unwrap();
+
+        let idx = store.load_vector_index("m", "r", None).unwrap();
+        let groups = idx.find_near_duplicate_ids(0.95);
+        assert_eq!(groups.len(), 1, "chain must not merge all 3 into one group");
+        assert_eq!(groups[0].0.len(), 2);
+
+        // Build a 40-vector index spanning multiple TILE=16 blocks with one true 3-way clique
+        // placed across tile boundaries (indices 0, 17, 35).
+        let store2 = LumenStore::open_in_memory().unwrap();
+        let mut clique_ids = Vec::new();
+        for i in 0..40usize {
+            let id = upsert(&store2, &format!("/tmp/t_{i}.jpg"));
+            let mut v = vec![0.0f32; 64];
+            if i == 0 || i == 17 || i == 35 {
+                v[0] = 1.0;
+                v[1] = (i as f32) * 0.001;
+                clique_ids.push(id);
+            } else {
+                v[1 + (i % 63)] = 1.0;
+            }
+            store2
+                .upsert_embedding(id, "m", "r", &l2_normalize(&v))
+                .unwrap();
+        }
+        let idx2 = store2.load_vector_index("m", "r", None).unwrap();
+        let (cnt, max_ts) = store2.embedding_fingerprint("m", "r").unwrap();
+        assert_eq!(cnt, 40);
+        assert!(max_ts > 0);
+        let g2 = idx2.find_near_duplicate_ids(0.985);
+        assert_eq!(g2.len(), 1);
+        assert_eq!(g2[0].0.len(), 3);
+        for cid in clique_ids {
+            assert!(g2[0].0.contains(&cid));
+        }
+        assert!(g2[0].1 >= 0.985);
     }
 }
