@@ -11,8 +11,19 @@ import 'package:lumen_app/widgets/video_player_surface.dart';
 
 void main() {
   test('computeGridCrossAxisCount honors compact and desktop densities', () {
-    expect(computeGridCrossAxisCount(360, density: 0, isCompact: true), greaterThanOrEqualTo(3));
-    expect(computeGridCrossAxisCount(360, density: 2, isCompact: true), greaterThanOrEqualTo(3));
+    for (final w in [344.0, 377.0, 396.0]) {
+      expect(computeGridCrossAxisCount(w, density: 0, isCompact: true), 5);
+      expect(computeGridCrossAxisCount(w, density: 1, isCompact: true), 4);
+      expect(computeGridCrossAxisCount(w, density: 2, isCompact: true), 3);
+    }
+    for (final w in [344.0, 377.0, 396.0, 414.0, 524.0, 583.0]) {
+      final s = computeGridCrossAxisCount(w, density: 0, isCompact: true);
+      final m = computeGridCrossAxisCount(w, density: 1, isCompact: true);
+      final l = computeGridCrossAxisCount(w, density: 2, isCompact: true);
+      expect(s, greaterThan(m));
+      expect(m, greaterThan(l));
+      expect(l, greaterThanOrEqualTo(3));
+    }
     expect(
       computeGridCrossAxisCount(1200, density: 0, isCompact: false),
       greaterThan(computeGridCrossAxisCount(1200, density: 2, isCompact: false)),

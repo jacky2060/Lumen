@@ -187,7 +187,7 @@ pub fn scan_progress_fraction(done: usize, total: usize) -> f32 {
     }
 }
 
-pub const MAX_CONSECUTIVE_FAILURES: usize = 5;
+pub const MAX_CONSECUTIVE_FAILURES: usize = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PipelineSkipReason {

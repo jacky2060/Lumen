@@ -93,7 +93,7 @@ String _formatDay(DateTime? d, DateTime today) {
 
 int computeGridCrossAxisCount(double width, {required int density, required bool isCompact}) {
   final target = isCompact
-      ? (density == 0 ? 92.0 : (density == 1 ? 116.0 : 160.0))
+      ? (density == 0 ? 66.0 : (density == 1 ? 83.0 : 120.0))
       : (density == 0 ? 132.0 : (density == 1 ? 180.0 : 240.0));
   final gap = isCompact ? 3.0 : 6.0;
   final minCols = isCompact ? 3 : 2;
