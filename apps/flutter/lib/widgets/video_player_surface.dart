@@ -340,23 +340,27 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
               ),
             ),
           ),
-        // Keep the crisp poster visible until the first video frame actually renders
-        // so switching videos never flashes a black or stale stretched frame.
+        // Keep the crisp poster on an opaque black backdrop until the first video
+        // frame actually renders so the reused native texture never peeks through
+        // the letterbox bars on aspect-ratio changes.
         if (!showVideo || !_hasFirstFrame)
           Positioned.fill(
             child: IgnorePointer(
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  if (widget.fallbackThumbPath.isNotEmpty)
-                    Positioned.fill(
-                      child: Image.file(File(widget.fallbackThumbPath), fit: BoxFit.contain),
-                    )
-                  else
-                    const Icon(Icons.play_circle_outline_rounded, size: 64, color: Colors.white54),
-                  if (widget.isActive && !showVideo)
-                    const CircularProgressIndicator(strokeWidth: 2.5),
-                ],
+              child: ColoredBox(
+                color: Colors.black,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    if (widget.fallbackThumbPath.isNotEmpty)
+                      Positioned.fill(
+                        child: Image.file(File(widget.fallbackThumbPath), fit: BoxFit.contain),
+                      )
+                    else
+                      const Icon(Icons.play_circle_outline_rounded, size: 64, color: Colors.white54),
+                    if (widget.isActive && !showVideo)
+                      const CircularProgressIndicator(strokeWidth: 2.5),
+                  ],
+                ),
               ),
             ),
           ),

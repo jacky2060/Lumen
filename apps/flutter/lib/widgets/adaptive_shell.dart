@@ -61,40 +61,46 @@ class AdaptiveShell extends StatelessWidget {
           return Scaffold(
             body: Stack(
               children: [
-                SafeArea(
-                  child: Row(
-                    children: [
-                      if (!isCompact)
-                        _Rail(
-                          expanded: isExpanded,
-                          state: s,
-                        ),
-                      Expanded(
-                        child: Column(
-                          children: [
-                            if (s.errorBanner.isNotEmpty)
-                              _ErrorBanner(message: s.errorBanner, onDismiss: s.dismissError),
-                            if (!isExpanded && s.downloadActive)
-                              _ProgressStrip(
-                                title: 'Downloading',
-                                progress: s.downloadProgress,
-                                subtitle: s.downloadLabel,
-                              ),
-                            if (!isExpanded && s.scanActive)
-                              _ProgressStrip(
-                                title: s.scanPhase,
-                                countLabel: s.scanTotal > 0 ? '${s.scanDone}/${s.scanTotal}' : '',
-                                progress: s.scanProgress,
-                                subtitle: s.scanCurrentFile,
-                                onCancel: s.cancelScan,
-                              ),
-                            if (s.toastText.isNotEmpty && s.errorBanner.isEmpty)
-                              _ToastBanner(message: s.toastText, onDismiss: s.clearToast),
-                            Expanded(child: content),
-                          ],
-                        ),
+                ExcludeFocus(
+                  excluding: s.viewerOpen,
+                  child: IgnorePointer(
+                    ignoring: s.viewerOpen,
+                    child: SafeArea(
+                      child: Row(
+                        children: [
+                          if (!isCompact)
+                            _Rail(
+                              expanded: isExpanded,
+                              state: s,
+                            ),
+                          Expanded(
+                            child: Column(
+                              children: [
+                                if (s.errorBanner.isNotEmpty)
+                                  _ErrorBanner(message: s.errorBanner, onDismiss: s.dismissError),
+                                if (!isExpanded && s.downloadActive)
+                                  _ProgressStrip(
+                                    title: 'Downloading',
+                                    progress: s.downloadProgress,
+                                    subtitle: s.downloadLabel,
+                                  ),
+                                if (!isExpanded && s.scanActive)
+                                  _ProgressStrip(
+                                    title: s.scanPhase,
+                                    countLabel: s.scanTotal > 0 ? '${s.scanDone}/${s.scanTotal}' : '',
+                                    progress: s.scanProgress,
+                                    subtitle: s.scanCurrentFile,
+                                    onCancel: s.cancelScan,
+                                  ),
+                                if (s.toastText.isNotEmpty && s.errorBanner.isEmpty)
+                                  _ToastBanner(message: s.toastText, onDismiss: s.clearToast),
+                                Expanded(child: content),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
                 ),
 

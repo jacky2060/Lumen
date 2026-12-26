@@ -75,8 +75,14 @@ struct MpvPlayerState {
   EGLContext egl_context = EGL_NO_CONTEXT;
   std::mutex render_mutex;
   std::atomic<bool> destroyed{false};
+  std::atomic<bool> stopped{true};
+  std::atomic<bool> paused{true};
+  std::atomic<bool> eof_reached{false};
+  std::atomic<uint64_t> generation{0};
   std::atomic<bool> event_sink_active{false};
   std::atomic<bool> first_frame_emitted{false};
+  std::atomic<bool> has_w{false};
+  std::atomic<bool> has_h{false};
   std::atomic<gint32> video_w{1};
   std::atomic<gint32> video_h{1};
   std::thread event_thread;
@@ -87,23 +93,32 @@ namespace {
 void EmitEvent(const std::shared_ptr<MpvPlayerState>& s,
                const char* type,
                FlValue* value) {
-  if (!s || s->destroyed.load() || !s->event_sink_active.load()) {
+  if (!s || s->destroyed.load() || s->stopped.load() || !s->event_sink_active.load()) {
     fl_value_unref(value);
     return;
   }
   struct Payload {
     std::shared_ptr<MpvPlayerState> state;
+    uint64_t gen;
     FlEventChannel* channel;
     FlValue* map;
   };
   FlValue* map = fl_value_new_map();
   fl_value_set_string_take(map, "type", fl_value_new_string(type));
   fl_value_set_string_take(map, "value", value);
-  auto* p = new Payload{s, FL_EVENT_CHANNEL(g_object_ref(s->event_channel)), map};
+  auto* p = new Payload{
+      s,
+      s->generation.load(),
+      FL_EVENT_CHANNEL(g_object_ref(s->event_channel)),
+      map,
+  };
   g_idle_add(
       [](gpointer data) -> gboolean {
         auto* p = static_cast<Payload*>(data);
-        if (!p->state->destroyed.load() && p->state->event_sink_active.load()) {
+        if (!p->state->destroyed.load() &&
+            !p->state->stopped.load() &&
+            p->gen == p->state->generation.load() &&
+            p->state->event_sink_active.load()) {
           fl_event_channel_send(p->channel, p->map, nullptr, nullptr);
         }
         fl_value_unref(p->map);
@@ -176,10 +191,24 @@ static gboolean lumen_mpv_texture_populate(FlTextureGL* texture,
     return FALSE;
   }
 
-  gint32 req_w = s->video_w.load();
-  gint32 req_h = s->video_h.load();
-  if (req_w <= 0) req_w = 1;
-  if (req_h <= 0) req_h = 1;
+  gint32 vid_w = s->video_w.load();
+  gint32 vid_h = s->video_h.load();
+  bool ready_to_render = !s->stopped.load() && s->has_w.load() &&
+                         s->has_h.load() && vid_w > 1 && vid_h > 1;
+
+  // Never return FALSE to Flutter's raster thread while waiting for the new
+  // clip's dwidth/dheight — return the existing valid texture without drawing
+  // so Flutter never dereferences a null texture and the poster stays visible.
+  if (!ready_to_render && self->flutter_tex != 0) {
+    *target = GL_TEXTURE_2D;
+    *name = self->flutter_tex;
+    *width = static_cast<guint32>(self->width);
+    *height = static_cast<guint32>(self->height);
+    return TRUE;
+  }
+
+  gint32 req_w = ready_to_render ? vid_w : 1;
+  gint32 req_h = ready_to_render ? vid_h : 1;
 
   EnsureEglExtensions();
   EGLDisplay cur_dpy = eglGetCurrentDisplay();
@@ -252,8 +281,9 @@ static gboolean lumen_mpv_texture_populate(FlTextureGL* texture,
     self->height = req_h;
   }
 
-  // Render the latest mpv frame into mpv's isolated FBO.
-  if (self->mpv_fbo != 0) {
+  // Render the latest mpv frame into mpv's isolated FBO only once the new
+  // clip's exact dimensions are known (keeps poster visible, avoids stretch).
+  if (ready_to_render && self->mpv_fbo != 0) {
     eglMakeCurrent(s->egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE,
                    s->egl_context);
     glBindFramebuffer(GL_FRAMEBUFFER, self->mpv_fbo);
@@ -347,15 +377,25 @@ EGLDisplay ObtainGdkEglDisplay(EGLConfig* out_config) {
 void DestroyPlayer(const std::shared_ptr<MpvPlayerState>& s) {
   if (!s) return;
   s->destroyed.store(true);
+  s->stopped.store(true);
+  s->generation.fetch_add(1);
   if (s->mpv) mpv_wakeup(s->mpv);
   if (s->event_thread.joinable()) s->event_thread.join();
+
+  // Clear update callback WITHOUT holding render_mutex so any in-flight callback
+  // calling mark_texture_frame_available can finish without AB-BA deadlock.
+  mpv_render_context* ctx_to_free = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(s->render_mutex);
+    ctx_to_free = s->render_ctx;
+  }
+  if (ctx_to_free) {
+    mpv_render_context_set_update_callback(ctx_to_free, nullptr, nullptr);
+  }
 
   LumenMpvTexture* tex_to_release = nullptr;
   {
     std::lock_guard<std::mutex> lock(s->render_mutex);
-    if (s->render_ctx) {
-      mpv_render_context_set_update_callback(s->render_ctx, nullptr, nullptr);
-    }
     if (s->texture) {
       fl_texture_registrar_unregister_texture(s->registrar,
                                               FL_TEXTURE(s->texture));
@@ -393,13 +433,23 @@ void RunEventLoop(std::shared_ptr<MpvPlayerState> s) {
     mpv_event* ev = mpv_wait_event(s->mpv, 0.25);
     if (!ev || ev->event_id == MPV_EVENT_NONE) continue;
     if (ev->event_id == MPV_EVENT_SHUTDOWN) break;
+    if (s->stopped.load()) continue;
     if (ev->event_id == MPV_EVENT_PROPERTY_CHANGE) {
       auto* prop = static_cast<mpv_event_property*>(ev->data);
       if (!prop || !prop->data) continue;
       if (std::strcmp(prop->name, "pause") == 0 &&
           prop->format == MPV_FORMAT_FLAG) {
         int paused = *static_cast<int*>(prop->data);
+        s->paused.store(paused != 0);
         EmitEvent(s, "playing", fl_value_new_bool(paused == 0));
+      } else if (std::strcmp(prop->name, "eof-reached") == 0 &&
+                 prop->format == MPV_FORMAT_FLAG) {
+        int eof = *static_cast<int*>(prop->data);
+        s->eof_reached.store(eof != 0);
+        if (eof != 0) {
+          s->paused.store(true);
+          EmitEvent(s, "playing", fl_value_new_bool(false));
+        }
       } else if (std::strcmp(prop->name, "time-pos") == 0 &&
                  prop->format == MPV_FORMAT_DOUBLE) {
         double secs = *static_cast<double*>(prop->data);
@@ -419,18 +469,41 @@ void RunEventLoop(std::shared_ptr<MpvPlayerState> s) {
         int64_t w = *static_cast<int64_t*>(prop->data);
         if (w > 0) {
           s->video_w.store(static_cast<gint32>(w));
-          FlValue* sz = fl_value_new_map();
-          fl_value_set_string_take(sz, "w", fl_value_new_int(w));
-          fl_value_set_string_take(sz, "h", fl_value_new_int(s->video_h.load()));
-          EmitEvent(s, "size", sz);
+          s->has_w.store(true);
+          if (s->has_h.load()) {
+            FlValue* sz = fl_value_new_map();
+            fl_value_set_string_take(sz, "w", fl_value_new_int(w));
+            fl_value_set_string_take(sz, "h", fl_value_new_int(s->video_h.load()));
+            EmitEvent(s, "size", sz);
+          }
         }
       } else if (std::strcmp(prop->name, "dheight") == 0 &&
                  prop->format == MPV_FORMAT_INT64) {
         int64_t h = *static_cast<int64_t*>(prop->data);
         if (h > 0) {
           s->video_h.store(static_cast<gint32>(h));
+          s->has_h.store(true);
+          if (s->has_w.load()) {
+            FlValue* sz = fl_value_new_map();
+            fl_value_set_string_take(sz, "w", fl_value_new_int(s->video_w.load()));
+            fl_value_set_string_take(sz, "h", fl_value_new_int(h));
+            EmitEvent(s, "size", sz);
+          }
+        }
+      }
+    } else if (ev->event_id == MPV_EVENT_FILE_LOADED ||
+               ev->event_id == MPV_EVENT_PLAYBACK_RESTART) {
+      if (!s->has_w.load() || !s->has_h.load()) {
+        int64_t w = 0, h = 0;
+        mpv_get_property(s->mpv, "dwidth", MPV_FORMAT_INT64, &w);
+        mpv_get_property(s->mpv, "dheight", MPV_FORMAT_INT64, &h);
+        if (w > 0 && h > 0) {
+          s->video_w.store(static_cast<gint32>(w));
+          s->video_h.store(static_cast<gint32>(h));
+          s->has_w.store(true);
+          s->has_h.store(true);
           FlValue* sz = fl_value_new_map();
-          fl_value_set_string_take(sz, "w", fl_value_new_int(s->video_w.load()));
+          fl_value_set_string_take(sz, "w", fl_value_new_int(w));
           fl_value_set_string_take(sz, "h", fl_value_new_int(h));
           EmitEvent(s, "size", sz);
         }
@@ -477,9 +550,24 @@ static void HandleMethodCall(FlMethodChannel* channel,
   FlValue* args = fl_method_call_get_args(call);
 
   if (g_strcmp0(name, "create") == 0) {
-    if (ctx->active) {
-      DestroyPlayer(ctx->active);
-      ctx->active.reset();
+    // Reuse the single mpv instance, EGLContext, render context, and FlTextureGL
+    // across swipes to avoid blocking GTK with teardown/VAAPI re-allocation.
+    if (ctx->active && !ctx->active->destroyed.load() && ctx->active->mpv &&
+        ctx->active->texture) {
+      auto& s = ctx->active;
+      s->generation.fetch_add(1);
+      s->stopped.store(false);
+      s->first_frame_emitted.store(false);
+      s->has_w.store(false);
+      s->has_h.store(false);
+      s->eof_reached.store(false);
+      s->paused.store(true);
+      s->event_sink_active.store(ctx->event_sink_active);
+      double vol = 100.0;
+      mpv_set_property_async(s->mpv, 0, "volume", MPV_FORMAT_DOUBLE, &vol);
+      int64_t tex_id = fl_texture_get_id(FL_TEXTURE(s->texture));
+      fl_method_call_respond_success(call, fl_value_new_int(tex_id), nullptr);
+      return;
     }
 
     auto s = std::make_shared<MpvPlayerState>();
@@ -566,11 +654,21 @@ static void HandleMethodCall(FlMethodChannel* channel,
         s->render_ctx,
         [](void* data) {
           auto* s = static_cast<MpvPlayerState*>(data);
-          std::lock_guard<std::mutex> lock(s->render_mutex);
-          if (!s->destroyed.load() && s->texture) {
-            fl_texture_registrar_mark_texture_frame_available(
-                s->registrar, FL_TEXTURE(s->texture));
+          FlTextureRegistrar* reg = nullptr;
+          FlTexture* tex = nullptr;
+          {
+            std::lock_guard<std::mutex> lock(s->render_mutex);
+            if (s->destroyed.load() || s->stopped.load() || !s->texture ||
+                !s->registrar) {
+              return;
+            }
+            reg = FL_TEXTURE_REGISTRAR(g_object_ref(s->registrar));
+            tex = FL_TEXTURE(g_object_ref(s->texture));
           }
+          // Invoke OUTSIDE render_mutex to avoid AB-BA deadlock with GTK main thread.
+          fl_texture_registrar_mark_texture_frame_available(reg, tex);
+          g_object_unref(tex);
+          g_object_unref(reg);
         },
         s.get());
 
@@ -580,6 +678,7 @@ static void HandleMethodCall(FlMethodChannel* channel,
     mpv_observe_property(s->mpv, 4, "volume", MPV_FORMAT_DOUBLE);
     mpv_observe_property(s->mpv, 5, "dwidth", MPV_FORMAT_INT64);
     mpv_observe_property(s->mpv, 6, "dheight", MPV_FORMAT_INT64);
+    mpv_observe_property(s->mpv, 7, "eof-reached", MPV_FORMAT_FLAG);
 
     s->event_thread = std::thread(RunEventLoop, s);
     ctx->active = s;
@@ -604,9 +703,15 @@ static void HandleMethodCall(FlMethodChannel* channel,
     const bool play = (play_val && fl_value_get_type(play_val) == FL_VALUE_TYPE_BOOL)
                           ? fl_value_get_bool(play_val)
                           : true;
+    ctx->active->stopped.store(false);
     ctx->active->first_frame_emitted.store(false);
+    ctx->active->has_w.store(false);
+    ctx->active->has_h.store(false);
+    ctx->active->eof_reached.store(false);
+    ctx->active->paused.store(!play);
     int pause_flag = play ? 0 : 1;
-    mpv_set_property(ctx->active->mpv, "pause", MPV_FORMAT_FLAG, &pause_flag);
+    mpv_set_property_async(ctx->active->mpv, 0, "pause", MPV_FORMAT_FLAG,
+                           &pause_flag);
     const char* cmd[] = {"loadfile", path, "replace", nullptr};
     mpv_command_async(ctx->active->mpv, 0, cmd);
     fl_method_call_respond_success(call, nullptr, nullptr);
@@ -614,11 +719,23 @@ static void HandleMethodCall(FlMethodChannel* channel,
   }
 
   if (g_strcmp0(name, "playOrPause") == 0) {
-    if (ctx->active && ctx->active->mpv) {
-      int paused = 0;
-      mpv_get_property(ctx->active->mpv, "pause", MPV_FORMAT_FLAG, &paused);
-      paused = paused ? 0 : 1;
-      mpv_set_property_async(ctx->active->mpv, 0, "pause", MPV_FORMAT_FLAG, &paused);
+    if (ctx->active && ctx->active->mpv && !ctx->active->stopped.load()) {
+      if (ctx->active->eof_reached.load()) {
+        int unpause = 0;
+        ctx->active->eof_reached.store(false);
+        ctx->active->paused.store(false);
+        const char* seek_cmd[] = {"seek", "0", "absolute", nullptr};
+        mpv_command_async(ctx->active->mpv, 0, seek_cmd);
+        mpv_set_property_async(ctx->active->mpv, 0, "pause", MPV_FORMAT_FLAG,
+                               &unpause);
+        EmitEvent(ctx->active, "position", fl_value_new_int(0));
+        EmitEvent(ctx->active, "playing", fl_value_new_bool(true));
+      } else {
+        int next_paused = ctx->active->paused.load() ? 0 : 1;
+        ctx->active->paused.store(next_paused != 0);
+        mpv_set_property_async(ctx->active->mpv, 0, "pause", MPV_FORMAT_FLAG,
+                               &next_paused);
+      }
     }
     fl_method_call_respond_success(call, nullptr, nullptr);
     return;
@@ -656,9 +773,20 @@ static void HandleMethodCall(FlMethodChannel* channel,
   }
 
   if (g_strcmp0(name, "dispose") == 0) {
-    if (ctx->active) {
-      DestroyPlayer(ctx->active);
-      ctx->active.reset();
+    if (ctx->active && ctx->active->mpv) {
+      // Stop asynchronously and keep the reused mpv instance alive until plugin shutdown.
+      ctx->active->stopped.store(true);
+      ctx->active->generation.fetch_add(1);
+      ctx->active->paused.store(true);
+      ctx->active->eof_reached.store(false);
+      ctx->active->first_frame_emitted.store(false);
+      ctx->active->has_w.store(false);
+      ctx->active->has_h.store(false);
+      int pause_flag = 1;
+      mpv_set_property_async(ctx->active->mpv, 0, "pause", MPV_FORMAT_FLAG,
+                             &pause_flag);
+      const char* stop_cmd[] = {"stop", nullptr};
+      mpv_command_async(ctx->active->mpv, 0, stop_cmd);
     }
     fl_method_call_respond_success(call, nullptr, nullptr);
     return;

@@ -473,7 +473,8 @@ impl LumenService {
             .and_then(|e| e.to_str())
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
-        let flutter_native = matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp");
+        let flutter_native = matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp")
+            || asset.mime_type.eq_ignore_ascii_case("image/gif");
 
         let mut barcodes = Vec::new();
         let mut preview_path = summary.path.clone();

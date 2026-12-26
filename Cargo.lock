@@ -2187,7 +2187,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "directories",
  "serde",
@@ -2197,7 +2197,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-desktop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2220,7 +2220,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-ffi"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "arboard",
  "flutter_rust_bridge",
@@ -2238,7 +2238,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-indexer"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "hex",
  "hmac",
@@ -2257,7 +2257,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-media"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "crossbeam-channel",
@@ -2284,7 +2284,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-ml-api"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "lumen-core",
  "serde",
@@ -2293,7 +2293,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-ml-ort"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "hex",
  "lumen-core",
@@ -2313,7 +2313,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-ml-preprocess"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "half",
  "lumen-ml-api",
@@ -2325,7 +2325,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-service"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "crossbeam-channel",
@@ -2347,7 +2347,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-store"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "lumen-core",

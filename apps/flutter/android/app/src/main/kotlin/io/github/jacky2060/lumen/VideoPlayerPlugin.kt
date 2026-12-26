@@ -104,8 +104,14 @@ class VideoPlayerPlugin(
                             }
 
                             override fun onPlaybackStateChanged(state: Int) {
-                                if (state == Player.STATE_READY) {
-                                    emit(generation, "duration", duration.coerceAtLeast(0L))
+                                when (state) {
+                                    Player.STATE_READY -> {
+                                        emit(generation, "duration", duration.coerceAtLeast(0L))
+                                    }
+                                    Player.STATE_ENDED -> {
+                                        handler.removeCallbacks(positionTick)
+                                        emit(generation, "playing", false)
+                                    }
                                 }
                             }
 
@@ -171,7 +177,17 @@ class VideoPlayerPlugin(
                 result.success(null)
             }
             "playOrPause" -> {
-                player?.let { if (it.isPlaying) it.pause() else it.play() }
+                player?.let {
+                    when {
+                        it.isPlaying -> it.pause()
+                        it.playbackState == Player.STATE_ENDED -> {
+                            it.seekTo(0L)
+                            it.play()
+                            emit(generation, "position", 0L)
+                        }
+                        else -> it.play()
+                    }
+                }
                 result.success(null)
             }
             "seek" -> {

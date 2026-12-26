@@ -1,11 +1,19 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lumen_app/services/platform_bridge.dart';
 import 'package:lumen_app/src/rust/api.dart' as rust;
+import 'package:lumen_app/state/lumen_state.dart';
 import 'package:lumen_app/views/people_view.dart';
+import 'package:lumen_app/views/viewer_overlay.dart';
+import 'package:lumen_app/widgets/animated_gif_view.dart';
 import 'package:lumen_app/widgets/asset_grid.dart';
 import 'package:lumen_app/widgets/selection_action_bar.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
 
 rust.FrbAsset _asset(int id) => rust.FrbAsset(
       id: id,
@@ -208,5 +216,104 @@ void main() {
     await tester.tap(find.text('Merge'));
     await tester.pumpAndSettle();
     expect(result, (dstId: 'p1', newName: null));
+  });
+
+  test('normalizeGifFrameDuration clamps degenerate delays to 100ms', () {
+    expect(
+      normalizeGifFrameDuration(Duration.zero),
+      const Duration(milliseconds: 100),
+    );
+    expect(
+      normalizeGifFrameDuration(const Duration(milliseconds: 10)),
+      const Duration(milliseconds: 100),
+    );
+    expect(
+      normalizeGifFrameDuration(const Duration(milliseconds: 80)),
+      const Duration(milliseconds: 80),
+    );
+  });
+
+  testWidgets('AnimatedGifView decodes multi-frame GIF and advances past frame 0', (tester) async {
+    final gifBytes = base64Decode(
+      'R0lGODlhAQABAIABAP8AAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQJCgABACwAAAAAAQABAAACAkQBACH5BAkKAAEALAAAAAABAAEAAAICRAEAOw==',
+    );
+    final dir = await tester.runAsync(() => Directory.systemTemp.createTemp('lumen_gif_widget_'));
+    final gifFile = File('${dir!.path}/anim.gif');
+    await tester.runAsync(() => gifFile.writeAsBytes(gifBytes));
+    addTearDown(() async {
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AnimatedGifView(path: gifFile.path),
+        ),
+      ),
+    );
+
+    // Wait for async readAsBytes + instantiateImageCodec + first frame.
+    for (var i = 0; i < 10; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 15)));
+      await tester.pump();
+      if (find.byType(RawImage).evaluate().isNotEmpty) break;
+    }
+    expect(find.byType(RawImage), findsOneWidget);
+    final firstFrame = tester.widget<RawImage>(find.byType(RawImage)).image;
+    expect(firstFrame, isNotNull);
+
+    // Advance past the 100ms frame delay and confirm a new frame image is emitted.
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+    await tester.pump();
+    final secondFrame = tester.widget<RawImage>(find.byType(RawImage)).image;
+    expect(secondFrame, isNotNull);
+    expect(identical(firstFrame, secondFrame), isFalse);
+
+    // Unmount cleanly without pending timer or disposal errors.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
+  testWidgets('ViewerOverlay grabs foreground keyboard focus from background TextField', (tester) async {
+    final state = LumenState(platform: PlatformBridge());
+    final bgFocus = FocusNode();
+    addTearDown(bgFocus.dispose);
+
+    Widget buildApp() => ChangeNotifierProvider.value(
+          value: state,
+          child: MaterialApp(
+            home: Scaffold(
+              body: Consumer<LumenState>(
+                builder: (_, s, _) => Stack(
+                  children: [
+                    ExcludeFocus(
+                      excluding: s.viewerOpen,
+                      child: TextField(focusNode: bgFocus),
+                    ),
+                    if (s.viewerOpen) const Positioned.fill(child: ViewerOverlay()),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+
+    await tester.pumpWidget(buildApp());
+    await tester.tap(find.byType(TextField));
+    await tester.pump();
+    expect(bgFocus.hasFocus, isTrue);
+
+    state.viewerList = [_asset(1)];
+    state.viewerIndex = 0;
+    state.viewerOpen = true;
+    state.notifyListeners();
+    await tester.pump();
+    await tester.pump();
+    expect(bgFocus.hasFocus, isFalse);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(state.viewerOpen, isFalse);
   });
 }

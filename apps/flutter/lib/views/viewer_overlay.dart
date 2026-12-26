@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 
 import '../src/rust/api.dart' as rust;
 import '../state/lumen_state.dart';
+import '../widgets/animated_gif_view.dart';
 import '../widgets/asset_grid.dart';
 import '../widgets/video_player_surface.dart';
 import 'viewer_gestures.dart';
@@ -52,11 +53,13 @@ class _ViewerOverlayState extends State<ViewerOverlay>
   Offset _quickZoomStartTranslation = Offset.zero;
 
   final TransformationController _txCtrl = TransformationController();
+  final FocusNode _viewerFocusNode = FocusNode(debugLabel: 'ViewerOverlay');
   double _currentScale = 1.0;
   double _dismissOffsetY = 0.0;
   double _snapTargetRad = 0.0;
 
   final Map<int, (VoidCallback play, VoidCallback mute)> _videoControls = {};
+  DateTime? _lastKeyStepAt;
 
   double get _currentAngleRad =>
       _displayAngleRad ?? (_quarterTurns * math.pi / 2);
@@ -81,6 +84,11 @@ class _ViewerOverlayState extends State<ViewerOverlay>
     super.initState();
     final s = context.read<LumenState>();
     _pageCtrl = PageController(initialPage: s.viewerIndex);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        _viewerFocusNode.requestFocus();
+      }
+    });
 
     _snapCtrl = AnimationController(
       vsync: this,
@@ -144,6 +152,7 @@ class _ViewerOverlayState extends State<ViewerOverlay>
       unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     }
     _pendingSingleTapTimer?.cancel();
+    _viewerFocusNode.dispose();
     _zoomCtrl.dispose();
     _snapCtrl.dispose();
     _dismissCtrl.dispose();
@@ -234,6 +243,26 @@ class _ViewerOverlayState extends State<ViewerOverlay>
     _dismissCtrl.forward(from: 0.0);
   }
 
+  void _stepByKey(int delta, int currentIndex, int total) {
+    final target = (currentIndex + delta).clamp(0, total - 1);
+    if (target == currentIndex || !_pageCtrl.hasClients) return;
+    final now = DateTime.now();
+    final rapid = _lastKeyStepAt != null &&
+        now.difference(_lastKeyStepAt!).inMilliseconds < 180;
+    _lastKeyStepAt = now;
+    if (rapid) {
+      _pageCtrl.jumpToPage(target);
+    } else {
+      unawaited(
+        _pageCtrl.animateToPage(
+          target,
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+        ),
+      );
+    }
+  }
+
   Future<void> _confirmTrash(BuildContext context, LumenState s, rust.FrbAsset asset) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -285,10 +314,10 @@ class _ViewerOverlayState extends State<ViewerOverlay>
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): s.closeViewer,
         const SingleActivator(LogicalKeyboardKey.arrowLeft): () {
-          if (canPrev) _pageCtrl.previousPage(duration: const Duration(milliseconds: 220), curve: Curves.easeOut);
+          if (canPrev) _stepByKey(-1, s.viewerIndex, s.viewerList.length);
         },
         const SingleActivator(LogicalKeyboardKey.arrowRight): () {
-          if (canNext) _pageCtrl.nextPage(duration: const Duration(milliseconds: 220), curve: Curves.easeOut);
+          if (canNext) _stepByKey(1, s.viewerIndex, s.viewerList.length);
         },
         const SingleActivator(LogicalKeyboardKey.keyF): () => s.toggleFavorite(asset.id),
         const SingleActivator(LogicalKeyboardKey.keyI): () {
@@ -312,6 +341,7 @@ class _ViewerOverlayState extends State<ViewerOverlay>
         },
       },
       child: Focus(
+        focusNode: _viewerFocusNode,
         autofocus: true,
         child: Material(
           color: Color.fromARGB(scrimAlpha, 0x00, 0x00, 0x00),
@@ -504,17 +534,30 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                                         child: SizedBox(
                                           width: box.maxWidth,
                                           height: box.maxHeight,
-                                          child: Image.file(
-                                            File(displayPath),
-                                            fit: BoxFit.contain,
-                                            gaplessPlayback: true,
-                                            errorBuilder: (_, _, _) => _FallbackMedia(
-                                              thumbPath: item.thumbPath,
-                                              isVideo: false,
-                                              isCorrupt: true,
-                                              onOpenExternal: () => s.openExternal(item.path),
-                                            ),
-                                          ),
+                                          child: (isCurrent && isGifAsset(item))
+                                              ? AnimatedGifView(
+                                                  key: ValueKey('gif_${item.id}'),
+                                                  path: displayPath,
+                                                  fallbackThumbPath: item.thumbPath,
+                                                  fit: BoxFit.contain,
+                                                  errorBuilder: (_, _) => _FallbackMedia(
+                                                    thumbPath: item.thumbPath,
+                                                    isVideo: false,
+                                                    isCorrupt: true,
+                                                    onOpenExternal: () => s.openExternal(item.path),
+                                                  ),
+                                                )
+                                              : Image.file(
+                                                  File(displayPath),
+                                                  fit: BoxFit.contain,
+                                                  gaplessPlayback: true,
+                                                  errorBuilder: (_, _, _) => _FallbackMedia(
+                                                    thumbPath: item.thumbPath,
+                                                    isVideo: false,
+                                                    isCorrupt: true,
+                                                    onOpenExternal: () => s.openExternal(item.path),
+                                                  ),
+                                                ),
                                         ),
                                       ),
                                     ),

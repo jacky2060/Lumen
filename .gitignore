@@ -1,5 +1,6 @@
 # Local reference & build outputs
 reference/
+.vscode/
 /target/
 /dist/
 *.tmp
