@@ -1,6 +1,6 @@
 // GENERATED CODE - DO NOT MODIFY BY HAND
 // coverage:ignore-file
-// ignore_for_file: type=lint
+// ignore_for_file: type=lint, type=warning, deprecated_member_use, deprecated_member_use_from_same_package
 // ignore_for_file: unused_element, deprecated_member_use, deprecated_member_use_from_same_package, use_function_type_syntax_for_parameters, unnecessary_const, avoid_init_to_null, invalid_override_different_default_values_named, prefer_expression_function_bodies, annotate_overrides, invalid_annotation_target, unnecessary_question_mark
 
 part of 'api.dart';
@@ -9,6 +9,7 @@ part of 'api.dart';
 // FreezedGenerator
 // **************************************************************************
 
+// GENERATED CODE - DO NOT MODIFY BY HAND
 // dart format off
 T _$identity<T>(T value) => value;
 /// @nodoc
@@ -20,7 +21,7 @@ mixin _$FrbEvent {
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent);
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent);
 }
 
 
@@ -29,7 +30,7 @@ int get hashCode => runtimeType.hashCode;
 
 @override
 String toString() {
-  return 'FrbEvent()';
+    return 'FrbEvent()';
 }
 
 
@@ -244,16 +245,18 @@ $FrbEvent_StatsChangedCopyWith<FrbEvent_StatsChanged> get copyWith => _$FrbEvent
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent_StatsChanged&&(identical(other.field0, field0) || other.field0 == field0));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent_StatsChanged&&(identical(other.field0, field0) || other.field0 == field0));
 }
 
 
 @override
-int get hashCode => Object.hash(runtimeType,field0);
+int get hashCode {
+    return Object.hash(runtimeType,field0);
+}
 
 @override
 String toString() {
-  return 'FrbEvent.statsChanged(field0: $field0)';
+    return 'FrbEvent.statsChanged(field0: $field0)';
 }
 
 
@@ -311,16 +314,18 @@ $FrbEvent_ThumbReadyCopyWith<FrbEvent_ThumbReady> get copyWith => _$FrbEvent_Thu
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent_ThumbReady&&(identical(other.assetId, assetId) || other.assetId == assetId)&&(identical(other.path, path) || other.path == path));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent_ThumbReady&&(identical(other.assetId, assetId) || other.assetId == assetId)&&(identical(other.path, path) || other.path == path));
 }
 
 
 @override
-int get hashCode => Object.hash(runtimeType,assetId,path);
+int get hashCode {
+    return Object.hash(runtimeType,assetId,path);
+}
 
 @override
 String toString() {
-  return 'FrbEvent.thumbReady(assetId: $assetId, path: $path)';
+    return 'FrbEvent.thumbReady(assetId: $assetId, path: $path)';
 }
 
 
@@ -378,16 +383,18 @@ $FrbEvent_ScanProgressCopyWith<FrbEvent_ScanProgress> get copyWith => _$FrbEvent
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent_ScanProgress&&(identical(other.field0, field0) || other.field0 == field0));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent_ScanProgress&&(identical(other.field0, field0) || other.field0 == field0));
 }
 
 
 @override
-int get hashCode => Object.hash(runtimeType,field0);
+int get hashCode {
+    return Object.hash(runtimeType,field0);
+}
 
 @override
 String toString() {
-  return 'FrbEvent.scanProgress(field0: $field0)';
+    return 'FrbEvent.scanProgress(field0: $field0)';
 }
 
 
@@ -444,16 +451,18 @@ $FrbEvent_DownloadProgressCopyWith<FrbEvent_DownloadProgress> get copyWith => _$
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent_DownloadProgress&&(identical(other.field0, field0) || other.field0 == field0));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent_DownloadProgress&&(identical(other.field0, field0) || other.field0 == field0));
 }
 
 
 @override
-int get hashCode => Object.hash(runtimeType,field0);
+int get hashCode {
+    return Object.hash(runtimeType,field0);
+}
 
 @override
 String toString() {
-  return 'FrbEvent.downloadProgress(field0: $field0)';
+    return 'FrbEvent.downloadProgress(field0: $field0)';
 }
 
 
@@ -510,16 +519,18 @@ $FrbEvent_WatcherStatusCopyWith<FrbEvent_WatcherStatus> get copyWith => _$FrbEve
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent_WatcherStatus&&(identical(other.field0, field0) || other.field0 == field0));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent_WatcherStatus&&(identical(other.field0, field0) || other.field0 == field0));
 }
 
 
 @override
-int get hashCode => Object.hash(runtimeType,field0);
+int get hashCode {
+    return Object.hash(runtimeType,field0);
+}
 
 @override
 String toString() {
-  return 'FrbEvent.watcherStatus(field0: $field0)';
+    return 'FrbEvent.watcherStatus(field0: $field0)';
 }
 
 
@@ -576,16 +587,18 @@ $FrbEvent_StatusCopyWith<FrbEvent_Status> get copyWith => _$FrbEvent_StatusCopyW
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent_Status&&(identical(other.field0, field0) || other.field0 == field0));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent_Status&&(identical(other.field0, field0) || other.field0 == field0));
 }
 
 
 @override
-int get hashCode => Object.hash(runtimeType,field0);
+int get hashCode {
+    return Object.hash(runtimeType,field0);
+}
 
 @override
 String toString() {
-  return 'FrbEvent.status(field0: $field0)';
+    return 'FrbEvent.status(field0: $field0)';
 }
 
 
@@ -642,16 +655,18 @@ $FrbEvent_ToastCopyWith<FrbEvent_Toast> get copyWith => _$FrbEvent_ToastCopyWith
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent_Toast&&(identical(other.field0, field0) || other.field0 == field0));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent_Toast&&(identical(other.field0, field0) || other.field0 == field0));
 }
 
 
 @override
-int get hashCode => Object.hash(runtimeType,field0);
+int get hashCode {
+    return Object.hash(runtimeType,field0);
+}
 
 @override
 String toString() {
-  return 'FrbEvent.toast(field0: $field0)';
+    return 'FrbEvent.toast(field0: $field0)';
 }
 
 
@@ -708,16 +723,18 @@ $FrbEvent_ErrorCopyWith<FrbEvent_Error> get copyWith => _$FrbEvent_ErrorCopyWith
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent_Error&&(identical(other.field0, field0) || other.field0 == field0));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent_Error&&(identical(other.field0, field0) || other.field0 == field0));
 }
 
 
 @override
-int get hashCode => Object.hash(runtimeType,field0);
+int get hashCode {
+    return Object.hash(runtimeType,field0);
+}
 
 @override
 String toString() {
-  return 'FrbEvent.error(field0: $field0)';
+    return 'FrbEvent.error(field0: $field0)';
 }
 
 
@@ -774,16 +791,18 @@ $FrbEvent_AutoPausedChangedCopyWith<FrbEvent_AutoPausedChanged> get copyWith => 
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent_AutoPausedChanged&&(identical(other.field0, field0) || other.field0 == field0));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent_AutoPausedChanged&&(identical(other.field0, field0) || other.field0 == field0));
 }
 
 
 @override
-int get hashCode => Object.hash(runtimeType,field0);
+int get hashCode {
+    return Object.hash(runtimeType,field0);
+}
 
 @override
 String toString() {
-  return 'FrbEvent.autoPausedChanged(field0: $field0)';
+    return 'FrbEvent.autoPausedChanged(field0: $field0)';
 }
 
 
@@ -840,16 +859,18 @@ $FrbEvent_HandoverStatusCopyWith<FrbEvent_HandoverStatus> get copyWith => _$FrbE
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent_HandoverStatus&&(identical(other.field0, field0) || other.field0 == field0));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent_HandoverStatus&&(identical(other.field0, field0) || other.field0 == field0));
 }
 
 
 @override
-int get hashCode => Object.hash(runtimeType,field0);
+int get hashCode {
+    return Object.hash(runtimeType,field0);
+}
 
 @override
 String toString() {
-  return 'FrbEvent.handoverStatus(field0: $field0)';
+    return 'FrbEvent.handoverStatus(field0: $field0)';
 }
 
 
@@ -906,16 +927,18 @@ $FrbEvent_RefreshNeededCopyWith<FrbEvent_RefreshNeeded> get copyWith => _$FrbEve
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent_RefreshNeeded&&(identical(other.field0, field0) || other.field0 == field0));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent_RefreshNeeded&&(identical(other.field0, field0) || other.field0 == field0));
 }
 
 
 @override
-int get hashCode => Object.hash(runtimeType,field0);
+int get hashCode {
+    return Object.hash(runtimeType,field0);
+}
 
 @override
 String toString() {
-  return 'FrbEvent.refreshNeeded(field0: $field0)';
+    return 'FrbEvent.refreshNeeded(field0: $field0)';
 }
 
 

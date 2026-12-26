@@ -1,7 +1,7 @@
 use crate::image_ops::resize_bilinear;
 use lumen_ml_api::{MlError, RgbFrame};
 use std::path::Path;
-use tokenizers::Tokenizer;
+use tokenizers::{EncodeOptions, Tokenizer};
 
 pub const SIGLIP2_PATCH_SIZE: usize = 16;
 pub const SIGLIP2_PATCH_DIM: usize = SIGLIP2_PATCH_SIZE * SIGLIP2_PATCH_SIZE * 3; // 768
@@ -93,7 +93,7 @@ pub struct Siglip2TextTokenizer {
 
 impl Siglip2TextTokenizer {
     pub fn from_file(path: &Path) -> Result<Self, MlError> {
-        let inner = Tokenizer::from_file(path)
+        let inner = tokenizers::from_file(path)
             .map_err(|e| MlError::Preprocess(format!("failed to load SigLIP 2 tokenizer: {e}")))?;
         let pad_id = inner.token_to_id("<pad>").or_else(|| inner.token_to_id("[PAD]")).unwrap_or(0) as i64;
         let eos_id = inner
@@ -110,11 +110,15 @@ impl Siglip2TextTokenizer {
     pub fn encode(&self, text: &str, max_len: usize) -> Result<Vec<i64>, MlError> {
         // SigLIP 2 convention uses lowercase text prompts.
         let lower = text.to_lowercase();
-        let encoding = self
+        let encodings = self
             .inner
-            .encode(lower, true)
+            .encode(lower, &EncodeOptions::default())
+            .wait()
             .map_err(|e| MlError::Preprocess(format!("SigLIP 2 encode failed: {e}")))?;
-        let mut ids: Vec<i64> = encoding.get_ids().iter().map(|&v| v as i64).collect();
+        let encoding = encodings
+            .first()
+            .ok_or_else(|| MlError::Preprocess("SigLIP 2 encode returned empty batch".into()))?;
+        let mut ids: Vec<i64> = encoding.ids().iter().map(|&v| v as i64).collect();
         if ids.len() > max_len {
             ids.truncate(max_len);
             if let Some(eos) = self.eos_id {

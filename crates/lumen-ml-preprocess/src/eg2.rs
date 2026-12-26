@@ -1,7 +1,7 @@
 use crate::image_ops::resize_bilinear;
 use lumen_ml_api::{MlError, RgbFrame};
 use std::path::Path;
-use tokenizers::Tokenizer;
+use tokenizers::{EncodeOptions, Tokenizer};
 
 pub const EG2_PATCH_SIZE: usize = 16;
 pub const EG2_POOLING_KERNEL: usize = 3;
@@ -135,20 +135,24 @@ pub struct GemmaTextTokenizer {
 
 impl GemmaTextTokenizer {
     pub fn from_file(path: &Path) -> Result<Self, MlError> {
-        let inner = Tokenizer::from_file(path)
+        let inner = tokenizers::from_file(path)
             .map_err(|e| MlError::Preprocess(format!("failed to load Gemma tokenizer: {e}")))?;
         Ok(Self { inner })
     }
 
     pub fn encode_query(&self, query: &str) -> Result<Vec<i64>, MlError> {
         let prompted = format!("{EG2_QUERY_PROMPT}{query}");
-        let encoding = self
+        let encodings = self
             .inner
-            .encode(prompted, false)
+            .encode(prompted, &EncodeOptions::no_specials())
+            .wait()
             .map_err(|e| MlError::Preprocess(format!("Gemma encode failed: {e}")))?;
-        let mut ids = Vec::with_capacity(encoding.len() + 2);
+        let encoding = encodings
+            .first()
+            .ok_or_else(|| MlError::Preprocess("Gemma encode returned empty batch".into()))?;
+        let mut ids = Vec::with_capacity(encoding.ids().len() + 2);
         ids.push(EG2_BOS_ID);
-        for &id in encoding.get_ids() {
+        for &id in encoding.ids() {
             ids.push(id as i64);
         }
         ids.push(EG2_EOS_ID);

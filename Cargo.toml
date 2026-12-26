@@ -43,7 +43,7 @@ lumen-indexer = { path = "crates/lumen-indexer" }
 # Core utilities
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-toml = "0.8"
+toml = "1.2"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -65,27 +65,27 @@ image = { version = "0.25", default-features = false, features = [
 ] }
 jxl-oxide = { version = "0.12", features = ["image"] }
 kamadak-exif = "0.6"
-sha2 = "0.10"
-hmac = "0.12"
+sha2 = "0.11"
+hmac = "0.13"
 hex = "0.4"
 rxing = { version = "0.9", default-features = false, features = ["encoding_rs", "decoders", "full_barcode_format_support", "multi_barcode_readers"] }
-walkdir = "2"
+walkdir = "3"
 globset = "0.4"
-notify = "8"
+notify = "9"
 rayon = "1"
 trash = "5"
-lru = "0.16"
-parking_lot = "0.12"
+lru = "0.19"
+parking_lot = "0.13"
 crossbeam-channel = "0.5"
 regex = "1"
 
 # ML inference & preprocessing
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "copy-dylibs"] }
-tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+tokenizers = { version = "1.0", default-features = false, features = ["bpe", "unigram", "normalizers", "convert", "regex"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
 
 # Storage
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 
 # CLI
 clap = { version = "4", features = ["derive"] }
@@ -94,7 +94,7 @@ anyhow = "1"
 # Desktop OS / portal integration
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 arboard = { version = "3.7", features = ["image-data", "wayland-data-control"] }
-zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
+zbus = { version = "6" }
 
 # Dev / testing
 tempfile = "3"

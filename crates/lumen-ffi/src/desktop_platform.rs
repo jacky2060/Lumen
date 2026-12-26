@@ -52,23 +52,26 @@ pub fn share_file(path: &Path) -> Result<(), String> {
     use std::collections::HashMap;
     use std::fs::File;
     use std::os::fd::AsFd;
-    use zbus::blocking::Connection;
-    use zbus::zvariant::{Fd, Value};
+    use zbus::wire::Fd;
+    use zbus::{Connection, Variant};
 
     let portal_res = (|| -> Result<(), String> {
         let file = File::open(path).map_err(|e| e.to_string())?;
-        let conn = Connection::session().map_err(|e| e.to_string())?;
-        let mut options: HashMap<&str, Value<'_>> = HashMap::new();
-        options.insert("ask", Value::from(true));
-        conn.call_method(
-            Some("org.freedesktop.portal.Desktop"),
-            "/org/freedesktop/portal/desktop",
-            Some("org.freedesktop.portal.OpenURI"),
-            "OpenFile",
-            &("", Fd::from(file.as_fd()), options),
-        )
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        zbus::block_on(async {
+            let conn = Connection::session().await.map_err(|e| e.to_string())?;
+            let mut options: HashMap<&str, Variant<'_>> = HashMap::new();
+            options.insert("ask", Variant::from(true));
+            conn.call_method(
+                Some("org.freedesktop.portal.Desktop"),
+                "/org/freedesktop/portal/desktop",
+                Some("org.freedesktop.portal.OpenURI"),
+                "OpenFile",
+                &("", Fd::from(file.as_fd()), options),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        })
     })();
     if portal_res.is_ok() {
         return Ok(());
@@ -108,10 +111,10 @@ pub fn share_files(paths: &[PathBuf]) -> Result<String, String> {
         many => {
             #[cfg(target_os = "linux")]
             {
-                use zbus::blocking::Connection;
+                use zbus::Connection;
                 let uris: Vec<String> = many.iter().map(|p| path_to_file_uri(p)).collect();
-                let show_res = (|| -> Result<(), String> {
-                    let conn = Connection::session().map_err(|e| e.to_string())?;
+                let show_res = zbus::block_on(async {
+                    let conn = Connection::session().await.map_err(|e| e.to_string())?;
                     conn.call_method(
                         Some("org.freedesktop.FileManager1"),
                         "/org/freedesktop/FileManager1",
@@ -119,9 +122,10 @@ pub fn share_files(paths: &[PathBuf]) -> Result<String, String> {
                         "ShowItems",
                         &(uris.as_slice(), ""),
                     )
+                    .await
                     .map(|_| ())
                     .map_err(|e| e.to_string())
-                })();
+                });
                 if show_res.is_ok() {
                     return Ok(format!("Revealed {} items in file manager", many.len()));
                 }

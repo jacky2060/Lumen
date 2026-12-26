@@ -1,6 +1,6 @@
 use image::DynamicImage;
-use jni::objects::{GlobalRef, JByteArray, JIntArray, JObject, JValue};
-use jni::{JNIEnv, JavaVM};
+use jni::objects::{Global, JByteArray, JIntArray, JObject, JValue};
+use jni::{jni_sig, jni_str, Env, EnvUnowned, JavaVM};
 use lumen_core::{LumenError, MediaMetadata, Result as LumenResult};
 use lumen_media::{set_media_hooks, MediaHooks};
 use std::path::{Path, PathBuf};
@@ -8,28 +8,18 @@ use std::sync::{Arc, OnceLock};
 
 struct AndroidHandle {
     vm: JavaVM,
-    activity: GlobalRef,
+    activity: Global<JObject<'static>>,
 }
 
 impl AndroidHandle {
     fn with_env<T>(
         &self,
-        f: impl FnOnce(&mut JNIEnv<'_>, &JObject<'_>) -> Result<T, String>,
+        f: impl FnOnce(&mut Env<'_>, &JObject<'_>) -> jni::errors::Result<T>,
     ) -> Result<T, String> {
-        let mut env = self
-            .vm
-            .attach_current_thread()
-            .map_err(|e| format!("JNI attach failed: {e}"))?;
-        let obj = self.activity.as_obj();
-        let res = f(&mut env, obj);
-        if env.exception_check().unwrap_or(false) {
-            let _ = env.exception_describe();
-            let _ = env.exception_clear();
-            if res.is_ok() {
-                return Err("Android Java exception occurred".into());
-            }
-        }
-        res
+        let act = self.activity.as_ref();
+        self.vm
+            .attach_current_thread(|env| f(env, act))
+            .map_err(|e| format!("JNI error: {e}"))
     }
 }
 
@@ -41,7 +31,7 @@ impl AndroidMediaHooks {
     fn decode_png_bytes(
         &self,
         method: &str,
-        args: impl FnOnce(&mut JNIEnv<'_>, &JObject<'_>) -> Result<Vec<u8>, String>,
+        args: impl FnOnce(&mut Env<'_>, &JObject<'_>) -> jni::errors::Result<Vec<u8>>,
     ) -> Option<LumenResult<DynamicImage>> {
         match self.handle.with_env(args) {
             Ok(bytes) if !bytes.is_empty() => Some(
@@ -67,24 +57,21 @@ impl MediaHooks for AndroidMediaHooks {
         let vals = self
             .handle
             .with_env(|env, act| {
-                let jpath = env.new_string(&p).map_err(|e| e.to_string())?;
+                let jpath = env.new_string(&p)?;
                 let obj = env
                     .call_method(
                         act,
-                        "probeVideo",
-                        "(Ljava/lang/String;)[I",
+                        jni_str!("probeVideo"),
+                        jni_sig!((java.lang.String) -> [int]),
                         &[JValue::Object(&jpath)],
-                    )
-                    .map_err(|e| e.to_string())?
-                    .l()
-                    .map_err(|e| e.to_string())?;
+                    )?
+                    .l()?;
                 if obj.is_null() {
                     return Ok(None);
                 }
-                let arr = JIntArray::from(obj);
+                let arr = JIntArray::cast_local(env, obj)?;
                 let mut buf = [0i32; 4];
-                env.get_int_array_region(&arr, 0, &mut buf)
-                    .map_err(|e| e.to_string())?;
+                arr.get_region(env, 0, &mut buf)?;
                 Ok(Some(buf))
             })
             .ok()
@@ -110,26 +97,24 @@ impl MediaHooks for AndroidMediaHooks {
     fn extract_video_poster(&self, path: &Path, max_edge: u32) -> Option<LumenResult<DynamicImage>> {
         let p = path.to_string_lossy().into_owned();
         self.decode_png_bytes("extractVideoFramePng", |env, act| {
-            let jpath = env.new_string(&p).map_err(|e| e.to_string())?;
+            let jpath = env.new_string(&p)?;
             let obj = env
                 .call_method(
                     act,
-                    "extractVideoFramePng",
-                    "(Ljava/lang/String;JI)[B",
+                    jni_str!("extractVideoFramePng"),
+                    jni_sig!((java.lang.String, long, int) -> [byte]),
                     &[
                         JValue::Object(&jpath),
                         JValue::Long(500_000),
                         JValue::Int(max_edge as i32),
                     ],
-                )
-                .map_err(|e| e.to_string())?
-                .l()
-                .map_err(|e| e.to_string())?;
+                )?
+                .l()?;
             if obj.is_null() {
                 return Ok(Vec::new());
             }
-            env.convert_byte_array(JByteArray::from(obj))
-                .map_err(|e| e.to_string())
+            let arr = JByteArray::cast_local(env, obj)?;
+            env.convert_byte_array(&arr)
         })
     }
 
@@ -154,26 +139,24 @@ impl MediaHooks for AndroidMediaHooks {
             attempts += 1;
             let p = path.to_string_lossy().into_owned();
             if let Some(Ok(img)) = self.decode_png_bytes("extractVideoFramePng", |env, act| {
-                let jpath = env.new_string(&p).map_err(|e| e.to_string())?;
+                let jpath = env.new_string(&p)?;
                 let obj = env
                     .call_method(
                         act,
-                        "extractVideoFramePng",
-                        "(Ljava/lang/String;JI)[B",
+                        jni_str!("extractVideoFramePng"),
+                        jni_sig!((java.lang.String, long, int) -> [byte]),
                         &[
                             JValue::Object(&jpath),
                             JValue::Long(t),
                             JValue::Int(max_edge as i32),
                         ],
-                    )
-                    .map_err(|e| e.to_string())?
-                    .l()
-                    .map_err(|e| e.to_string())?;
+                    )?
+                    .l()?;
                 if obj.is_null() {
                     return Ok(Vec::new());
                 }
-                env.convert_byte_array(JByteArray::from(obj))
-                    .map_err(|e| e.to_string())
+                let arr = JByteArray::cast_local(env, obj)?;
+                env.convert_byte_array(&arr)
             }) {
                 frames.push(img);
                 consecutive_misses = 0;
@@ -191,44 +174,40 @@ impl MediaHooks for AndroidMediaHooks {
     fn decode_image_fallback(&self, path: &Path) -> Option<LumenResult<DynamicImage>> {
         let p = path.to_string_lossy().into_owned();
         self.decode_png_bytes("decodeImageFallbackPng", |env, act| {
-            let jpath = env.new_string(&p).map_err(|e| e.to_string())?;
+            let jpath = env.new_string(&p)?;
             let obj = env
                 .call_method(
                     act,
-                    "decodeImageFallbackPng",
-                    "(Ljava/lang/String;)[B",
+                    jni_str!("decodeImageFallbackPng"),
+                    jni_sig!((java.lang.String) -> [byte]),
                     &[JValue::Object(&jpath)],
-                )
-                .map_err(|e| e.to_string())?
-                .l()
-                .map_err(|e| e.to_string())?;
+                )?
+                .l()?;
             if obj.is_null() {
                 return Ok(Vec::new());
             }
-            env.convert_byte_array(JByteArray::from(obj))
-                .map_err(|e| e.to_string())
+            let arr = JByteArray::cast_local(env, obj)?;
+            env.convert_byte_array(&arr)
         })
     }
 
     fn load_os_thumbnail(&self, path: &Path, max_edge: u32) -> Option<DynamicImage> {
         let p = path.to_string_lossy().into_owned();
         self.decode_png_bytes("loadOsThumbnailPng", |env, act| {
-            let jpath = env.new_string(&p).map_err(|e| e.to_string())?;
+            let jpath = env.new_string(&p)?;
             let obj = env
                 .call_method(
                     act,
-                    "loadOsThumbnailPng",
-                    "(Ljava/lang/String;I)[B",
+                    jni_str!("loadOsThumbnailPng"),
+                    jni_sig!((java.lang.String, int) -> [byte]),
                     &[JValue::Object(&jpath), JValue::Int(max_edge as i32)],
-                )
-                .map_err(|e| e.to_string())?
-                .l()
-                .map_err(|e| e.to_string())?;
+                )?
+                .l()?;
             if obj.is_null() {
                 return Ok(Vec::new());
             }
-            env.convert_byte_array(JByteArray::from(obj))
-                .map_err(|e| e.to_string())
+            let arr = JByteArray::cast_local(env, obj)?;
+            env.convert_byte_array(&arr)
         })
         .and_then(|r| r.ok())
     }
@@ -237,23 +216,22 @@ impl MediaHooks for AndroidMediaHooks {
 static REGISTERED: OnceLock<()> = OnceLock::new();
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_jacky2060_lumen_MainActivity_nativeInitHooks(
-    env: JNIEnv<'_>,
-    activity: JObject<'_>,
+pub extern "system" fn Java_io_github_jacky2060_lumen_MainActivity_nativeInitHooks<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    activity: JObject<'caller>,
 ) {
     if REGISTERED.get().is_some() {
         return;
     }
-    let Ok(vm) = env.get_java_vm() else {
-        return;
-    };
-    let Ok(global) = env.new_global_ref(activity) else {
-        return;
-    };
-    let handle = Arc::new(AndroidHandle {
-        vm,
-        activity: global,
+    let _ = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        let vm = env.get_java_vm()?;
+        let global = env.new_global_ref(activity)?;
+        let handle = Arc::new(AndroidHandle {
+            vm,
+            activity: global,
+        });
+        set_media_hooks(Arc::new(AndroidMediaHooks { handle }));
+        let _ = REGISTERED.set(());
+        Ok(())
     });
-    set_media_hooks(Arc::new(AndroidMediaHooks { handle }));
-    let _ = REGISTERED.set(());
 }

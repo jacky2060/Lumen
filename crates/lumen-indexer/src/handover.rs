@@ -1,4 +1,4 @@
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use lumen_core::{HandoverAuthMode, HandoverConfig, HandoverSinkMode};
 use lumen_ml_api::MlError;
 use serde::{Deserialize, Serialize};
