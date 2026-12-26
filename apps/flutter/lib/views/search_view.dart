@@ -1,10 +1,12 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../state/lumen_state.dart';
 import '../widgets/asset_grid.dart';
+import '../widgets/selection_action_bar.dart';
 
 class SearchView extends StatefulWidget {
   const SearchView({
@@ -41,12 +43,27 @@ class _SearchViewState extends State<SearchView> {
     final scheme = Theme.of(context).colorScheme;
     final pad = widget.isCompact ? 8.0 : 16.0;
 
+    final searchAssets = s.searchHits.map((h) => h.asset).toList();
     return Padding(
       padding: EdgeInsets.fromLTRB(pad, widget.isCompact ? 8 : 14, pad, 0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
+          if (s.isSelectionMode)
+            SelectionActionBar(
+              selectedCount: s.selectedAssetIds.length,
+              totalCount: searchAssets.length,
+              onClear: s.clearSelection,
+              onSelectAll: () => s.selectAllAssets(searchAssets),
+              onShare: () => s.shareSelected(searchAssets),
+              onDelete: () async {
+                if (await confirmTrashSelected(context, s.selectedAssetIds.length)) {
+                  await s.trashSelected(searchAssets);
+                }
+              },
+            )
+          else
+            Row(
             children: [
               IconButton(
                 tooltip: 'Back',
@@ -200,6 +217,11 @@ class _SearchViewState extends State<SearchView> {
                                         children: [
                                           AssetTileWidget(
                                             asset: h.asset,
+                                            selected: s.selectedAssetIds.contains(h.asset.id),
+                                            selectionMode: s.isSelectionMode,
+                                            onToggleSelect: () => s.toggleAssetSelection(h.asset.id),
+                                            onRangeSelect: () => s.selectAssetRange(assets, i),
+                                            onLongPressSelect: () => s.toggleAssetSelection(h.asset.id),
                                             onTap: () => s.openViewer(assets, i),
                                           ),
                                           if (h.channels.isNotEmpty)
@@ -233,8 +255,11 @@ class _SearchViewState extends State<SearchView> {
                                 itemBuilder: (context, i) {
                                   final h = s.searchHits[i];
                                   final assets = s.searchHits.map((x) => x.asset).toList();
+                                  final selected = s.selectedAssetIds.contains(h.asset.id);
                                   return ListTile(
                                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                    selected: selected,
+                                    selectedTileColor: scheme.primaryContainer.withValues(alpha: 0.45),
                                     tileColor: scheme.surfaceContainer,
                                     leading: ClipRRect(
                                       borderRadius: BorderRadius.circular(8),
@@ -248,18 +273,35 @@ class _SearchViewState extends State<SearchView> {
                                     ),
                                     title: Text(h.asset.filename, maxLines: 1, overflow: TextOverflow.ellipsis),
                                     subtitle: Text(h.asset.path, maxLines: 1, overflow: TextOverflow.ellipsis),
-                                    trailing: h.channels.isNotEmpty
-                                        ? Chip(
-                                            label: Text(
-                                              h.semanticScore != null
-                                                  ? '${h.channels} ${h.semanticScore!.toStringAsFixed(3)}'
-                                                  : h.channels,
-                                              style: const TextStyle(fontSize: 10),
-                                            ),
-                                            visualDensity: VisualDensity.compact,
+                                    trailing: s.isSelectionMode
+                                        ? Checkbox(
+                                            value: selected,
+                                            onChanged: (_) => s.toggleAssetSelection(h.asset.id),
                                           )
-                                        : null,
-                                    onTap: () => s.openViewer(assets, i),
+                                        : (h.channels.isNotEmpty
+                                            ? Chip(
+                                                label: Text(
+                                                  h.semanticScore != null
+                                                      ? '${h.channels} ${h.semanticScore!.toStringAsFixed(3)}'
+                                                      : h.channels,
+                                                  style: const TextStyle(fontSize: 10),
+                                                ),
+                                                visualDensity: VisualDensity.compact,
+                                              )
+                                            : null),
+                                    onLongPress: () => s.toggleAssetSelection(h.asset.id),
+                                    onTap: () {
+                                      final kb = HardwareKeyboard.instance;
+                                      if (kb.isShiftPressed) {
+                                        s.selectAssetRange(assets, i);
+                                      } else if (kb.isControlPressed ||
+                                          kb.isMetaPressed ||
+                                          s.isSelectionMode) {
+                                        s.toggleAssetSelection(h.asset.id);
+                                      } else {
+                                        s.openViewer(assets, i);
+                                      }
+                                    },
                                   );
                                 },
                               ),

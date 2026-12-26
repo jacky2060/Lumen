@@ -2,11 +2,13 @@ import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:lumen_app/services/platform_bridge.dart';
 import 'package:lumen_app/src/rust/api.dart' as rust;
 import 'package:lumen_app/state/lumen_state.dart';
 import 'package:lumen_app/theme/lumen_theme.dart';
 import 'package:lumen_app/views/viewer_gestures.dart';
 import 'package:lumen_app/widgets/asset_grid.dart';
+import 'package:lumen_app/widgets/selection_action_bar.dart';
 import 'package:lumen_app/widgets/video_player_surface.dart';
 
 void main() {
@@ -328,5 +330,103 @@ void main() {
       ),
       isFalse,
     );
+  });
+
+  test('computeMaxGridColumns and computeZoomedColumnCount clamp properly', () {
+    expect(computeMaxGridColumns(390, isCompact: true), 6);
+    expect(computeMaxGridColumns(520, isCompact: false), 7);
+    expect(computeMaxGridColumns(1200, isCompact: false), 12);
+    expect(computeMaxGridColumns(100, isCompact: false), 2);
+
+    expect(
+      computeZoomedColumnCount(startCols: 4, scale: 2.0, minCols: 2, maxCols: 6),
+      2,
+    );
+    expect(
+      computeZoomedColumnCount(startCols: 4, scale: 0.5, minCols: 2, maxCols: 6),
+      6,
+    );
+    expect(
+      computeZoomedColumnCount(startCols: 4, scale: 1.0, minCols: 2, maxCols: 6),
+      4,
+    );
+    expect(
+      computeZoomedColumnCount(startCols: 4, scale: 0.0, minCols: 2, maxCols: 6),
+      4,
+    );
+  });
+
+  test('LumenState multi-selection toggle, range, all, clear, and back', () {
+    rust.FrbAsset mk(int id) => rust.FrbAsset(
+          id: id,
+          path: '/tmp/$id.jpg',
+          filename: '$id.jpg',
+          isVideo: false,
+          mimeType: 'image/jpeg',
+          sizeBytes: BigInt.from(100),
+          mtimeMs: 0,
+          dateKey: '2026-12-26',
+          sha256: '',
+          isFavorite: false,
+          isCorrupt: false,
+          thumbPath: '',
+        );
+
+    final state = LumenState(platform: PlatformBridge());
+    final assets = [mk(10), mk(20), mk(30), mk(40), mk(50)];
+
+    expect(state.isSelectionMode, isFalse);
+    state.toggleAssetSelection(20);
+    expect(state.isSelectionMode, isTrue);
+    expect(state.selectedAssetIds, {20});
+
+    // Forward Shift-range from anchor 20 to index 3 (40)
+    state.selectAssetRange(assets, 3);
+    expect(state.selectedAssetIds, {20, 30, 40});
+
+    // Reverse Shift-range from anchor 20 to index 0 (10)
+    state.selectAssetRange(assets, 0);
+    expect(state.selectedAssetIds, {10, 20, 30, 40});
+
+    // Select all and clear via handleBack
+    state.selectAllAssets(assets);
+    expect(state.selectedAssetIds, {10, 20, 30, 40, 50});
+    expect(state.handleBack(), isTrue);
+    expect(state.isSelectionMode, isFalse);
+  });
+
+  testWidgets('SelectionActionBar renders count and fires actions', (tester) async {
+    var cleared = false;
+    var selectAll = false;
+    var shared = false;
+    var deleted = false;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SelectionActionBar(
+            selectedCount: 3,
+            totalCount: 10,
+            onClear: () => cleared = true,
+            onSelectAll: () => selectAll = true,
+            onShare: () => shared = true,
+            onDelete: () => deleted = true,
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('3 selected'), findsOneWidget);
+    expect(find.text('All'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Clear selection (Esc)'));
+    await tester.tap(find.text('All'));
+    await tester.tap(find.byTooltip('Share selected'));
+    await tester.tap(find.byTooltip('Move selected to Trash (Delete)'));
+
+    expect(cleared, isTrue);
+    expect(selectAll, isTrue);
+    expect(shared, isTrue);
+    expect(deleted, isTrue);
   });
 }

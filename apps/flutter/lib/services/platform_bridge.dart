@@ -124,7 +124,9 @@ class PlatformBridge {
       final viaRust = await rust.desktopPickFolder();
       if (viaRust != null) return viaRust;
     }
-    return FilePicker.platform.getDirectoryPath(dialogTitle: 'Select Media Folder');
+    // Lumen indexes filesystem paths (not content:// URIs), so keep getDirectoryPath until SAF support exists.
+    // ignore: deprecated_member_use
+    return FilePicker.getDirectoryPath(dialogTitle: 'Select Media Folder');
   }
 
   Future<void> copyImageToClipboard(String path) async {
@@ -136,10 +138,18 @@ class PlatformBridge {
   }
 
   Future<void> shareFile(String path) async {
+    await shareFiles([path]);
+  }
+
+  Future<String?> shareFiles(List<String> paths) async {
+    if (paths.isEmpty) return null;
     if (Platform.isAndroid) {
-      await SharePlus.instance.share(ShareParams(files: [XFile(path)]));
+      await SharePlus.instance.share(
+        ShareParams(files: paths.map(XFile.new).toList()),
+      );
+      return null;
     } else {
-      await rust.desktopShareFile(path: path);
+      return rust.desktopShareFiles(paths: paths);
     }
   }
 
@@ -166,6 +176,20 @@ class PlatformBridge {
     } else {
       await rust.desktopTrashFile(path: path);
       return true;
+    }
+  }
+
+  Future<List<String>> moveManyToTrash(List<String> paths) async {
+    if (paths.isEmpty) return const [];
+    if (Platform.isAndroid) {
+      final trashed = await _channel.invokeListMethod<String>(
+        'moveManyToTrash',
+        {'paths': paths},
+      );
+      return trashed ?? const [];
+    } else {
+      await rust.desktopTrashFiles(paths: paths);
+      return paths;
     }
   }
 }

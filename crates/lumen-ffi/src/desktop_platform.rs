@@ -81,6 +81,74 @@ pub fn share_file(path: &Path) -> Result<(), String> {
     open_external(path)
 }
 
+#[cfg(target_os = "linux")]
+fn path_to_file_uri(path: &Path) -> String {
+    use std::fmt::Write as _;
+    use std::os::unix::ffi::OsStrExt;
+    let mut out = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        let safe = b.is_ascii_alphanumeric()
+            || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~');
+        if safe {
+            out.push(b as char);
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+pub fn share_files(paths: &[PathBuf]) -> Result<String, String> {
+    match paths {
+        [] => Err("No files selected".into()),
+        [single] => {
+            share_file(single)?;
+            Ok("Opened share dialog".into())
+        }
+        many => {
+            #[cfg(target_os = "linux")]
+            {
+                use zbus::blocking::Connection;
+                let uris: Vec<String> = many.iter().map(|p| path_to_file_uri(p)).collect();
+                let show_res = (|| -> Result<(), String> {
+                    let conn = Connection::session().map_err(|e| e.to_string())?;
+                    conn.call_method(
+                        Some("org.freedesktop.FileManager1"),
+                        "/org/freedesktop/FileManager1",
+                        Some("org.freedesktop.FileManager1"),
+                        "ShowItems",
+                        &(uris.as_slice(), ""),
+                    )
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+                })();
+                if show_res.is_ok() {
+                    return Ok(format!("Revealed {} items in file manager", many.len()));
+                }
+                // Fallback: copy file URI list to clipboard so the user can paste them directly.
+                let uri_text = uris.join("\n");
+                let mut guard = CLIPBOARD.lock();
+                if guard.is_none() {
+                    *guard = Clipboard::new().ok();
+                }
+                if let Some(cb) = guard.as_mut()
+                    && cb.set_text(uri_text).is_ok()
+                {
+                    return Ok(format!("Copied {} file URIs to clipboard", many.len()));
+                }
+                Err(show_res
+                    .err()
+                    .unwrap_or_else(|| "Could not share multiple files on desktop".into()))
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = many;
+                Err("Multi-file share is not supported on this platform".into())
+            }
+        }
+    }
+}
+
 pub fn open_external(path: &Path) -> Result<(), String> {
     std::process::Command::new("xdg-open")
         .arg(path)
@@ -91,4 +159,8 @@ pub fn open_external(path: &Path) -> Result<(), String> {
 
 pub fn trash_file(path: &Path) -> Result<(), String> {
     lumen_media::trash_file(path).map_err(|e| e.to_string())
+}
+
+pub fn trash_files(paths: &[PathBuf]) -> Result<(), String> {
+    lumen_media::trash_files(paths).map_err(|e| e.to_string())
 }

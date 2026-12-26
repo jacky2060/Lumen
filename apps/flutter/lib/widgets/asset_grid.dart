@@ -1,5 +1,8 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../src/rust/api.dart' as rust;
@@ -101,6 +104,23 @@ int computeGridCrossAxisCount(double width, {required int density, required bool
   return raw < minCols ? minCols : raw;
 }
 
+int computeMaxGridColumns(double width, {required bool isCompact}) {
+  if (isCompact) return 6;
+  return (width / 72.0).floor().clamp(2, 12);
+}
+
+int computeZoomedColumnCount({
+  required int startCols,
+  required double scale,
+  required int minCols,
+  required int maxCols,
+}) {
+  if (scale <= 0 || scale.isNaN || scale.isInfinite) {
+    return startCols.clamp(minCols, maxCols);
+  }
+  return (startCols / scale).round().clamp(minCols, maxCols);
+}
+
 class AssetGrid extends StatefulWidget {
   const AssetGrid({
     super.key,
@@ -112,6 +132,15 @@ class AssetGrid extends StatefulWidget {
     required this.onTapAsset,
     required this.onRequestThumbs,
     this.bottomPadding = 16,
+    this.columnCount,
+    this.onColumnCountChanged,
+    this.minColumns = 2,
+    this.maxColumns,
+    this.selectedIds = const {},
+    this.selectionMode = false,
+    this.onToggleSelect,
+    this.onRangeSelect,
+    this.onLongPressSelect,
   });
 
   final List<rust.FrbAsset> assets;
@@ -122,6 +151,15 @@ class AssetGrid extends StatefulWidget {
   final void Function(List<rust.FrbAsset> list, int index) onTapAsset;
   final void Function(List<rust.FrbAsset> visible) onRequestThumbs;
   final double bottomPadding;
+  final int? columnCount;
+  final ValueChanged<int>? onColumnCountChanged;
+  final int minColumns;
+  final int? maxColumns;
+  final Set<int> selectedIds;
+  final bool selectionMode;
+  final void Function(rust.FrbAsset asset, int index)? onToggleSelect;
+  final void Function(rust.FrbAsset asset, int index)? onRangeSelect;
+  final void Function(rust.FrbAsset asset, int index)? onLongPressSelect;
 
   @override
   State<AssetGrid> createState() => _AssetGridState();
@@ -136,6 +174,40 @@ class _AssetGridState extends State<AssetGrid> {
   int? _cachedLastId;
   String _cachedFirstDate = '';
   String _cachedLastDate = '';
+
+  final Map<int, Offset> _activePointers = {};
+  double? _pinchStartSpan;
+  int? _pinchStartCols;
+  bool _isPinching = false;
+  int? _zoomBadgeCols;
+  Timer? _zoomBadgeTimer;
+
+  @override
+  void dispose() {
+    _zoomBadgeTimer?.cancel();
+    super.dispose();
+  }
+
+  void _showZoomBadge(int cols) {
+    _zoomBadgeTimer?.cancel();
+    if (_zoomBadgeCols != cols) {
+      setState(() => _zoomBadgeCols = cols);
+    }
+    _zoomBadgeTimer = Timer(const Duration(milliseconds: 700), () {
+      if (mounted) {
+        setState(() => _zoomBadgeCols = null);
+      }
+    });
+  }
+
+  void _applyZoomCols(int currentCols, int nextCols, {required bool haptic}) {
+    if (nextCols == currentCols) return;
+    if (haptic && widget.isCompact) {
+      unawaited(HapticFeedback.selectionClick());
+    }
+    widget.onColumnCountChanged?.call(nextCols);
+    _showZoomBadge(nextCols);
+  }
 
   void _ensureSections() {
     final assets = widget.assets;
@@ -168,24 +240,41 @@ class _AssetGridState extends State<AssetGrid> {
     _offsets = offsets;
   }
 
+  double? _currentTwoFingerSpan() {
+    if (_activePointers.length < 2) return null;
+    final it = _activePointers.values.iterator;
+    it.moveNext();
+    final p1 = it.current;
+    it.moveNext();
+    final p2 = it.current;
+    return (p1 - p2).distance;
+  }
+
   @override
   Widget build(BuildContext context) {
     _ensureSections();
     final sections = _sections;
     final offsets = _offsets;
     final gap = widget.isCompact ? 3.0 : 6.0;
+    final canZoom = widget.onColumnCountChanged != null;
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final cols = computeGridCrossAxisCount(
-          constraints.maxWidth,
-          density: widget.density,
-          isCompact: widget.isCompact,
-        );
+        final maxCols = widget.maxColumns ??
+            computeMaxGridColumns(constraints.maxWidth, isCompact: widget.isCompact);
+        final minCols = widget.minColumns.clamp(1, maxCols);
+        final cols = widget.columnCount != null
+            ? widget.columnCount!.clamp(minCols, maxCols)
+            : computeGridCrossAxisCount(
+                constraints.maxWidth,
+                density: widget.density,
+                isCompact: widget.isCompact,
+              );
         final scheme = Theme.of(context).colorScheme;
 
-        return CustomScrollView(
+        final scrollView = CustomScrollView(
           key: PageStorageKey<String>(widget.storageKey),
+          physics: _isPinching ? const NeverScrollableScrollPhysics() : null,
           slivers: [
             for (var si = 0; si < sections.length; si++) ...[
               if (sections[si].majorTitle != null)
@@ -244,9 +333,21 @@ class _AssetGridState extends State<AssetGrid> {
                     if (item.thumbPath.isEmpty) {
                       widget.onRequestThumbs([item]);
                     }
+                    final selected = widget.selectedIds.contains(item.id);
                     return AssetTileWidget(
                       asset: item,
+                      selected: selected,
+                      selectionMode: widget.selectionMode,
                       onTap: () => widget.onTapAsset(widget.assets, flatIdx),
+                      onToggleSelect: widget.onToggleSelect != null
+                          ? () => widget.onToggleSelect!(item, flatIdx)
+                          : null,
+                      onRangeSelect: widget.onRangeSelect != null
+                          ? () => widget.onRangeSelect!(item, flatIdx)
+                          : null,
+                      onLongPressSelect: widget.onLongPressSelect != null
+                          ? () => widget.onLongPressSelect!(item, flatIdx)
+                          : null,
                     );
                   },
                   childCount: sections[si].items.length,
@@ -254,6 +355,102 @@ class _AssetGridState extends State<AssetGrid> {
               ),
             ],
             SliverToBoxAdapter(child: SizedBox(height: widget.bottomPadding)),
+          ],
+        );
+
+        if (!canZoom) return scrollView;
+
+        return Stack(
+          children: [
+            Listener(
+              onPointerDown: (e) {
+                _activePointers[e.pointer] = e.localPosition;
+                if (_activePointers.length >= 2 && !_isPinching) {
+                  _pinchStartSpan = _currentTwoFingerSpan();
+                  _pinchStartCols = cols;
+                  setState(() => _isPinching = true);
+                }
+              },
+              onPointerMove: (e) {
+                if (!_activePointers.containsKey(e.pointer)) return;
+                _activePointers[e.pointer] = e.localPosition;
+                if (!_isPinching || _activePointers.length < 2) return;
+                final startSpan = _pinchStartSpan;
+                final startCols = _pinchStartCols;
+                final curSpan = _currentTwoFingerSpan();
+                if (startSpan == null ||
+                    startCols == null ||
+                    curSpan == null ||
+                    startSpan < 24.0) {
+                  return;
+                }
+                final nextCols = computeZoomedColumnCount(
+                  startCols: startCols,
+                  scale: curSpan / startSpan,
+                  minCols: minCols,
+                  maxCols: maxCols,
+                );
+                _applyZoomCols(cols, nextCols, haptic: true);
+              },
+              onPointerUp: (e) {
+                _activePointers.remove(e.pointer);
+                if (_isPinching && _activePointers.length < 2) {
+                  _pinchStartSpan = null;
+                  _pinchStartCols = null;
+                  setState(() => _isPinching = false);
+                }
+              },
+              onPointerCancel: (e) {
+                _activePointers.remove(e.pointer);
+                if (_isPinching && _activePointers.length < 2) {
+                  _pinchStartSpan = null;
+                  _pinchStartCols = null;
+                  setState(() => _isPinching = false);
+                }
+              },
+              onPointerSignal: (event) {
+                if (event is PointerScrollEvent &&
+                    HardwareKeyboard.instance.isControlPressed) {
+                  GestureBinding.instance.pointerSignalResolver.register(
+                    event,
+                    (resolved) {
+                      final scroll = resolved as PointerScrollEvent;
+                      if (scroll.scrollDelta.dy == 0) return;
+                      final delta = scroll.scrollDelta.dy < 0 ? -1 : 1;
+                      final nextCols = (cols + delta).clamp(minCols, maxCols);
+                      _applyZoomCols(cols, nextCols, haptic: false);
+                    },
+                  );
+                }
+              },
+              child: scrollView,
+            ),
+            IgnorePointer(
+              child: AnimatedOpacity(
+                duration: const Duration(milliseconds: 160),
+                opacity: _zoomBadgeCols != null ? 1.0 : 0.0,
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: scheme.inverseSurface.withValues(alpha: 0.9),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        '${_zoomBadgeCols ?? cols} cols',
+                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                              color: scheme.onInverseSurface,
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
           ],
         );
       },
@@ -265,84 +462,175 @@ bool isGifAsset(rust.FrbAsset asset) =>
     asset.mimeType.toLowerCase() == 'image/gif' ||
     asset.filename.toLowerCase().endsWith('.gif');
 
-class AssetTileWidget extends StatelessWidget {
+class AssetTileWidget extends StatefulWidget {
   const AssetTileWidget({
     super.key,
     required this.asset,
     required this.onTap,
+    this.selected = false,
+    this.selectionMode = false,
+    this.onToggleSelect,
+    this.onRangeSelect,
+    this.onLongPressSelect,
   });
 
   final rust.FrbAsset asset;
   final VoidCallback onTap;
+  final bool selected;
+  final bool selectionMode;
+  final VoidCallback? onToggleSelect;
+  final VoidCallback? onRangeSelect;
+  final VoidCallback? onLongPressSelect;
+
+  @override
+  State<AssetTileWidget> createState() => _AssetTileWidgetState();
+}
+
+class _AssetTileWidgetState extends State<AssetTileWidget> {
+  bool _hovered = false;
+
+  void _handleTap() {
+    final kb = HardwareKeyboard.instance;
+    if (kb.isShiftPressed && widget.onRangeSelect != null) {
+      widget.onRangeSelect!();
+      return;
+    }
+    if ((kb.isControlPressed || kb.isMetaPressed) && widget.onToggleSelect != null) {
+      widget.onToggleSelect!();
+      return;
+    }
+    if (widget.selectionMode && widget.onToggleSelect != null) {
+      widget.onToggleSelect!();
+      return;
+    }
+    widget.onTap();
+  }
+
+  void _handleLongPress() {
+    if (widget.onLongPressSelect == null) return;
+    unawaited(HapticFeedback.mediumImpact());
+    widget.onLongPressSelect!();
+  }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final asset = widget.asset;
     final hasThumb = asset.thumbPath.isNotEmpty;
+    final selectable = widget.onToggleSelect != null || widget.onLongPressSelect != null;
+    final showCheckbox = selectable && (widget.selected || widget.selectionMode || _hovered);
 
-    return GestureDetector(
-      onTap: onTap,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(6),
-        child: Container(
-          color: scheme.surfaceContainerHigh,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              if (hasThumb)
-                Image.file(
-                  File(asset.thumbPath),
-                  fit: BoxFit.cover,
-                  cacheWidth: 256,
-                  gaplessPlayback: true,
-                  errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                ),
-              if (asset.isVideo)
-                Positioned(
-                  right: 6,
-                  bottom: 6,
-                  child: Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.62),
-                      shape: BoxShape.circle,
+    return MouseRegion(
+      onEnter: selectable ? (_) => setState(() => _hovered = true) : null,
+      onExit: selectable ? (_) => setState(() => _hovered = false) : null,
+      child: GestureDetector(
+        onTap: _handleTap,
+        onLongPress: widget.onLongPressSelect != null ? _handleLongPress : null,
+        child: AnimatedScale(
+          duration: const Duration(milliseconds: 120),
+          scale: widget.selected ? 0.90 : 1.0,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: Container(
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHigh,
+                border: widget.selected
+                    ? Border.all(color: scheme.primary, width: 2.5)
+                    : null,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (hasThumb)
+                    Image.file(
+                      File(asset.thumbPath),
+                      fit: BoxFit.cover,
+                      cacheWidth: 256,
+                      gaplessPlayback: true,
+                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
                     ),
-                    child: const Icon(Icons.play_arrow_rounded, size: 16, color: Colors.white),
-                  ),
-                ),
-              if (!asset.isVideo && isGifAsset(asset))
-                Positioned(
-                  right: 6,
-                  bottom: 6,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.68),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: const Text(
-                      'GIF',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 9,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.5,
+                  if (widget.selected)
+                    Container(color: scheme.primary.withValues(alpha: 0.18)),
+                  if (asset.isVideo)
+                    Positioned(
+                      right: 6,
+                      bottom: 6,
+                      child: Container(
+                        padding: const EdgeInsets.all(4),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.62),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(Icons.play_arrow_rounded, size: 16, color: Colors.white),
                       ),
                     ),
-                  ),
-                ),
-              if (asset.isFavorite)
-                const Positioned(
-                  left: 6,
-                  top: 6,
-                  child: Icon(
-                    Icons.favorite_rounded,
-                    size: 16,
-                    color: Color(0xFFFF8A9A),
-                    shadows: [Shadow(color: Colors.black54, blurRadius: 4)],
-                  ),
-                ),
-            ],
+                  if (!asset.isVideo && isGifAsset(asset))
+                    Positioned(
+                      right: 6,
+                      bottom: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.68),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: const Text(
+                          'GIF',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 9,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.5,
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (asset.isFavorite)
+                    Positioned(
+                      left: showCheckbox ? null : 6,
+                      right: showCheckbox ? 6 : null,
+                      top: 6,
+                      child: const Icon(
+                        Icons.favorite_rounded,
+                        size: 16,
+                        color: Color(0xFFFF8A9A),
+                        shadows: [Shadow(color: Colors.black54, blurRadius: 4)],
+                      ),
+                    ),
+                  if (showCheckbox)
+                    Positioned(
+                      left: 5,
+                      top: 5,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: widget.onToggleSelect ?? widget.onLongPressSelect,
+                        child: Container(
+                          width: 24,
+                          height: 24,
+                          decoration: BoxDecoration(
+                            color: widget.selected
+                                ? scheme.primary
+                                : Colors.black.withValues(alpha: 0.42),
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: widget.selected ? scheme.primary : Colors.white,
+                              width: 1.8,
+                            ),
+                          ),
+                          child: widget.selected
+                              ? Icon(
+                                  Icons.check_rounded,
+                                  size: 15,
+                                  color: scheme.onPrimary,
+                                )
+                              : null,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
           ),
         ),
       ),

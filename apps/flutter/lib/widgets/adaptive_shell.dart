@@ -99,7 +99,7 @@ class AdaptiveShell extends StatelessWidget {
                 ),
 
                 // Compact floating bottom pill + detached circular Search FAB
-                if (isCompact && !s.viewerOpen)
+                if (isCompact && !s.viewerOpen && !s.isSelectionMode)
                   Positioned(
                     left: 0,
                     right: 0,

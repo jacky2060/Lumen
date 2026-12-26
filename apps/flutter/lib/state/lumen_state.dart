@@ -97,10 +97,16 @@ class LumenState extends ChangeNotifier {
   int timelineFilter = 0; // 0=All, 1=Fav, 2=Photos, 3=Videos
   int timelineGroupMode = 0; // 0=Day, 1=Month, 2=Flat
   bool timelineGridMode = true;
-  int timelineGridDensity = 1; // 0=S, 1=M, 2=L
+  int timelineCompactCols = 4; // 2..6
+  int? timelineDesktopCols; // null = auto M-equivalent until user zooms/steps
   int timelineLimit = 500;
   List<rust.FrbAsset> timelineAssets = [];
   final Map<int, int> _timelineIndexById = {};
+
+  // Multi-selection (shared across grids, cleared on navigation/filter changes)
+  final Set<int> selectedAssetIds = {};
+  int? _selectionAnchorId;
+  bool get isSelectionMode => selectedAssetIds.isNotEmpty;
 
   // Search
   String searchQuery = '';
@@ -147,6 +153,8 @@ class LumenState extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       useDynamicColor = prefs.getBool('use_dynamic_color') ?? true;
+      timelineCompactCols = (prefs.getInt('timeline_cols_compact') ?? 4).clamp(2, 6);
+      timelineDesktopCols = prefs.getInt('timeline_cols_desktop')?.clamp(2, 12);
 
       final paths = await platform.getAppPaths();
       final snap = await rust.initService(
@@ -535,11 +543,13 @@ class LumenState extends ChangeNotifier {
   }
 
   void setPeopleMode(PeopleMode mode) {
+    clearSelection(notify: false);
     peopleMode = mode;
     notifyListeners();
   }
 
   void setCategoriesMode(CategoriesMode mode, {bool? isAlbum}) {
+    clearSelection(notify: false);
     if (isAlbum != null) collectionIsAlbum = isAlbum;
     categoriesMode = mode;
     activeTab = (mode == CategoriesMode.albumsGrid ||
@@ -631,6 +641,7 @@ class LumenState extends ChangeNotifier {
   // ---- Navigation & Back ----
 
   void navigate(LumenTab tab, {bool resetTimelineFilter = true}) {
+    clearSelection(notify: false);
     if (resetTimelineFilter && tab == LumenTab.timeline && timelineFilter == 1) {
       timelineFilter = 0;
       unawaited(refreshTimeline());
@@ -652,6 +663,10 @@ class LumenState extends ChangeNotifier {
   bool handleBack() {
     if (viewerOpen) {
       closeViewer();
+      return true;
+    }
+    if (isSelectionMode) {
+      clearSelection();
       return true;
     }
     if (activeTab == LumenTab.people && peopleMode != PeopleMode.grid) {
@@ -689,6 +704,7 @@ class LumenState extends ChangeNotifier {
   // ---- Timeline actions ----
 
   Future<void> setTimelineFilter(int filter) async {
+    clearSelection(notify: false);
     timelineFilter = filter;
     await refreshTimeline();
   }
@@ -703,9 +719,118 @@ class LumenState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setTimelineGridDensity(int d) {
-    timelineGridDensity = d;
+  Future<void> setTimelineColumnCount(
+    int cols, {
+    required bool isCompact,
+    int minCols = 2,
+    int maxCols = 12,
+  }) async {
+    final clamped = cols.clamp(minCols, maxCols);
+    if (isCompact) {
+      if (timelineCompactCols == clamped) return;
+      timelineCompactCols = clamped;
+    } else {
+      if (timelineDesktopCols == clamped) return;
+      timelineDesktopCols = clamped;
+    }
     notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(
+      isCompact ? 'timeline_cols_compact' : 'timeline_cols_desktop',
+      clamped,
+    );
+  }
+
+  // ---- Multi-selection ----
+
+  void toggleAssetSelection(int assetId, {bool setAnchor = true}) {
+    if (!selectedAssetIds.remove(assetId)) {
+      selectedAssetIds.add(assetId);
+    }
+    if (setAnchor) {
+      _selectionAnchorId = assetId;
+    }
+    if (selectedAssetIds.isEmpty) {
+      _selectionAnchorId = null;
+    }
+    notifyListeners();
+  }
+
+  void selectAssetRange(List<rust.FrbAsset> list, int targetIndex) {
+    if (list.isEmpty || targetIndex < 0 || targetIndex >= list.length) return;
+    final anchorId = _selectionAnchorId;
+    final anchorIdx = anchorId == null
+        ? targetIndex
+        : list.indexWhere((a) => a.id == anchorId);
+    if (anchorIdx < 0) {
+      toggleAssetSelection(list[targetIndex].id);
+      return;
+    }
+    final start = anchorIdx < targetIndex ? anchorIdx : targetIndex;
+    final end = anchorIdx > targetIndex ? anchorIdx : targetIndex;
+    for (var i = start; i <= end; i++) {
+      selectedAssetIds.add(list[i].id);
+    }
+    notifyListeners();
+  }
+
+  void selectAllAssets(List<rust.FrbAsset> list) {
+    if (list.isEmpty) return;
+    for (final a in list) {
+      selectedAssetIds.add(a.id);
+    }
+    _selectionAnchorId ??= list.first.id;
+    notifyListeners();
+  }
+
+  void clearSelection({bool notify = true}) {
+    if (selectedAssetIds.isEmpty && _selectionAnchorId == null) return;
+    selectedAssetIds.clear();
+    _selectionAnchorId = null;
+    if (notify) notifyListeners();
+  }
+
+  Future<void> shareSelected(List<rust.FrbAsset> list) async {
+    final paths = list
+        .where((a) => selectedAssetIds.contains(a.id))
+        .map((a) => a.path)
+        .toList();
+    if (paths.isEmpty) return;
+    try {
+      final msg = await platform.shareFiles(paths);
+      if (msg != null && msg.isNotEmpty) {
+        toastText = msg;
+        notifyListeners();
+      }
+    } catch (e) {
+      errorBanner = 'Share failed: $e';
+      notifyListeners();
+    }
+  }
+
+  Future<void> trashSelected(List<rust.FrbAsset> list) async {
+    final paths = list
+        .where((a) => selectedAssetIds.contains(a.id))
+        .map((a) => a.path)
+        .toList();
+    if (paths.isEmpty) return;
+    try {
+      final confirmed = await platform.moveManyToTrash(paths);
+      if (confirmed.isEmpty) {
+        toastText = 'Trash canceled';
+        notifyListeners();
+        return;
+      }
+      await rust.removeAssetRecords(paths: confirmed);
+      clearSelection(notify: false);
+      toastText = confirmed.length == 1
+          ? 'Moved 1 item to Trash'
+          : 'Moved ${confirmed.length} items to Trash';
+      await refreshAll();
+    } catch (e) {
+      errorBanner = 'Trash error: $e';
+      notifyListeners();
+    }
   }
 
   Future<void> loadMoreTimeline() async {
@@ -744,6 +869,7 @@ class LumenState extends ChangeNotifier {
   }
 
   void clearSearch() {
+    clearSelection(notify: false);
     ++_searchGen;
     searchQuery = '';
     searchHits = [];
@@ -872,6 +998,7 @@ class LumenState extends ChangeNotifier {
   // ---- People / Categories / Albums / Duplicates ----
 
   Future<void> openPerson(rust.FrbPerson p) async {
+    clearSelection(notify: false);
     activePerson = p;
     peopleMode = PeopleMode.detail;
     personAssets = await rust.listPersonAssets(personId: p.id);
@@ -881,6 +1008,7 @@ class LumenState extends ChangeNotifier {
   }
 
   Future<void> openCategory(rust.FrbCategory c) async {
+    clearSelection(notify: false);
     collectionIsAlbum = false;
     activeCollectionId = c.id;
     activeCollectionName = c.name;
@@ -892,6 +1020,7 @@ class LumenState extends ChangeNotifier {
   }
 
   Future<void> openAlbum(rust.FrbAlbum a) async {
+    clearSelection(notify: false);
     collectionIsAlbum = true;
     activeCollectionId = a.dirPath;
     activeCollectionName = a.name;

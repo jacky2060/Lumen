@@ -67,6 +67,9 @@ Future<bool> toggleFavorite({required PlatformInt64 assetId}) =>
 Future<void> removeAssetRecord({required String path}) =>
     RustLib.instance.api.crateApiRemoveAssetRecord(path: path);
 
+Future<void> removeAssetRecords({required List<String> paths}) =>
+    RustLib.instance.api.crateApiRemoveAssetRecords(paths: paths);
+
 Future<FrbSearchResponse> searchHybrid({
   required String query,
   required bool favoritesOnly,
@@ -220,11 +223,17 @@ Future<void> desktopCopyImage({required String path}) =>
 Future<void> desktopShareFile({required String path}) =>
     RustLib.instance.api.crateApiDesktopShareFile(path: path);
 
+Future<String> desktopShareFiles({required List<String> paths}) =>
+    RustLib.instance.api.crateApiDesktopShareFiles(paths: paths);
+
 Future<void> desktopOpenExternal({required String path}) =>
     RustLib.instance.api.crateApiDesktopOpenExternal(path: path);
 
 Future<void> desktopTrashFile({required String path}) =>
     RustLib.instance.api.crateApiDesktopTrashFile(path: path);
+
+Future<void> desktopTrashFiles({required List<String> paths}) =>
+    RustLib.instance.api.crateApiDesktopTrashFiles(paths: paths);
 
 class FrbAlbum {
   final String dirPath;

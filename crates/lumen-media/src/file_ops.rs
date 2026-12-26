@@ -119,6 +119,29 @@ pub fn trash_file(path: &Path) -> Result<()> {
     }
 }
 
+/// Moves multiple files to the OS Trash in a single operation on desktop.
+pub fn trash_files(paths: &[PathBuf]) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        trash::delete_all(paths).map_err(|e| LumenError::Trash {
+            path: paths[0].clone(),
+            message: e.to_string(),
+        })
+    }
+    #[cfg(target_os = "android")]
+    {
+        Err(LumenError::Trash {
+            path: paths[0].clone(),
+            message:
+                "Direct trash_files is unavailable on Android; use PlatformBridge::moveManyToTrash"
+                    .into(),
+        })
+    }
+}
+
 fn preserve_times(target: &Path, src_meta: &fs::Metadata) -> Result<()> {
     let mut times = FileTimes::new();
     if let Ok(mtime) = src_meta.modified() {

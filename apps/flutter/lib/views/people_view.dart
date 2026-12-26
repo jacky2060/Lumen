@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../src/rust/api.dart' as rust;
 import '../state/lumen_state.dart';
 import '../widgets/asset_grid.dart';
+import '../widgets/selection_action_bar.dart';
 
 class PeopleView extends StatelessWidget {
   const PeopleView({
@@ -75,38 +76,52 @@ class PeopleView extends StatelessWidget {
         padding: EdgeInsets.fromLTRB(pad, 10, pad, 0),
         child: Column(
           children: [
-            Row(
-              children: [
-                IconButton(
-                  tooltip: 'Back to People',
-                  icon: const Icon(Icons.arrow_back_rounded),
-                  onPressed: () => s.setPeopleMode(PeopleMode.grid),
-                ),
-                Expanded(
-                  child: Text(
-                    p.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600),
+            if (s.isSelectionMode)
+              SelectionActionBar(
+                selectedCount: s.selectedAssetIds.length,
+                totalCount: s.personAssets.length,
+                onClear: s.clearSelection,
+                onSelectAll: () => s.selectAllAssets(s.personAssets),
+                onShare: () => s.shareSelected(s.personAssets),
+                onDelete: () async {
+                  if (await confirmTrashSelected(context, s.selectedAssetIds.length)) {
+                    await s.trashSelected(s.personAssets);
+                  }
+                },
+              )
+            else
+              Row(
+                children: [
+                  IconButton(
+                    tooltip: 'Back to People',
+                    icon: const Icon(Icons.arrow_back_rounded),
+                    onPressed: () => s.setPeopleMode(PeopleMode.grid),
                   ),
-                ),
-                IconButton(
-                  tooltip: 'Rename',
-                  icon: const Icon(Icons.edit_outlined),
-                  onPressed: () => _renameDialog(context, s, p),
-                ),
-                IconButton(
-                  tooltip: p.isHidden ? 'Unhide' : 'Hide',
-                  icon: Icon(p.isHidden ? Icons.visibility_outlined : Icons.visibility_off_outlined),
-                  onPressed: () => s.toggleActivePersonHidden(p),
-                ),
-                IconButton(
-                  tooltip: 'Delete',
-                  icon: Icon(Icons.delete_outline_rounded, color: scheme.error),
-                  onPressed: () => _deleteDialog(context, s, p),
-                ),
-              ],
-            ),
+                  Expanded(
+                    child: Text(
+                      p.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Rename',
+                    icon: const Icon(Icons.edit_outlined),
+                    onPressed: () => _renameDialog(context, s, p),
+                  ),
+                  IconButton(
+                    tooltip: p.isHidden ? 'Unhide' : 'Hide',
+                    icon: Icon(p.isHidden ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                    onPressed: () => s.toggleActivePersonHidden(p),
+                  ),
+                  IconButton(
+                    tooltip: 'Delete',
+                    icon: Icon(Icons.delete_outline_rounded, color: scheme.error),
+                    onPressed: () => _deleteDialog(context, s, p),
+                  ),
+                ],
+              ),
             const SizedBox(height: 8),
             Expanded(
               child: AssetGrid(
@@ -116,6 +131,11 @@ class PeopleView extends StatelessWidget {
                 isCompact: isCompact,
                 storageKey: 'person_detail_${p.id}',
                 bottomPadding: bottomClearance,
+                selectedIds: s.selectedAssetIds,
+                selectionMode: s.isSelectionMode,
+                onToggleSelect: (a, _) => s.toggleAssetSelection(a.id),
+                onRangeSelect: (_, idx) => s.selectAssetRange(s.personAssets, idx),
+                onLongPressSelect: (a, _) => s.toggleAssetSelection(a.id),
                 onTapAsset: s.openViewer,
                 onRequestThumbs: s.requestThumbsFor,
               ),

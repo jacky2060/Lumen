@@ -21,7 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Minimal codec-only FFmpeg (shared, VAAPI + dav1d, GPLv3-compatible with Lumen)
-ARG FFMPEG_VERSION=7.1
+ARG FFMPEG_VERSION=9.1
 RUN curl -fsSL "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" -o /tmp/ffmpeg.tar.xz \
     && tar -xf /tmp/ffmpeg.tar.xz -C /tmp \
     && cd "/tmp/ffmpeg-${FFMPEG_VERSION}" \
@@ -29,7 +29,7 @@ RUN curl -fsSL "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" -o 
         --prefix=/opt/lumen-mpv \
         --enable-shared --disable-static \
         --disable-programs --disable-doc --disable-debug \
-        --disable-avdevice --disable-postproc --disable-encoders --disable-muxers \
+        --disable-avdevice --disable-encoders --disable-muxers \
         --enable-gpl --enable-version3 --disable-nonfree \
         --enable-libdav1d --enable-vaapi \
     && make -j"$(nproc)" \
@@ -37,7 +37,7 @@ RUN curl -fsSL "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" -o 
     && rm -rf /tmp/ffmpeg*
 
 # Minimal libmpv (no LuaJIT, JS, libass, bluray, dvd, cdda, sixel, uchardet, archive, rubberband)
-ARG MPV_VERSION=0.39.0
+ARG MPV_VERSION=0.41.0
 RUN curl -fsSL "https://github.com/mpv-player/mpv/archive/refs/tags/v${MPV_VERSION}.tar.gz" -o /tmp/mpv.tar.gz \
     && tar -xf /tmp/mpv.tar.gz -C /tmp \
     && cd "/tmp/mpv-${MPV_VERSION}" \

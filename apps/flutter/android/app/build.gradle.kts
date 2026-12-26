@@ -24,7 +24,7 @@ if (requireReleaseSigning && !hasReleaseSigning) {
 
 android {
     namespace = "io.github.jacky2060.lumen"
-    compileSdk = 36
+    compileSdk = 37
     ndkVersion = "30.0.16248370"
 
     compileOptions {
@@ -83,11 +83,11 @@ kotlin {
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.core:core-ktx:1.20.0")
     // Exact ABI match with ort 2.0.0-rc.15 (ms@1.31.0), CPU + XNNPACK (no deprecated NNAPI)
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.31.0")
     // Lightweight native video playback (Apache-2.0, hardware MediaCodec)
-    implementation("androidx.media3:media3-exoplayer:1.5.1")
+    implementation("androidx.media3:media3-exoplayer:1.11.2")
 }
 
 flutter {

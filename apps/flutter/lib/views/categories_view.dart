@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../src/rust/api.dart' as rust;
 import '../state/lumen_state.dart';
 import '../widgets/asset_grid.dart';
+import '../widgets/selection_action_bar.dart';
 
 class CategoriesView extends StatefulWidget {
   const CategoriesView({
@@ -100,31 +101,45 @@ class _CategoriesViewState extends State<CategoriesView> {
         padding: EdgeInsets.fromLTRB(pad, 10, pad, 0),
         child: Column(
           children: [
-            Row(
-              children: [
-                IconButton(
-                  tooltip: 'Back',
-                  icon: const Icon(Icons.arrow_back_rounded),
-                  onPressed: () => s.setCategoriesMode(
-                    s.collectionIsAlbum
-                        ? CategoriesMode.albumsGrid
-                        : CategoriesMode.categoriesGrid,
+            if (s.isSelectionMode)
+              SelectionActionBar(
+                selectedCount: s.selectedAssetIds.length,
+                totalCount: s.collectionAssets.length,
+                onClear: s.clearSelection,
+                onSelectAll: () => s.selectAllAssets(s.collectionAssets),
+                onShare: () => s.shareSelected(s.collectionAssets),
+                onDelete: () async {
+                  if (await confirmTrashSelected(context, s.selectedAssetIds.length)) {
+                    await s.trashSelected(s.collectionAssets);
+                  }
+                },
+              )
+            else
+              Row(
+                children: [
+                  IconButton(
+                    tooltip: 'Back',
+                    icon: const Icon(Icons.arrow_back_rounded),
+                    onPressed: () => s.setCategoriesMode(
+                      s.collectionIsAlbum
+                          ? CategoriesMode.albumsGrid
+                          : CategoriesMode.categoriesGrid,
+                    ),
                   ),
-                ),
-                Expanded(
-                  child: Text(
-                    s.activeCollectionName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600),
+                  Expanded(
+                    child: Text(
+                      s.activeCollectionName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600),
+                    ),
                   ),
-                ),
-                Text(
-                  '${s.collectionAssets.length} items',
-                  style: Theme.of(context).textTheme.labelMedium?.copyWith(color: scheme.onSurfaceVariant),
-                ),
-              ],
-            ),
+                  Text(
+                    '${s.collectionAssets.length} items',
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
             const SizedBox(height: 8),
             Expanded(
               child: AssetGrid(
@@ -134,6 +149,11 @@ class _CategoriesViewState extends State<CategoriesView> {
                 isCompact: widget.isCompact,
                 storageKey: 'collection_${s.activeCollectionId}',
                 bottomPadding: widget.bottomClearance,
+                selectedIds: s.selectedAssetIds,
+                selectionMode: s.isSelectionMode,
+                onToggleSelect: (a, _) => s.toggleAssetSelection(a.id),
+                onRangeSelect: (_, idx) => s.selectAssetRange(s.collectionAssets, idx),
+                onLongPressSelect: (a, _) => s.toggleAssetSelection(a.id),
                 onTapAsset: s.openViewer,
                 onRequestThumbs: s.requestThumbsFor,
               ),

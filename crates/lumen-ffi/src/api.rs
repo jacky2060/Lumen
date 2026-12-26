@@ -627,6 +627,10 @@ pub fn remove_asset_record(path: String) -> Result<(), String> {
     svc()?.remove_asset_record(&path)
 }
 
+pub fn remove_asset_records(paths: Vec<String>) -> Result<(), String> {
+    svc()?.remove_asset_records(&paths)
+}
+
 pub fn search_hybrid(
     query: String,
     favorites_only: bool,
@@ -841,6 +845,19 @@ pub fn desktop_share_file(path: String) -> Result<(), String> {
     }
 }
 
+pub fn desktop_share_files(paths: Vec<String>) -> Result<String, String> {
+    #[cfg(not(target_os = "android"))]
+    {
+        let bufs: Vec<std::path::PathBuf> = paths.into_iter().map(std::path::PathBuf::from).collect();
+        crate::desktop_platform::share_files(&bufs)
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = paths;
+        Err("Use Android share_plus".into())
+    }
+}
+
 pub fn desktop_open_external(path: String) -> Result<(), String> {
     #[cfg(not(target_os = "android"))]
     {
@@ -861,6 +878,19 @@ pub fn desktop_trash_file(path: String) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
         let _ = path;
+        Err("Use Android MethodChannel for MediaStore trash".into())
+    }
+}
+
+pub fn desktop_trash_files(paths: Vec<String>) -> Result<(), String> {
+    #[cfg(not(target_os = "android"))]
+    {
+        let bufs: Vec<std::path::PathBuf> = paths.into_iter().map(std::path::PathBuf::from).collect();
+        crate::desktop_platform::trash_files(&bufs)
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = paths;
         Err("Use Android MethodChannel for MediaStore trash".into())
     }
 }

@@ -532,11 +532,22 @@ impl LumenService {
     }
 
     pub fn remove_asset_record(&self, path: &str) -> Result<(), String> {
+        self.remove_asset_records(&[path.to_string()])
+    }
+
+    pub fn remove_asset_records(&self, paths: &[String]) -> Result<(), String> {
+        if paths.is_empty() {
+            return Ok(());
+        }
         let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
-        let (_, deleted_face_ids) = store
-            .remove_asset_by_path_with_faces(Path::new(path))
-            .map_err(|e| e.to_string())?;
-        cleanup_deleted_face_covers(&self.thumb_root, &deleted_face_ids);
+        let mut all_deleted_face_ids = Vec::new();
+        for path in paths {
+            let (_, deleted_face_ids) = store
+                .remove_asset_by_path_with_faces(Path::new(path))
+                .map_err(|e| e.to_string())?;
+            all_deleted_face_ids.extend(deleted_face_ids);
+        }
+        cleanup_deleted_face_covers(&self.thumb_root, &all_deleted_face_ids);
         self.emit(LumenEvent::RefreshNeeded(RefreshScope::All));
         self.emit_stats();
         Ok(())
