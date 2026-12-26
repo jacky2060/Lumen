@@ -135,6 +135,8 @@ CREATE TABLE IF NOT EXISTS face_assertions (
     include INTEGER NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_face_assertions_person ON face_assertions(person_id);
+
 CREATE TABLE IF NOT EXISTS face_suppressions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,

@@ -33,13 +33,14 @@ class LumenState extends ChangeNotifier {
   final Map<int, String> _pendingThumbs = {};
   int _searchGen = 0;
   int _timelineGen = 0;
+  int _refreshGen = 0;
   bool _androidSyncInFlight = false;
+  bool _mergeInFlight = false;
 
   bool initialized = false;
   bool onboardingCompleted = true;
   bool mediaPermissionGranted = true;
   bool useDynamicColor = true;
-  Completer<void>? _downloadDoneCompleter;
 
   // Navigation
   LumenTab activeTab = LumenTab.timeline;
@@ -243,14 +244,9 @@ class LumenState extends ChangeNotifier {
         scanCurrentFile = field0.currentFile;
         notifyListeners();
       case rust.FrbEvent_DownloadProgress(:final field0):
-        final wasActive = downloadActive;
         downloadActive = field0.active;
         downloadProgress = field0.progress;
         downloadLabel = field0.label;
-        if (wasActive && !field0.active) {
-          _downloadDoneCompleter?.complete();
-          _downloadDoneCompleter = null;
-        }
         notifyListeners();
       case rust.FrbEvent_WatcherStatus(:final field0):
         watcherStatus = field0;
@@ -299,23 +295,16 @@ class LumenState extends ChangeNotifier {
     final updates = Map<int, String>.of(_pendingThumbs);
     _pendingThumbs.clear();
     for (final entry in updates.entries) {
-      final idx = _timelineIndexById[entry.key];
-      if (idx != null && idx < timelineAssets.length) {
-        final a = timelineAssets[idx];
-        if (a.thumbPath != entry.value) {
-          timelineAssets[idx] = _copyAssetThumb(a, entry.value);
-          changed = true;
-        }
-      }
-      if (_patchListThumb(personAssets, entry.key, entry.value)) changed = true;
-      if (_patchListThumb(collectionAssets, entry.key, entry.value)) changed = true;
-      if (_patchSearchHitThumbs(entry.key, entry.value)) changed = true;
+      if (_applyThumbUpdate(entry.key, entry.value)) changed = true;
     }
     if (changed) notifyListeners();
   }
 
   @visibleForTesting
-  bool applyThumbUpdateForTest(int assetId, String thumbPath) {
+  bool applyThumbUpdateForTest(int assetId, String thumbPath) =>
+      _applyThumbUpdate(assetId, thumbPath);
+
+  bool _applyThumbUpdate(int assetId, String thumbPath) {
     var changed = false;
     final idx = _timelineIndexById[assetId];
     if (idx != null && idx < timelineAssets.length) {
@@ -328,6 +317,26 @@ class LumenState extends ChangeNotifier {
     if (_patchListThumb(personAssets, assetId, thumbPath)) changed = true;
     if (_patchListThumb(collectionAssets, assetId, thumbPath)) changed = true;
     if (_patchSearchHitThumbs(assetId, thumbPath)) changed = true;
+    if (_patchDuplicateThumbs(assetId, thumbPath)) changed = true;
+    if (_patchListThumb(viewerList, assetId, thumbPath)) changed = true;
+    return changed;
+  }
+
+  bool _patchDuplicateThumbs(int id, String path) {
+    var changed = false;
+    for (var i = 0; i < duplicates.length; i++) {
+      final d = duplicates[i];
+      if (d.asset.id == id && d.asset.thumbPath != path) {
+        duplicates[i] = rust.FrbDuplicateEntry(
+          groupIndex: d.groupIndex,
+          groupLabel: d.groupLabel,
+          asset: _copyAssetThumb(d.asset, path),
+          detail: d.detail,
+          isKeeper: d.isKeeper,
+        );
+        changed = true;
+      }
+    }
     return changed;
   }
 
@@ -377,10 +386,103 @@ class LumenState extends ChangeNotifier {
     collectionAssets.removeWhere((a) => paths.contains(a.path));
     searchHits.removeWhere((h) => paths.contains(h.asset.path));
     duplicates.removeWhere((d) => paths.contains(d.asset.path));
+    if (viewerList.isNotEmpty) {
+      final prevLen = viewerList.length;
+      viewerList.removeWhere((a) => paths.contains(a.path));
+      if (viewerList.isEmpty && viewerOpen) {
+        closeViewer();
+      } else if (viewerList.length != prevLen && viewerIndex >= viewerList.length) {
+        viewerIndex = viewerList.length - 1;
+      }
+    }
     selectedAssetIds.removeAll(removedIds);
     if (_selectionAnchorId != null && removedIds.contains(_selectionAnchorId)) {
       _selectionAnchorId = null;
     }
+  }
+
+  void _syncActivePersonFromList() {
+    final cur = activePerson;
+    if (cur == null) return;
+    final updated = people.where((p) => p.id == cur.id).firstOrNull;
+    if (updated != null) {
+      activePerson = updated;
+    } else if (peopleMode == PeopleMode.detail) {
+      peopleMode = PeopleMode.grid;
+      activePerson = null;
+      personAssets = [];
+      clearSelection(notify: false);
+    }
+  }
+
+  void _pruneSelections() {
+    if (selectedPersonIds.isNotEmpty) {
+      final validPeople = people.map((p) => p.id).toSet();
+      selectedPersonIds.removeWhere((id) => !validPeople.contains(id));
+    }
+    if (selectedAssetIds.isEmpty && _selectionAnchorId == null) return;
+    final Iterable<int> validIds;
+    if (activeTab == LumenTab.search) {
+      validIds = searchHits.map((h) => h.asset.id);
+    } else if (activeTab == LumenTab.people && peopleMode == PeopleMode.detail) {
+      validIds = personAssets.map((a) => a.id);
+    } else if ((activeTab == LumenTab.categories || activeTab == LumenTab.albums) &&
+        categoriesMode == CategoriesMode.collectionDetail) {
+      validIds = collectionAssets.map((a) => a.id);
+    } else {
+      validIds = timelineAssets.map((a) => a.id);
+    }
+    final validSet = validIds.toSet();
+    selectedAssetIds.removeWhere((id) => !validSet.contains(id));
+    if (_selectionAnchorId != null && !validSet.contains(_selectionAnchorId)) {
+      _selectionAnchorId = null;
+    }
+  }
+
+  @visibleForTesting
+  void pruneSelectionsForTest() => _pruneSelections();
+
+  @visibleForTesting
+  void applyFavoriteUpdateForTest(int assetId, bool next) {
+    final idx = _timelineIndexById[assetId];
+    if (idx != null && idx < timelineAssets.length) {
+      timelineAssets[idx] = _copyAssetFav(timelineAssets[idx], next);
+    }
+    _patchListFav(personAssets, assetId, next);
+    _patchListFav(collectionAssets, assetId, next);
+    for (var i = 0; i < searchHits.length; i++) {
+      final h = searchHits[i];
+      if (h.asset.id == assetId && h.asset.isFavorite != next) {
+        searchHits[i] = rust.FrbSearchHit(
+          asset: _copyAssetFav(h.asset, next),
+          semanticScore: h.semanticScore,
+          channels: h.channels,
+        );
+      }
+    }
+    for (var i = 0; i < duplicates.length; i++) {
+      final d = duplicates[i];
+      if (d.asset.id == assetId && d.asset.isFavorite != next) {
+        duplicates[i] = rust.FrbDuplicateEntry(
+          groupIndex: d.groupIndex,
+          groupLabel: d.groupLabel,
+          asset: _copyAssetFav(d.asset, next),
+          detail: d.detail,
+          isKeeper: d.isKeeper,
+        );
+      }
+    }
+    _patchListFav(viewerList, assetId, next);
+  }
+
+  bool _patchListFav(List<rust.FrbAsset> list, int id, bool isFavorite) {
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id == id && list[i].isFavorite != isFavorite) {
+        list[i] = _copyAssetFav(list[i], isFavorite);
+        return true;
+      }
+    }
+    return false;
   }
 
   bool _patchListThumb(List<rust.FrbAsset> list, int id, String path) {
@@ -443,6 +545,7 @@ class LumenState extends ChangeNotifier {
         await refreshAll();
       case rust.FrbRefreshScope.timeline:
         await refreshTimeline();
+        _pruneSelections();
       case rust.FrbRefreshScope.people:
         final results = await Future.wait([
           rust.listPeople(),
@@ -450,6 +553,8 @@ class LumenState extends ChangeNotifier {
         ]);
         people = results[0] as List<rust.FrbPerson>;
         mergeSuggestions = results[1] as List<rust.FrbPersonMergeSuggestion>;
+        _syncActivePersonFromList();
+        _pruneSelections();
         notifyListeners();
       case rust.FrbRefreshScope.categories:
         categories = await rust.listCategories();
@@ -467,29 +572,62 @@ class LumenState extends ChangeNotifier {
   }
 
   Future<void> refreshAll() async {
+    final gen = ++_refreshGen;
     final personId = activePerson?.id;
     final colId = activeCollectionId;
     final colIsAlbum = collectionIsAlbum;
     await Future.wait([
-      rust.getLibraryStats().then(_applyStats),
+      rust.getLibraryStats().then((v) {
+        if (gen == _refreshGen) _applyStats(v);
+      }),
       refreshTimeline(notify: false),
-      rust.listPeople().then((v) => people = v),
-      rust.listMergeSuggestions().then((v) => mergeSuggestions = v),
-      rust.listCategories().then((v) => categories = v),
-      rust.listAlbums().then((v) => albums = v),
-      rust.listDuplicates(nearMode: dupesNearMode).then((v) => duplicates = v),
-      rust.listModels().then((v) => models = v),
+      rust.listPeople().then((v) {
+        if (gen == _refreshGen) people = v;
+      }),
+      rust.listMergeSuggestions().then((v) {
+        if (gen == _refreshGen) mergeSuggestions = v;
+      }),
+      rust.listCategories().then((v) {
+        if (gen == _refreshGen) categories = v;
+      }),
+      rust.listAlbums().then((v) {
+        if (gen == _refreshGen) albums = v;
+      }),
+      rust.listDuplicates(nearMode: dupesNearMode).then((v) {
+        if (gen == _refreshGen) duplicates = v;
+      }),
+      rust.listModels().then((v) {
+        if (gen == _refreshGen) models = v;
+      }),
       if (personId != null)
         rust.listPersonAssets(personId: personId).then((v) {
-          if (activePerson?.id == personId) personAssets = v;
+          if (gen == _refreshGen && activePerson?.id == personId) {
+            personAssets = v;
+          }
         }),
       if (colId.isNotEmpty)
         rust.listCollectionAssets(id: colId, isAlbum: colIsAlbum).then((v) {
-          if (activeCollectionId == colId && collectionIsAlbum == colIsAlbum) {
+          if (gen == _refreshGen &&
+              activeCollectionId == colId &&
+              collectionIsAlbum == colIsAlbum) {
             collectionAssets = v;
           }
         }),
     ]);
+    if (gen != _refreshGen) return;
+    _syncActivePersonFromList();
+    if (viewerOpen && viewerList.isNotEmpty && timelineFilter == 0) {
+      final validTimelineIds = timelineAssets.map((a) => a.id).toSet();
+      if (timelineAssets.length >= totalAssets) {
+        viewerList.removeWhere((a) => !validTimelineIds.contains(a.id));
+        if (viewerList.isEmpty) {
+          closeViewer();
+        } else if (viewerIndex >= viewerList.length) {
+          viewerIndex = viewerList.length - 1;
+        }
+      }
+    }
+    _pruneSelections();
     notifyListeners();
   }
 
@@ -596,6 +734,10 @@ class LumenState extends ChangeNotifier {
         }
       }
       final entries = await platform.queryMediaStoreAssets();
+      if (entries == null) {
+        // Another MediaStore query is already in flight; skip fallback scan.
+        return;
+      }
       if (entries.isNotEmpty) {
         final perms = await platform.getMediaPermissionFlags();
         final changed = await rust.ingestMediastoreEntries(
@@ -642,7 +784,11 @@ class LumenState extends ChangeNotifier {
 
   void setCategoriesMode(CategoriesMode mode, {bool? isAlbum}) {
     clearSelection(notify: false);
-    if (isAlbum != null) collectionIsAlbum = isAlbum;
+    if (mode == CategoriesMode.settings) {
+      collectionIsAlbum = false;
+    } else if (isAlbum != null) {
+      collectionIsAlbum = isAlbum;
+    }
     categoriesMode = mode;
     activeTab = (mode == CategoriesMode.albumsGrid ||
             (mode == CategoriesMode.collectionDetail && collectionIsAlbum))
@@ -684,8 +830,10 @@ class LumenState extends ChangeNotifier {
 
   Future<void> deleteActivePerson(rust.FrbPerson p) async {
     await rust.deletePerson(personId: p.id);
+    selectedPersonIds.remove(p.id);
     peopleMode = PeopleMode.grid;
     activePerson = null;
+    personAssets = [];
     notifyListeners();
   }
 
@@ -707,8 +855,10 @@ class LumenState extends ChangeNotifier {
     required List<String> srcIds,
     String? newName,
   }) async {
+    if (_mergeInFlight) return;
     final sources = srcIds.where((id) => id != dstId).toList();
     if (sources.isEmpty) return;
+    _mergeInFlight = true;
     try {
       await rust.mergePeople(
         dstId: dstId,
@@ -716,29 +866,19 @@ class LumenState extends ChangeNotifier {
         newName: newName,
       );
       clearPersonSelection(notify: false);
-      final results = await Future.wait([
-        rust.listPeople(),
-        rust.listMergeSuggestions(),
-      ]);
-      people = results[0] as List<rust.FrbPerson>;
-      mergeSuggestions = results[1] as List<rust.FrbPersonMergeSuggestion>;
       final totalMerged = sources.length + 1;
       toastText = 'Merged $totalMerged face groups';
       if (peopleMode == PeopleMode.detail && activePerson != null) {
-        final target = people.where((p) => p.id == dstId).firstOrNull;
-        if (target != null) {
-          activePerson = target;
-          personAssets = await rust.listPersonAssets(personId: dstId);
-          requestThumbsFor(personAssets);
-        } else {
-          peopleMode = PeopleMode.grid;
-          activePerson = null;
-        }
+        final refreshed = await rust.listPersonAssets(personId: dstId);
+        personAssets = refreshed;
+        requestThumbsFor(personAssets);
       }
       notifyListeners();
     } catch (e) {
       errorBanner = 'Merge failed: $e';
       notifyListeners();
+    } finally {
+      _mergeInFlight = false;
     }
   }
 
@@ -905,11 +1045,14 @@ class LumenState extends ChangeNotifier {
   // ---- Multi-selection ----
 
   void toggleAssetSelection(int assetId, {bool setAnchor = true}) {
-    if (!selectedAssetIds.remove(assetId)) {
+    final added = !selectedAssetIds.remove(assetId);
+    if (added) {
       selectedAssetIds.add(assetId);
-    }
-    if (setAnchor) {
-      _selectionAnchorId = assetId;
+      if (setAnchor) {
+        _selectionAnchorId = assetId;
+      }
+    } else if (_selectionAnchorId == assetId) {
+      _selectionAnchorId = null;
     }
     if (selectedAssetIds.isEmpty) {
       _selectionAnchorId = null;
@@ -920,9 +1063,13 @@ class LumenState extends ChangeNotifier {
   void selectAssetRange(List<rust.FrbAsset> list, int targetIndex) {
     if (list.isEmpty || targetIndex < 0 || targetIndex >= list.length) return;
     final anchorId = _selectionAnchorId;
-    final anchorIdx = anchorId == null
-        ? targetIndex
-        : list.indexWhere((a) => a.id == anchorId);
+    if (anchorId == null) {
+      _selectionAnchorId = list[targetIndex].id;
+      selectedAssetIds.add(list[targetIndex].id);
+      notifyListeners();
+      return;
+    }
+    final anchorIdx = list.indexWhere((a) => a.id == anchorId);
     if (anchorIdx < 0) {
       toggleAssetSelection(list[targetIndex].id);
       return;
@@ -985,10 +1132,16 @@ class LumenState extends ChangeNotifier {
       await rust.removeAssetRecords(paths: confirmed);
       removePathsFromCachedLists(confirmed.toSet());
       clearSelection(notify: false);
-      toastText = confirmed.length == 1
-          ? 'Moved 1 item to Trash'
-          : 'Moved ${confirmed.length} items to Trash';
-      await refreshAll();
+      if (confirmed.length < paths.length) {
+        final failed = paths.length - confirmed.length;
+        toastText =
+            'Moved ${confirmed.length} of ${paths.length} items to Trash ($failed failed)';
+      } else {
+        toastText = confirmed.length == 1
+            ? 'Moved 1 item to Trash'
+            : 'Moved ${confirmed.length} items to Trash';
+      }
+      notifyListeners();
     } catch (e) {
       errorBanner = 'Trash error: $e';
       notifyListeners();
@@ -1003,6 +1156,7 @@ class LumenState extends ChangeNotifier {
   // ---- Search ----
 
   Future<void> runSearch(String query) async {
+    clearSelection(notify: false);
     final gen = ++_searchGen;
     searchQuery = query.trim();
     searchLoading = true;
@@ -1097,14 +1251,7 @@ class LumenState extends ChangeNotifier {
   Future<void> toggleFavorite(int assetId) async {
     try {
       final next = await rust.toggleFavorite(assetId: assetId);
-      final idx = _timelineIndexById[assetId];
-      if (idx != null && idx < timelineAssets.length) {
-        timelineAssets[idx] = _copyAssetFav(timelineAssets[idx], next);
-      }
-      final vIdx = viewerList.indexWhere((a) => a.id == assetId);
-      if (vIdx >= 0) {
-        viewerList[vIdx] = _copyAssetFav(viewerList[vIdx], next);
-      }
+      applyFavoriteUpdateForTest(assetId, next);
       notifyListeners();
     } catch (e) {
       errorBanner = 'Favorite failed: $e';
@@ -1123,8 +1270,8 @@ class LumenState extends ChangeNotifier {
 
   Future<void> shareFile(String path) async {
     try {
-      await platform.shareFile(path);
-      showViewerFeedback('Opened share sheet');
+      final msg = await platform.shareFile(path);
+      showViewerFeedback(msg != null && msg.isNotEmpty ? msg : 'Opened share sheet');
     } catch (e) {
       showViewerFeedback('Share failed: $e', error: true);
     }
@@ -1143,7 +1290,7 @@ class LumenState extends ChangeNotifier {
     try {
       final ok = await platform.moveToTrash(asset.path);
       if (!ok) {
-        errorBanner = 'Could not move file to Trash';
+        toastText = 'Trash canceled';
         notifyListeners();
         return;
       }
@@ -1151,7 +1298,7 @@ class LumenState extends ChangeNotifier {
       removePathsFromCachedLists({asset.path});
       if (viewerOpen) closeViewer();
       toastText = 'Moved ${asset.filename} to Trash';
-      await refreshAll();
+      notifyListeners();
     } catch (e) {
       errorBanner = 'Trash error: $e';
       notifyListeners();
@@ -1318,21 +1465,12 @@ class LumenState extends ChangeNotifier {
     for (final id in groupIds) {
       final already = models.any((m) => m.id == id && m.installed);
       if (already) continue;
-      final waiter = Completer<void>();
-      _downloadDoneCompleter = waiter;
       try {
         await rust.downloadModel(groupId: id);
-        await waiter.future.timeout(const Duration(minutes: 15), onTimeout: () {});
       } catch (e) {
         errorBanner = 'Download failed for $id: $e';
         notifyListeners();
-      } finally {
-        if (identical(_downloadDoneCompleter, waiter)) {
-          _downloadDoneCompleter = null;
-        }
       }
-      models = await rust.listModels();
-      notifyListeners();
     }
   }
 

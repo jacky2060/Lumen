@@ -871,7 +871,7 @@ pub fn desktop_copy_image(path: String) -> Result<(), String> {
     }
 }
 
-pub fn desktop_share_file(path: String) -> Result<(), String> {
+pub fn desktop_share_file(path: String) -> Result<String, String> {
     #[cfg(not(target_os = "android"))]
     {
         crate::desktop_platform::share_file(std::path::Path::new(&path))
@@ -920,7 +920,7 @@ pub fn desktop_trash_file(path: String) -> Result<(), String> {
     }
 }
 
-pub fn desktop_trash_files(paths: Vec<String>) -> Result<(), String> {
+pub fn desktop_trash_files(paths: Vec<String>) -> Result<Vec<String>, String> {
     #[cfg(not(target_os = "android"))]
     {
         let bufs: Vec<std::path::PathBuf> = paths.into_iter().map(std::path::PathBuf::from).collect();

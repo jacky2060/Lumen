@@ -109,3 +109,21 @@ fn rational_to_f64(r: &exif::Rational) -> Option<f64> {
     }
     Some(r.num as f64 / r.denom as f64)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_exif_datetime_and_zero_denom_rational() {
+        assert!(parse_exif_datetime("2026:12:26 15:30:00").is_some());
+        assert!(parse_exif_datetime("2026-12-26 15:30:00").is_some());
+        assert_eq!(
+            parse_exif_datetime("2026:12:26 15:30:00"),
+            parse_exif_datetime("2026-12-26 15:30:00")
+        );
+        assert!(parse_exif_datetime("not-a-date").is_none());
+        assert!(rational_to_f64(&exif::Rational { num: 1, denom: 0 }).is_none());
+        assert_eq!(rational_to_f64(&exif::Rational { num: 3, denom: 2 }), Some(1.5));
+    }
+}

@@ -97,7 +97,18 @@ class _CategoriesViewState extends State<CategoriesView> {
     final pad = widget.isCompact ? 8.0 : 16.0;
 
     if (s.categoriesMode == CategoriesMode.collectionDetail) {
-      return Padding(
+      return SelectionShortcuts(
+        enabled: !s.viewerOpen,
+        selectionMode: s.isSelectionMode,
+        hasItems: s.collectionAssets.isNotEmpty,
+        onClear: s.clearSelection,
+        onSelectAll: () => s.selectAllAssets(s.collectionAssets),
+        onDelete: () async {
+          if (await confirmTrashSelected(context, s.selectedAssetIds.length)) {
+            await s.trashSelected(s.collectionAssets);
+          }
+        },
+        child: Padding(
         padding: EdgeInsets.fromLTRB(pad, 10, pad, 0),
         child: Column(
           children: [
@@ -142,24 +153,37 @@ class _CategoriesViewState extends State<CategoriesView> {
               ),
             const SizedBox(height: 8),
             Expanded(
-              child: AssetGrid(
-                assets: s.collectionAssets,
-                groupMode: 2,
-                density: 1,
-                isCompact: widget.isCompact,
-                storageKey: 'collection_${s.activeCollectionId}',
-                bottomPadding: widget.bottomClearance,
-                selectedIds: s.selectedAssetIds,
-                selectionMode: s.isSelectionMode,
-                onToggleSelect: (a, _) => s.toggleAssetSelection(a.id),
-                onRangeSelect: (_, idx) => s.selectAssetRange(s.collectionAssets, idx),
-                onLongPressSelect: (a, _) => s.toggleAssetSelection(a.id),
-                onTapAsset: s.openViewer,
-                onRequestThumbs: s.requestThumbsFor,
-              ),
+              child: s.collectionAssets.isEmpty
+                  ? Center(
+                      child: Text(
+                        s.collectionIsAlbum
+                            ? 'This album is empty.'
+                            : 'No items in this category yet.',
+                        style: Theme.of(context)
+                            .textTheme
+                            .bodyMedium
+                            ?.copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                    )
+                  : AssetGrid(
+                      assets: s.collectionAssets,
+                      groupMode: 2,
+                      density: 1,
+                      isCompact: widget.isCompact,
+                      storageKey: 'collection_${s.activeCollectionId}',
+                      bottomPadding: widget.bottomClearance,
+                      selectedIds: s.selectedAssetIds,
+                      selectionMode: s.isSelectionMode,
+                      onToggleSelect: (a, _) => s.toggleAssetSelection(a.id),
+                      onRangeSelect: (_, idx) => s.selectAssetRange(s.collectionAssets, idx),
+                      onLongPressSelect: (a, _) => s.toggleAssetSelection(a.id),
+                      onTapAsset: s.openViewer,
+                      onRequestThumbs: s.requestThumbsFor,
+                    ),
             ),
           ],
         ),
+      ),
       );
     }
 
@@ -277,7 +301,10 @@ class _CategoriesViewState extends State<CategoriesView> {
                                 ],
                               ),
                             );
-                            if (ok == true) await rust.deleteCategory(name: c.name);
+                            if (ok == true) {
+                              if (_editId == c.id) _clearEdit();
+                              await rust.deleteCategory(name: c.name);
+                            }
                           },
                         ),
                     ],

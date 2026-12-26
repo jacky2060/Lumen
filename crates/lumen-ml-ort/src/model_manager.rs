@@ -109,8 +109,14 @@ impl ModelManager {
         let dst_dir = self.group_dir(group_id);
         fs::create_dir_all(&dst_dir)?;
 
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let roots: Vec<reqwest::Certificate> = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+            .iter()
+            .filter_map(|c| reqwest::Certificate::from_der(c.as_ref()).ok())
+            .collect();
         let client = reqwest::blocking::Client::builder()
             .user_agent("lumen/0.1")
+            .tls_certs_only(roots)
             .build()
             .map_err(|e| MlError::Download(e.to_string()))?;
 

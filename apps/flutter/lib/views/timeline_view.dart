@@ -90,16 +90,17 @@ class _TimelineViewState extends State<TimelineView> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
+        final gridWidth = (constraints.maxWidth - pad * 2).clamp(180.0, 10000.0);
         final useCompactControls = widget.isCompact || constraints.maxWidth < 720;
         final maxCols = computeMaxGridColumns(
-          constraints.maxWidth,
+          gridWidth,
           isCompact: widget.isCompact,
         );
         const minCols = 2;
         final defaultCols = widget.isCompact
             ? 4
             : computeGridCrossAxisCount(
-                constraints.maxWidth,
+                gridWidth,
                 density: 1,
                 isCompact: false,
               );
@@ -108,22 +109,18 @@ class _TimelineViewState extends State<TimelineView> {
                 : (s.timelineDesktopCols ?? defaultCols))
             .clamp(minCols, maxCols);
 
-        return CallbackShortcuts(
-          bindings: {
-            if (s.isSelectionMode)
-              const SingleActivator(LogicalKeyboardKey.escape): s.clearSelection,
-            if (s.timelineAssets.isNotEmpty)
-              const SingleActivator(LogicalKeyboardKey.keyA, control: true): () =>
-                  s.selectAllAssets(s.timelineAssets),
-            if (s.isSelectionMode)
-              const SingleActivator(LogicalKeyboardKey.delete): () async {
-                if (await confirmTrashSelected(context, s.selectedAssetIds.length)) {
-                  await s.trashSelected(s.timelineAssets);
-                }
-              },
+        return SelectionShortcuts(
+          enabled: !s.viewerOpen,
+          selectionMode: s.isSelectionMode,
+          hasItems: s.timelineAssets.isNotEmpty,
+          onClear: s.clearSelection,
+          onSelectAll: () => s.selectAllAssets(s.timelineAssets),
+          onDelete: () async {
+            if (await confirmTrashSelected(context, s.selectedAssetIds.length)) {
+              await s.trashSelected(s.timelineAssets);
+            }
           },
-          child: Focus(
-            child: Padding(
+          child: Padding(
               padding: EdgeInsets.fromLTRB(pad, widget.isCompact ? 8 : 14, pad, 0),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -374,7 +371,6 @@ class _TimelineViewState extends State<TimelineView> {
                   ),
                 ],
               ),
-            ),
           ),
         );
       },

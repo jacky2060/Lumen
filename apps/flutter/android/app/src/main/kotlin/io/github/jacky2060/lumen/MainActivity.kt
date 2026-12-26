@@ -31,6 +31,9 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val CHANNEL = "io.github.jacky2060.lumen/platform"
         private const val REQ_TRASH_CONFIRM = 1003
+        private const val STATE_PENDING_TRASH_SINGLE = "pending_trash_single"
+        private const val STATE_PENDING_TRASH_PATHS = "pending_trash_paths"
+        private const val STATE_PENDING_DIRECT_DELETE_PATHS = "pending_direct_delete_paths"
 
         init {
             // Load ONNX Runtime (CPU + XNNPACK) before Rust's load-dynamic lookup.
@@ -46,16 +49,19 @@ class MainActivity : FlutterActivity() {
     }
 
     private external fun nativeInitHooks()
+    private external fun nativeClearHooks()
     private var mediaObserver: ContentObserver? = null
     private var platformChannel: MethodChannel? = null
     private var videoPlayerPlugin: VideoPlayerPlugin? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val mediaQueryInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
-    private val uriCache = java.util.concurrent.ConcurrentHashMap<String, Uri>()
+    private val trashPreparing = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile
+    private var uriCache = java.util.concurrent.ConcurrentHashMap<String, Uri>()
     private var pendingTrashResult: MethodChannel.Result? = null
     private var pendingTrashSingle: Boolean = false
     private var pendingTrashPaths: List<String> = emptyList()
-    private var pendingDirectTrashedPaths: List<String> = emptyList()
+    private var pendingDirectDeletePaths: List<String> = emptyList()
     private val mediaChangeRunnable = Runnable {
         if (hasMediaPermission()) {
             platformChannel?.invokeMethod("onMediaChanged", null)
@@ -64,9 +70,27 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState != null) {
+            pendingTrashSingle = savedInstanceState.getBoolean(STATE_PENDING_TRASH_SINGLE, false)
+            pendingTrashPaths = savedInstanceState.getStringArrayList(STATE_PENDING_TRASH_PATHS) ?: emptyList()
+            pendingDirectDeletePaths =
+                savedInstanceState.getStringArrayList(STATE_PENDING_DIRECT_DELETE_PATHS) ?: emptyList()
+        }
         try {
             nativeInitHooks()
         } catch (_: UnsatisfiedLinkError) {
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (pendingTrashPaths.isNotEmpty() || pendingDirectDeletePaths.isNotEmpty()) {
+            outState.putBoolean(STATE_PENDING_TRASH_SINGLE, pendingTrashSingle)
+            outState.putStringArrayList(STATE_PENDING_TRASH_PATHS, ArrayList(pendingTrashPaths))
+            outState.putStringArrayList(
+                STATE_PENDING_DIRECT_DELETE_PATHS,
+                ArrayList(pendingDirectDeletePaths),
+            )
         }
     }
 
@@ -99,7 +123,7 @@ class MainActivity : FlutterActivity() {
                 "getPublicMediaDirs" -> result.success(getPublicMediaDirs())
                 "queryMediaStoreAssets" -> {
                     if (!mediaQueryInFlight.compareAndSet(false, true)) {
-                        result.success("[]")
+                        result.success(null)
                     } else {
                         Thread {
                             val json = try {
@@ -174,26 +198,57 @@ class MainActivity : FlutterActivity() {
         if (requestCode == REQ_TRASH_CONFIRM) {
             val cb = pendingTrashResult
             val single = pendingTrashSingle
-            val confirmed = if (resultCode == Activity.RESULT_OK) {
-                pendingDirectTrashedPaths + pendingTrashPaths
-            } else {
-                pendingDirectTrashedPaths
-            }
+            val mediaPaths = pendingTrashPaths
+            val directPaths = pendingDirectDeletePaths
             pendingTrashResult = null
+            pendingTrashSingle = false
             pendingTrashPaths = emptyList()
-            pendingDirectTrashedPaths = emptyList()
-            if (cb != null) {
-                if (single) cb.success(confirmed.isNotEmpty()) else cb.success(confirmed)
+            pendingDirectDeletePaths = emptyList()
+
+            if (resultCode != Activity.RESULT_OK) {
+                if (cb != null) {
+                    if (single) cb.success(false) else cb.success(emptyList<String>())
+                }
+                return
             }
+
+            Thread {
+                val directDeleted = deleteDirectPaths(directPaths)
+                val confirmed = mediaPaths + directDeleted
+                for (p in confirmed) {
+                    uriCache.remove(p)
+                }
+                mainHandler.post {
+                    if (cb != null) {
+                        if (!isDestroyed) {
+                            if (single) cb.success(confirmed.isNotEmpty()) else cb.success(confirmed)
+                        }
+                    } else if (confirmed.isNotEmpty() && !isDestroyed) {
+                        // Activity was recreated while the system Trash dialog was open.
+                        platformChannel?.invokeMethod("onMediaChanged", null)
+                    }
+                }
+            }.start()
         }
     }
 
     override fun onDestroy() {
+        pendingTrashResult?.let { cb ->
+            pendingTrashResult = null
+            try {
+                cb.error("ACTIVITY_DESTROYED", "Activity destroyed before trash completed", null)
+            } catch (_: Throwable) {
+            }
+        }
         mainHandler.removeCallbacks(mediaChangeRunnable)
         videoPlayerPlugin?.disposePlayer()
         videoPlayerPlugin = null
         mediaObserver?.let { contentResolver.unregisterContentObserver(it) }
         mediaObserver = null
+        try {
+            nativeClearHooks()
+        } catch (_: UnsatisfiedLinkError) {
+        }
         super.onDestroy()
     }
 
@@ -241,9 +296,11 @@ class MainActivity : FlutterActivity() {
         return candidates.filter { it.exists() }.map { it.absolutePath }
     }
 
-    private fun queryMediaStoreAssetsJson(): String {
+    private fun queryMediaStoreAssetsJson(): String? {
         val arr = org.json.JSONArray()
-        if (!hasMediaPermission()) return "[]"
+        if (!hasMediaPermission()) return null
+        val freshCache = java.util.concurrent.ConcurrentHashMap<String, Uri>()
+        var queriesSucceeded = 0
 
         val collections = listOf(
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI to false,
@@ -285,7 +342,7 @@ class MainActivity : FlutterActivity() {
                         val path = if (idxData >= 0) c.getString(idxData) else null
                         if (path.isNullOrBlank()) continue
                         if (idxId >= 0) {
-                            uriCache[path] = ContentUris.withAppendedId(uri, c.getLong(idxId))
+                            freshCache[path] = ContentUris.withAppendedId(uri, c.getLong(idxId))
                         }
                         val mime = (if (idxMime >= 0) c.getString(idxMime) else null)
                             ?: if (isVideo) "video/mp4" else "image/jpeg"
@@ -308,10 +365,16 @@ class MainActivity : FlutterActivity() {
                         if (ori > 0) obj.put("orientation", ori)
                         arr.put(obj)
                     }
+                    queriesSucceeded += 1
                 }
             } catch (_: Throwable) {
             }
         }
+        if (queriesSucceeded != collections.size) {
+            // Do not return a partial snapshot — Dart would prune the failed collection.
+            return null
+        }
+        uriCache = freshCache
         return arr.toString()
     }
 
@@ -338,54 +401,130 @@ class MainActivity : FlutterActivity() {
         startActivity(intent)
     }
 
+    private fun deleteDirectPaths(paths: List<String>): List<String> {
+        val deleted = mutableListOf<String>()
+        for (path in paths) {
+            val uri = queryMediaStoreUri(path)
+            val ok = try {
+                if (uri != null) contentResolver.delete(uri, null, null) > 0
+                else File(path).delete() || !File(path).exists()
+            } catch (_: Throwable) {
+                false
+            }
+            if (ok) {
+                uriCache.remove(path)
+                deleted.add(path)
+            }
+        }
+        return deleted
+    }
+
     private fun trashFiles(paths: List<String>, single: Boolean, result: MethodChannel.Result) {
         if (paths.isEmpty()) {
             if (single) result.success(false) else result.success(emptyList<String>())
             return
         }
-        if (pendingTrashResult != null) {
+        if (pendingTrashResult != null || !trashPreparing.compareAndSet(false, true)) {
             result.error("BUSY", "Another trash confirmation is already in progress", null)
             return
         }
-        val directTrashed = mutableListOf<String>()
-        val pendingUris = mutableListOf<Uri>()
-        val pendingPaths = mutableListOf<String>()
 
-        for (path in paths) {
-            val uri = queryMediaStoreUri(path)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && uri != null) {
-                pendingUris.add(uri)
-                pendingPaths.add(path)
-            } else {
-                val ok = try {
-                    if (uri != null) contentResolver.delete(uri, null, null) > 0
-                    else File(path).delete()
-                } catch (_: Throwable) {
-                    false
-                }
-                if (ok) directTrashed.add(path)
-            }
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && pendingUris.isNotEmpty()) {
+        Thread {
             try {
-                val pi = MediaStore.createTrashRequest(contentResolver, pendingUris, true)
-                pendingTrashResult = result
-                pendingTrashSingle = single
-                pendingTrashPaths = pendingPaths
-                pendingDirectTrashedPaths = directTrashed
-                startIntentSenderForResult(pi.intentSender, REQ_TRASH_CONFIRM, null, 0, 0, 0)
-                return
-            } catch (e: Throwable) {
-                pendingTrashResult = null
-                pendingTrashPaths = emptyList()
-                pendingDirectTrashedPaths = emptyList()
-                result.error("TRASH", e.message, null)
-                return
-            }
-        }
+                val directPaths = mutableListOf<String>()
+                val pendingUris = mutableListOf<Uri>()
+                val pendingPaths = mutableListOf<String>()
 
-        if (single) result.success(directTrashed.isNotEmpty()) else result.success(directTrashed)
+                for (path in paths) {
+                    val uri = queryMediaStoreUri(path)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && uri != null) {
+                        pendingUris.add(uri)
+                        pendingPaths.add(path)
+                    } else {
+                        directPaths.add(path)
+                    }
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && pendingUris.isNotEmpty()) {
+                    val pi = try {
+                        MediaStore.createTrashRequest(contentResolver, pendingUris, true)
+                    } catch (_: Throwable) {
+                        // Retry once with uncached URIs in case MediaStore IDs changed.
+                        for (p in pendingPaths) uriCache.remove(p)
+                        val refreshedUris = mutableListOf<Uri>()
+                        val refreshedPaths = mutableListOf<String>()
+                        for (p in pendingPaths) {
+                            val freshUri = queryMediaStoreUri(p)
+                            if (freshUri != null) {
+                                refreshedUris.add(freshUri)
+                                refreshedPaths.add(p)
+                            } else {
+                                directPaths.add(p)
+                            }
+                        }
+                        pendingPaths.clear()
+                        pendingPaths.addAll(refreshedPaths)
+                        pendingUris.clear()
+                        pendingUris.addAll(refreshedUris)
+                        if (pendingUris.isEmpty()) {
+                            null
+                        } else {
+                            MediaStore.createTrashRequest(contentResolver, pendingUris, true)
+                        }
+                    }
+
+                    if (pi != null) {
+                        mainHandler.post {
+                            trashPreparing.set(false)
+                            if (isDestroyed || isFinishing) {
+                                try {
+                                    result.error("ACTIVITY_DESTROYED", "Activity is finishing", null)
+                                } catch (_: Throwable) {
+                                }
+                                return@post
+                            }
+                            try {
+                                pendingTrashResult = result
+                                pendingTrashSingle = single
+                                pendingTrashPaths = pendingPaths.toList()
+                                pendingDirectDeletePaths = directPaths.toList()
+                                startIntentSenderForResult(
+                                    pi.intentSender,
+                                    REQ_TRASH_CONFIRM,
+                                    null,
+                                    0,
+                                    0,
+                                    0,
+                                )
+                            } catch (e: Throwable) {
+                                pendingTrashResult = null
+                                pendingTrashSingle = false
+                                pendingTrashPaths = emptyList()
+                                pendingDirectDeletePaths = emptyList()
+                                result.error("TRASH", e.message, null)
+                            }
+                        }
+                        return@Thread
+                    }
+                }
+
+                // No MediaStore confirmation dialog needed (pre-R or non-MediaStore files only).
+                val deleted = deleteDirectPaths(directPaths)
+                mainHandler.post {
+                    trashPreparing.set(false)
+                    if (!isDestroyed) {
+                        if (single) result.success(deleted.isNotEmpty()) else result.success(deleted)
+                    }
+                }
+            } catch (e: Throwable) {
+                mainHandler.post {
+                    trashPreparing.set(false)
+                    if (!isDestroyed) {
+                        result.error("TRASH", e.message, null)
+                    }
+                }
+            }
+        }.start()
     }
 
     private fun queryMediaStoreUri(path: String): Uri? {

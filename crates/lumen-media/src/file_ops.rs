@@ -119,27 +119,36 @@ pub fn trash_file(path: &Path) -> Result<()> {
     }
 }
 
-/// Moves multiple files to the OS Trash in a single operation on desktop.
-pub fn trash_files(paths: &[PathBuf]) -> Result<()> {
-    if paths.is_empty() {
-        return Ok(());
-    }
+/// Moves multiple files to the OS Trash on desktop, tolerating already-missing files
+/// and returning `(removed_or_missing, errors)` so partial success stays synced with the DB.
+pub fn trash_files_partial(paths: &[PathBuf]) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
+    #[cfg_attr(target_os = "android", allow(unused_mut))]
+    let mut removed = Vec::new();
+    let mut errors = Vec::new();
     #[cfg(not(target_os = "android"))]
     {
-        trash::delete_all(paths).map_err(|e| LumenError::Trash {
-            path: paths[0].clone(),
-            message: e.to_string(),
-        })
+        for p in paths {
+            if !p.exists() {
+                removed.push(p.clone());
+                continue;
+            }
+            match trash::delete(p) {
+                Ok(()) => removed.push(p.clone()),
+                Err(e) => errors.push((p.clone(), e.to_string())),
+            }
+        }
     }
     #[cfg(target_os = "android")]
     {
-        Err(LumenError::Trash {
-            path: paths[0].clone(),
-            message:
+        for p in paths {
+            errors.push((
+                p.clone(),
                 "Direct trash_files is unavailable on Android; use PlatformBridge::moveManyToTrash"
                     .into(),
-        })
+            ));
+        }
     }
+    (removed, errors)
 }
 
 fn preserve_times(target: &Path, src_meta: &fs::Metadata) -> Result<()> {
@@ -204,5 +213,14 @@ mod tests {
         assert_eq!(fs::metadata(&moved).unwrap().modified().unwrap(), fixed_time);
 
         assert!(rename_preserving(&moved, "bad/name.jpg").is_err());
+    }
+
+    #[test]
+    fn trash_files_partial_skips_already_missing_files() {
+        let dir = tempdir().unwrap();
+        let missing = dir.path().join("does-not-exist-lumen-test.jpg");
+        let (removed, errors) = trash_files_partial(&[missing.clone()]);
+        assert_eq!(removed, vec![missing]);
+        assert!(errors.is_empty());
     }
 }

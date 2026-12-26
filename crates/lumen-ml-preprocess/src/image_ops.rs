@@ -79,3 +79,28 @@ pub fn resize_and_center_crop(src: &RgbFrame, short_edge: u32, crop_size: u32) -
         data: out,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resize_and_center_crop_handles_1x1_and_extreme_ratios() {
+        let tiny = RgbFrame {
+            width: 1,
+            height: 1,
+            data: vec![10, 20, 30],
+        };
+        let out_tiny = resize_and_center_crop(&tiny, 256, 224);
+        assert_eq!((out_tiny.width, out_tiny.height), (224, 224));
+        assert_eq!(out_tiny.data.len(), 224 * 224 * 3);
+
+        let wide = RgbFrame {
+            width: 400,
+            height: 2,
+            data: vec![128; 400 * 2 * 3],
+        };
+        let out_wide = resize_and_center_crop(&wide, 256, 224);
+        assert_eq!((out_wide.width, out_wide.height), (224, 224));
+    }
+}

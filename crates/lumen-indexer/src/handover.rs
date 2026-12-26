@@ -164,8 +164,14 @@ pub struct HandoverClient {
 
 impl HandoverClient {
     pub fn new(config: HandoverConfig) -> Result<Self, MlError> {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let roots: Vec<reqwest::Certificate> = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+            .iter()
+            .filter_map(|c| reqwest::Certificate::from_der(c.as_ref()).ok())
+            .collect();
         let http = reqwest::blocking::Client::builder()
             .user_agent("lumen-gallery/0.1")
+            .tls_certs_only(roots)
             .build()
             .map_err(|e| MlError::Runtime(e.to_string()))?;
         Ok(Self { config, http })
@@ -236,6 +242,12 @@ impl HandoverClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handover_client_tls_builder_initializes() {
+        let client = HandoverClient::new(HandoverConfig::default()).unwrap();
+        assert!(client.base_url().is_empty() || client.base_url().starts_with("http"));
+    }
 
     // Frozen golden output from `reference/ReFra-6.0.0/.../HandoverWireTest.kt`.
     const GOLDEN_ENVELOPE_HEX: &str = concat!(

@@ -3,8 +3,9 @@ use jni::objects::{Global, JByteArray, JIntArray, JObject, JValue};
 use jni::{jni_sig, jni_str, Env, EnvUnowned, JavaVM};
 use lumen_core::{LumenError, MediaMetadata, Result as LumenResult};
 use lumen_media::{set_media_hooks, MediaHooks};
+use parking_lot::RwLock;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 struct AndroidHandle {
     vm: JavaVM,
@@ -24,16 +25,21 @@ impl AndroidHandle {
 }
 
 struct AndroidMediaHooks {
-    handle: Arc<AndroidHandle>,
+    handle: Arc<RwLock<Option<Arc<AndroidHandle>>>>,
 }
 
 impl AndroidMediaHooks {
+    fn current_handle(&self) -> Option<Arc<AndroidHandle>> {
+        self.handle.read().clone()
+    }
+
     fn decode_png_bytes(
         &self,
         method: &str,
         args: impl FnOnce(&mut Env<'_>, &JObject<'_>) -> jni::errors::Result<Vec<u8>>,
     ) -> Option<LumenResult<DynamicImage>> {
-        match self.handle.with_env(args) {
+        let handle = self.current_handle()?;
+        match handle.with_env(args) {
             Ok(bytes) if !bytes.is_empty() => Some(
                 image::load_from_memory(&bytes).map_err(|e| {
                     LumenError::MediaDecode {
@@ -53,9 +59,9 @@ impl AndroidMediaHooks {
 
 impl MediaHooks for AndroidMediaHooks {
     fn probe_video(&self, path: &Path) -> Option<LumenResult<MediaMetadata>> {
+        let handle = self.current_handle()?;
         let p = path.to_string_lossy().into_owned();
-        let vals = self
-            .handle
+        let vals = handle
             .with_env(|env, act| {
                 let jpath = env.new_string(&p)?;
                 let obj = env
@@ -213,16 +219,18 @@ impl MediaHooks for AndroidMediaHooks {
     }
 }
 
-static REGISTERED: OnceLock<()> = OnceLock::new();
+fn active_handle_slot() -> &'static Arc<RwLock<Option<Arc<AndroidHandle>>>> {
+    static SLOT: std::sync::OnceLock<Arc<RwLock<Option<Arc<AndroidHandle>>>>> =
+        std::sync::OnceLock::new();
+    SLOT.get_or_init(|| Arc::new(RwLock::new(None)))
+}
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_jacky2060_lumen_MainActivity_nativeInitHooks<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     activity: JObject<'caller>,
 ) {
-    if REGISTERED.get().is_some() {
-        return;
-    }
+    let slot = active_handle_slot();
     let _ = unowned_env.with_env(|env| -> jni::errors::Result<()> {
         let vm = env.get_java_vm()?;
         let global = env.new_global_ref(activity)?;
@@ -230,8 +238,36 @@ pub extern "system" fn Java_io_github_jacky2060_lumen_MainActivity_nativeInitHoo
             vm,
             activity: global,
         });
-        set_media_hooks(Arc::new(AndroidMediaHooks { handle }));
-        let _ = REGISTERED.set(());
+        let mut guard = slot.write();
+        let was_empty = guard.is_none();
+        *guard = Some(handle);
+        drop(guard);
+        if was_empty {
+            set_media_hooks(Arc::new(AndroidMediaHooks {
+                handle: slot.clone(),
+            }));
+        }
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_jacky2060_lumen_MainActivity_nativeClearHooks<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    activity: JObject<'caller>,
+) {
+    let slot = active_handle_slot();
+    let _ = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        let mut guard = slot.write();
+        let should_clear = guard
+            .as_ref()
+            .is_some_and(|existing| {
+                env.is_same_object(&existing.activity, &activity)
+                    .unwrap_or(false)
+            });
+        if should_clear {
+            *guard = None;
+        }
         Ok(())
     });
 }

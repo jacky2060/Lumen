@@ -319,5 +319,12 @@ mod tests {
             .unwrap();
         assert_eq!(text_only.len(), 1);
         assert!(text_only[0].ocr_match);
+
+        // Special FTS5 syntax characters must not trigger SQLite syntax errors.
+        for tricky in ["\"hello*\"", "foo-bar", "OR NOT", "***", ""] {
+            let _ = store
+                .hybrid_search_rrf(tricky, None, None, 0.0, &SearchFilters::default(), 10)
+                .unwrap();
+        }
     }
 }

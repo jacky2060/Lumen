@@ -1,4 +1,82 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+
+class SelectionShortcuts extends StatefulWidget {
+  const SelectionShortcuts({
+    super.key,
+    required this.child,
+    required this.enabled,
+    required this.selectionMode,
+    required this.hasItems,
+    required this.onClear,
+    required this.onSelectAll,
+    required this.onDelete,
+  });
+
+  final Widget child;
+  final bool enabled;
+  final bool selectionMode;
+  final bool hasItems;
+  final VoidCallback onClear;
+  final VoidCallback onSelectAll;
+  final VoidCallback onDelete;
+
+  @override
+  State<SelectionShortcuts> createState() => _SelectionShortcutsState();
+}
+
+class _SelectionShortcutsState extends State<SelectionShortcuts> {
+  final FocusNode _focusNode = FocusNode(debugLabel: 'SelectionShortcuts');
+
+  @override
+  void dispose() {
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  bool _isEditableFocused() {
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary == null) return false;
+    final ctx = primary.context;
+    if (ctx == null) return false;
+    if (ctx.widget is EditableText) return true;
+    return ctx.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
+  KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
+    if (!widget.enabled || event is! KeyDownEvent) {
+      return KeyEventResult.ignored;
+    }
+    final editable = _isEditableFocused();
+    final key = event.logicalKey;
+    final kb = HardwareKeyboard.instance;
+    final primaryMod = kb.isControlPressed || kb.isMetaPressed;
+
+    if (key == LogicalKeyboardKey.escape && widget.selectionMode && !editable) {
+      widget.onClear();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyA && primaryMod && widget.hasItems && !editable) {
+      widget.onSelectAll();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.delete && widget.selectionMode && !editable) {
+      widget.onDelete();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Focus(
+      focusNode: _focusNode,
+      autofocus: true,
+      onKeyEvent: _handleKey,
+      child: widget.child,
+    );
+  }
+}
 
 class SelectionActionBar extends StatelessWidget {
   const SelectionActionBar({

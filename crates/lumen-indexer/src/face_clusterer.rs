@@ -224,6 +224,47 @@ pub fn cluster_faces(
         ci.iter().any(|p| is_excluded(j, p)) || cj.iter().any(|p| is_excluded(i, p))
     };
 
+    let has_any_exclude = excluded_by_face.iter().any(|s| !s.is_empty())
+        || !excluded_by_media.is_empty();
+    let mut comp_claimed: Vec<HashSet<String>> = if has_any_exclude {
+        (0..n).map(claimed_of).collect()
+    } else {
+        Vec::new()
+    };
+    let mut comp_excluded: Vec<HashSet<String>> = if has_any_exclude {
+        (0..n)
+            .map(|idx| {
+                let mut s = excluded_by_face[idx].clone();
+                if let Some(m) = excluded_by_media.get(&usable[idx].asset_id) {
+                    s.extend(m.iter().cloned());
+                }
+                s
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let merge_comp_sets = |dsu: &mut UnionFind,
+                           claimed: &mut [HashSet<String>],
+                           excluded: &mut [HashSet<String>],
+                           a: usize,
+                           b: usize| {
+        let ra = dsu.find(a);
+        let rb = dsu.find(b);
+        if ra == rb {
+            return;
+        }
+        dsu.union(ra, rb);
+        let new_root = dsu.find(ra);
+        let old_root = if new_root == ra { rb } else { ra };
+        if !claimed.is_empty() {
+            let moved_c = std::mem::take(&mut claimed[old_root]);
+            claimed[new_root].extend(moved_c);
+            let moved_e = std::mem::take(&mut excluded[old_root]);
+            excluded[new_root].extend(moved_e);
+        }
+    };
+
     // ── Must-link pinned faces ──
     let mut pinned_groups: HashMap<String, Vec<usize>> = HashMap::new();
     for (&idx, pins) in &pinned_by_face {
@@ -233,7 +274,13 @@ pub fn cluster_faces(
     }
     for indices in pinned_groups.values() {
         for k in 1..indices.len() {
-            dsu.union(indices[0], indices[k]);
+            merge_comp_sets(
+                &mut dsu,
+                &mut comp_claimed,
+                &mut comp_excluded,
+                indices[0],
+                indices[k],
+            );
         }
     }
 
@@ -258,7 +305,9 @@ pub fn cluster_faces(
 
     for i in 0..n {
         for j in (i + 1)..n {
-            if blocked(i, j) {
+            if blocked(i, j)
+                || usable[i].embedding.len() != usable[j].embedding.len()
+            {
                 continue;
             }
             let sim = dot_product(&usable[i].embedding, &usable[j].embedding);
@@ -278,14 +327,23 @@ pub fn cluster_faces(
     });
 
     for (i, j, sim) in edges {
-        if dsu.find(i) == dsu.find(j) {
+        let ri = dsu.find(i);
+        let rj = dsu.find(j);
+        if ri == rj {
             continue;
         }
         let strong = sim >= STRONG_LINK_THRESHOLD;
         let mutual = top_k[i].iter().any(|&(nb, _)| nb == j)
             && top_k[j].iter().any(|&(nb, _)| nb == i);
         if strong || mutual {
-            dsu.union(i, j);
+            if has_any_exclude {
+                let conflict = comp_claimed[ri].iter().any(|p| comp_excluded[rj].contains(p))
+                    || comp_claimed[rj].iter().any(|p| comp_excluded[ri].contains(p));
+                if conflict {
+                    continue;
+                }
+            }
+            merge_comp_sets(&mut dsu, &mut comp_claimed, &mut comp_excluded, ri, rj);
         }
     }
 
@@ -334,9 +392,34 @@ pub fn cluster_faces(
     // Regroup coherent outlier subgroups before re-attaching remaining singletons.
     if outliers.len() >= 2 {
         let mut odd = UnionFind::new(outliers.len());
+        let mut odd_claimed: Vec<HashSet<String>> = if has_any_exclude {
+            outliers.iter().map(|&idx| claimed_of(idx)).collect()
+        } else {
+            Vec::new()
+        };
+        let mut odd_excluded: Vec<HashSet<String>> = if has_any_exclude {
+            outliers
+                .iter()
+                .map(|&idx| {
+                    let mut s = excluded_by_face[idx].clone();
+                    if let Some(m) = excluded_by_media.get(&usable[idx].asset_id) {
+                        s.extend(m.iter().cloned());
+                    }
+                    s
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         for i in 0..outliers.len() {
             for j in (i + 1)..outliers.len() {
-                if odd.find(i) == odd.find(j) {
+                let ri = odd.find(i);
+                let rj = odd.find(j);
+                if ri == rj
+                    || blocked(outliers[i], outliers[j])
+                    || usable[outliers[i]].embedding.len()
+                        != usable[outliers[j]].embedding.len()
+                {
                     continue;
                 }
                 if dot_product(
@@ -344,7 +427,18 @@ pub fn cluster_faces(
                     &usable[outliers[j]].embedding,
                 ) >= LINK_THRESHOLD
                 {
-                    odd.union(i, j);
+                    if has_any_exclude {
+                        let conflict = odd_claimed[ri]
+                            .iter()
+                            .any(|p| odd_excluded[rj].contains(p))
+                            || odd_claimed[rj]
+                                .iter()
+                                .any(|p| odd_excluded[ri].contains(p));
+                        if conflict {
+                            continue;
+                        }
+                    }
+                    merge_comp_sets(&mut odd, &mut odd_claimed, &mut odd_excluded, ri, rj);
                 }
             }
         }
@@ -612,5 +706,89 @@ mod tests {
             &[sup],
         );
         assert_eq!(res_sup.unassigned_face_ids, vec![2, 10]);
+    }
+
+    #[test]
+    fn outlier_regrouping_respects_blocked_excludes() {
+        // Build a 3-face main cluster around dim 0, plus 2 similar outlier faces around dim 20
+        // that belong to different persons and have an EXCLUDE assertion blocking them together.
+        // We force the two outliers via an EXCLUDE against the main cluster person? Better:
+        // create 3 faces at dim 0 (p_main) and 2 identical faces at dim 20 (p_x, p_y) where
+        // face 4 is excluded from p_y and face 5 is assigned to p_y -> must not merge!
+        let mut main_faces = vec![
+            mk_face(1, 1, emb(0, 10, 0.9), Some("p_main")),
+            mk_face(2, 2, emb(0, 11, 0.9), Some("p_main")),
+            mk_face(3, 3, emb(0, 12, 0.9), Some("p_main")),
+            mk_face(4, 4, emb(20, 30, 0.95), Some("p_x")),
+            mk_face(5, 5, emb(20, 31, 0.95), Some("p_y")),
+        ];
+        // Also ensure a 6th bridge face causes 4 & 5 to split off if not blocked.
+        main_faces.push(mk_face(6, 6, emb(0, 20, 0.52), Some("p_main")));
+        let persons = vec![
+            PersonSeed { id: "p_main".into(), curated: false, face_count: 4 },
+            PersonSeed { id: "p_x".into(), curated: false, face_count: 1 },
+            PersonSeed { id: "p_y".into(), curated: false, face_count: 1 },
+        ];
+        let ex = FaceAssertionInput {
+            asset_id: 4,
+            left: 0.1,
+            top: 0.1,
+            right: 0.25,
+            bottom: 0.25,
+            person_id: "p_y".into(),
+            include: false,
+        };
+        let res = cluster_faces(&main_faces, &persons, &[ex], &[], &[]);
+        // Faces 4 and 5 must NEVER end up in the same cluster or person.
+        let p4 = person_of(&res, 4);
+        let p5 = person_of(&res, 5);
+        if p4.is_some() || p5.is_some() {
+            assert_ne!(p4, p5);
+        }
+        for comp in &res.fresh {
+            assert!(!(comp.face_ids.contains(&4) && comp.face_ids.contains(&5)));
+        }
+    }
+
+    #[test]
+    fn main_graph_transitive_exclude_and_dim_mismatch() {
+        // A (p1) -- B (neutral bridge) -- C (EXCLUDE p1): A and C must never share a cluster.
+        let base_a = emb(0, 10, 0.92);
+        let mut bridge = vec![0.0f32; 128];
+        bridge[0] = 0.72;
+        bridge[20] = 0.72;
+        let bridge = l2_normalize(&bridge);
+        let c = emb(20, 30, 0.92);
+
+        let faces = vec![
+            mk_face(1, 1, base_a, Some("p1")),
+            mk_face(2, 2, bridge, None),
+            mk_face(3, 3, c, None),
+            // Mismatched 512-d embedding must be skipped safely without panicking.
+            mk_face(4, 4, l2_normalize(&vec![0.5f32; 512]), None),
+        ];
+        let persons = vec![PersonSeed {
+            id: "p1".into(),
+            curated: false,
+            face_count: 1,
+        }];
+        let ex = FaceAssertionInput {
+            asset_id: 3,
+            left: 0.1,
+            top: 0.1,
+            right: 0.25,
+            bottom: 0.25,
+            person_id: "p1".into(),
+            include: false,
+        };
+        let res = cluster_faces(&faces, &persons, &[ex], &[], &[]);
+        for (_, comp) in &res.resolved {
+            assert!(!(comp.face_ids.contains(&1) && comp.face_ids.contains(&3)));
+            assert!(!(comp.face_ids.contains(&4) && comp.face_ids.len() > 1));
+        }
+        for comp in &res.fresh {
+            assert!(!(comp.face_ids.contains(&1) && comp.face_ids.contains(&3)));
+            assert!(!(comp.face_ids.contains(&4) && comp.face_ids.len() > 1));
+        }
     }
 }

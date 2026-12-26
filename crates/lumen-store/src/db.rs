@@ -387,20 +387,36 @@ impl LumenStore {
     }
 
     pub fn remove_asset_by_path_with_faces(&self, path: &Path) -> Result<(bool, Vec<i64>)> {
-        let id: Option<i64> = self
+        let (deleted, faces) = self.remove_assets_by_paths_with_faces(&[path.to_path_buf()])?;
+        Ok((deleted > 0, faces))
+    }
+
+    pub fn remove_assets_by_paths_with_faces(
+        &self,
+        paths: &[PathBuf],
+    ) -> Result<(usize, Vec<i64>)> {
+        if paths.is_empty() {
+            return Ok((0, Vec::new()));
+        }
+        let mut ids = Vec::new();
+        let mut stmt = self
             .conn
-            .query_row(
-                "SELECT id FROM assets WHERE path = ?1",
-                params![path.to_string_lossy()],
-                |r| r.get(0),
-            )
-            .optional()
+            .prepare("SELECT id FROM assets WHERE path = ?1")
             .map_err(|e| LumenError::Database(e.to_string()))?;
-        let Some(id) = id else {
-            return Ok((false, Vec::new()));
-        };
-        let (deleted, face_ids) = self.delete_assets_and_cleanup(&[id])?;
-        Ok((deleted > 0, face_ids))
+        for path in paths {
+            if let Some(id) = stmt
+                .query_row(params![path.to_string_lossy()], |r| r.get::<_, i64>(0))
+                .optional()
+                .map_err(|e| LumenError::Database(e.to_string()))?
+            {
+                ids.push(id);
+            }
+        }
+        drop(stmt);
+        if ids.is_empty() {
+            return Ok((0, Vec::new()));
+        }
+        self.delete_assets_and_cleanup(&ids)
     }
 
     pub fn get_asset(&self, id: AssetId) -> Result<Option<Asset>> {
@@ -1332,5 +1348,32 @@ mod tests {
             .unwrap();
         assert!(removed);
         assert_eq!(removed_faces, vec![vid_face_id]);
+    }
+
+    #[test]
+    fn remove_assets_by_paths_with_faces_handles_mixed_existing_and_missing() {
+        let store = LumenStore::open_in_memory().unwrap();
+        let a1 = store.upsert_asset(&sample_upsert("/b/one.jpg", "hb1", 10)).unwrap();
+        let a2 = store.upsert_asset(&sample_upsert("/b/two.jpg", "hb2", 10)).unwrap();
+        store
+            .conn_ref()
+            .execute(
+                "INSERT INTO faces (asset_id, revision_tag, left, top, right, bottom, confidence, embedding_f16, person_id)
+                 VALUES (?1, 'f1', 0, 0, 1, 1, 0.9, X'0000', NULL)",
+                params![a1.0],
+            )
+            .unwrap();
+        let fid1 = store.conn_ref().last_insert_rowid();
+
+        let (deleted, faces) = store
+            .remove_assets_by_paths_with_faces(&[
+                PathBuf::from("/b/missing.jpg"),
+                PathBuf::from("/b/one.jpg"),
+            ])
+            .unwrap();
+        assert_eq!(deleted, 1);
+        assert_eq!(faces, vec![fid1]);
+        assert!(store.get_asset(a1).unwrap().is_none());
+        assert!(store.get_asset(a2).unwrap().is_some());
     }
 }

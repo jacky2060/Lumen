@@ -24,6 +24,7 @@ class SearchView extends StatefulWidget {
 
 class _SearchViewState extends State<SearchView> {
   late final TextEditingController _ctrl;
+  final FocusNode _searchFocus = FocusNode();
 
   @override
   void initState() {
@@ -33,6 +34,7 @@ class _SearchViewState extends State<SearchView> {
 
   @override
   void dispose() {
+    _searchFocus.dispose();
     _ctrl.dispose();
     super.dispose();
   }
@@ -44,7 +46,18 @@ class _SearchViewState extends State<SearchView> {
     final pad = widget.isCompact ? 8.0 : 16.0;
 
     final searchAssets = s.searchHits.map((h) => h.asset).toList();
-    return Padding(
+    return SelectionShortcuts(
+      enabled: !s.viewerOpen,
+      selectionMode: s.isSelectionMode,
+      hasItems: searchAssets.isNotEmpty,
+      onClear: s.clearSelection,
+      onSelectAll: () => s.selectAllAssets(searchAssets),
+      onDelete: () async {
+        if (await confirmTrashSelected(context, s.selectedAssetIds.length)) {
+          await s.trashSelected(searchAssets);
+        }
+      },
+      child: Padding(
       padding: EdgeInsets.fromLTRB(pad, widget.isCompact ? 8 : 14, pad, 0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -53,7 +66,12 @@ class _SearchViewState extends State<SearchView> {
             SelectionActionBar(
               selectedCount: s.selectedAssetIds.length,
               totalCount: searchAssets.length,
-              onClear: s.clearSelection,
+              onClear: () {
+                s.clearSelection();
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted) _searchFocus.requestFocus();
+                });
+              },
               onSelectAll: () => s.selectAllAssets(searchAssets),
               onShare: () => s.shareSelected(searchAssets),
               onDelete: () async {
@@ -73,6 +91,7 @@ class _SearchViewState extends State<SearchView> {
               Expanded(
                 child: TextField(
                   controller: _ctrl,
+                  focusNode: _searchFocus,
                   textInputAction: TextInputAction.search,
                   decoration: InputDecoration(
                     hintText: 'Search photos, text, or concepts…',
@@ -200,7 +219,6 @@ class _SearchViewState extends State<SearchView> {
                                     density: 1,
                                     isCompact: widget.isCompact,
                                   );
-                                  final assets = s.searchHits.map((h) => h.asset).toList();
                                   return GridView.builder(
                                     padding: EdgeInsets.only(bottom: widget.bottomClearance),
                                     gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
@@ -213,16 +231,18 @@ class _SearchViewState extends State<SearchView> {
                                       final h = s.searchHits[i];
                                       if (h.asset.thumbPath.isEmpty) s.requestThumbsFor([h.asset]);
                                       return Stack(
+                                        key: ValueKey(h.asset.id),
                                         fit: StackFit.expand,
                                         children: [
                                           AssetTileWidget(
+                                            key: ValueKey(h.asset.id),
                                             asset: h.asset,
                                             selected: s.selectedAssetIds.contains(h.asset.id),
                                             selectionMode: s.isSelectionMode,
                                             onToggleSelect: () => s.toggleAssetSelection(h.asset.id),
-                                            onRangeSelect: () => s.selectAssetRange(assets, i),
+                                            onRangeSelect: () => s.selectAssetRange(searchAssets, i),
                                             onLongPressSelect: () => s.toggleAssetSelection(h.asset.id),
-                                            onTap: () => s.openViewer(assets, i),
+                                            onTap: () => s.openViewer(searchAssets, i),
                                           ),
                                           if (h.channels.isNotEmpty)
                                             Positioned(
@@ -255,9 +275,9 @@ class _SearchViewState extends State<SearchView> {
                                 itemBuilder: (context, i) {
                                   final h = s.searchHits[i];
                                   if (h.asset.thumbPath.isEmpty) s.requestThumbsFor([h.asset]);
-                                  final assets = s.searchHits.map((x) => x.asset).toList();
                                   final selected = s.selectedAssetIds.contains(h.asset.id);
                                   return ListTile(
+                                    key: ValueKey(h.asset.id),
                                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                                     selected: selected,
                                     selectedTileColor: scheme.primaryContainer.withValues(alpha: 0.45),
@@ -294,13 +314,13 @@ class _SearchViewState extends State<SearchView> {
                                     onTap: () {
                                       final kb = HardwareKeyboard.instance;
                                       if (kb.isShiftPressed) {
-                                        s.selectAssetRange(assets, i);
+                                        s.selectAssetRange(searchAssets, i);
                                       } else if (kb.isControlPressed ||
                                           kb.isMetaPressed ||
                                           s.isSelectionMode) {
                                         s.toggleAssetSelection(h.asset.id);
                                       } else {
-                                        s.openViewer(assets, i);
+                                        s.openViewer(searchAssets, i);
                                       }
                                     },
                                   );
@@ -308,6 +328,7 @@ class _SearchViewState extends State<SearchView> {
                               ),
           ),
         ],
+      ),
       ),
     );
   }

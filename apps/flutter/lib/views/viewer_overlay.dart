@@ -56,8 +56,7 @@ class _ViewerOverlayState extends State<ViewerOverlay>
   double _dismissOffsetY = 0.0;
   double _snapTargetRad = 0.0;
 
-  VoidCallback? _toggleVideoPlay;
-  VoidCallback? _toggleVideoMute;
+  final Map<int, (VoidCallback play, VoidCallback mute)> _videoControls = {};
 
   double get _currentAngleRad =>
       _displayAngleRad ?? (_quarterTurns * math.pi / 2);
@@ -192,6 +191,8 @@ class _ViewerOverlayState extends State<ViewerOverlay>
       _isQuickZooming = false;
       _secondTapActive = false;
       _lastTapUpTime = null;
+      _activePointerIds.clear();
+      _hadMultiTouchInGesture = false;
       _currentScale = 1.0;
       _dismissOffsetY = 0.0;
       _txCtrl.value = Matrix4.identity();
@@ -257,7 +258,12 @@ class _ViewerOverlayState extends State<ViewerOverlay>
   @override
   Widget build(BuildContext context) {
     final s = context.watch<LumenState>();
-    if (!s.viewerOpen || s.viewerList.isEmpty) return const SizedBox.shrink();
+    if (!s.viewerOpen || s.viewerList.isEmpty) {
+      _videoControls.clear();
+      return const SizedBox.shrink();
+    }
+    final activeIds = s.viewerList.map((a) => a.id).toSet();
+    _videoControls.removeWhere((id, _) => !activeIds.contains(id));
 
     final asset = s.viewerList[s.viewerIndex.clamp(0, s.viewerList.length - 1)];
     final detail = s.viewerDetail;
@@ -295,10 +301,10 @@ class _ViewerOverlayState extends State<ViewerOverlay>
         const SingleActivator(LogicalKeyboardKey.keyR): _rotate90,
         const SingleActivator(LogicalKeyboardKey.digit0): _resetTransform,
         const SingleActivator(LogicalKeyboardKey.space): () {
-          if (asset.isVideo) _toggleVideoPlay?.call();
+          if (asset.isVideo) _videoControls[asset.id]?.$1();
         },
         const SingleActivator(LogicalKeyboardKey.keyM): () {
-          if (asset.isVideo) _toggleVideoMute?.call();
+          if (asset.isVideo) _videoControls[asset.id]?.$2();
         },
         const SingleActivator(LogicalKeyboardKey.delete): () => _confirmTrash(context, s, asset),
         const SingleActivator(LogicalKeyboardKey.keyC, control: true): () {
@@ -415,8 +421,7 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                                 onTapVideo: _toggleChrome,
                                 onOpenExternal: () => s.openExternal(item.path),
                                 onControlsReady: (play, mute) {
-                                  _toggleVideoPlay = play;
-                                  _toggleVideoMute = mute;
+                                  _videoControls[item.id] = (play, mute);
                                 },
                               );
                             }

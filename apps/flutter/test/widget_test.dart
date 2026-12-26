@@ -508,4 +508,103 @@ void main() {
     expect(state.handleBack(), isTrue);
     expect(state.isPersonSelectionMode, isFalse);
   });
+
+  test('LumenState selection anchor handles empty Shift-range and deselect cleanly', () {
+    rust.FrbAsset mk(int id) => rust.FrbAsset(
+          id: id,
+          path: '/tmp/$id.jpg',
+          filename: '$id.jpg',
+          isVideo: false,
+          mimeType: 'image/jpeg',
+          sizeBytes: BigInt.from(100),
+          mtimeMs: 0,
+          dateKey: '2026-12-26',
+          sha256: '',
+          isFavorite: false,
+          isCorrupt: false,
+          thumbPath: '',
+        );
+
+    final state = LumenState(platform: PlatformBridge());
+    final assets = [mk(1), mk(2), mk(3), mk(4)];
+
+    // Starting Shift-range with no anchor selects target and sets anchor there.
+    state.selectAssetRange(assets, 1);
+    expect(state.selectedAssetIds, {2});
+    state.selectAssetRange(assets, 3);
+    expect(state.selectedAssetIds, {2, 3, 4});
+
+    // Deselecting the anchor clears the anchor rather than leaving a removed ID anchored.
+    state.toggleAssetSelection(2);
+    expect(state.selectedAssetIds, {3, 4});
+    state.selectAssetRange(assets, 0);
+    expect(state.selectedAssetIds, {1, 3, 4});
+  });
+
+  test('LumenState syncs favorites, duplicate/viewer thumbs, and prunes stale selections', () {
+    rust.FrbAsset mk(int id) => rust.FrbAsset(
+          id: id,
+          path: '/tmp/$id.jpg',
+          filename: '$id.jpg',
+          isVideo: false,
+          mimeType: 'image/jpeg',
+          sizeBytes: BigInt.from(100),
+          mtimeMs: 0,
+          dateKey: '2026-12-26',
+          sha256: '',
+          isFavorite: false,
+          isCorrupt: false,
+          thumbPath: '',
+        );
+
+    final a1 = mk(1);
+    final a2 = mk(2);
+    final state = LumenState(platform: PlatformBridge())
+      ..timelineAssets = [a1, a2]
+      ..personAssets = [a1]
+      ..collectionAssets = [a1]
+      ..viewerList = [a1, a2]
+      ..viewerOpen = true
+      ..viewerIndex = 1
+      ..searchHits = [rust.FrbSearchHit(asset: a1, semanticScore: 0.5, channels: 'SEM')]
+      ..duplicates = [
+        rust.FrbDuplicateEntry(
+          groupIndex: 0,
+          groupLabel: 'G1',
+          detail: 'Exact',
+          isKeeper: true,
+          asset: a1,
+        ),
+      ];
+
+    // Thumb updates reach duplicates and viewerList as well.
+    expect(state.applyThumbUpdateForTest(1, '/cache/1.jpg'), isTrue);
+    expect(state.duplicates[0].asset.thumbPath, '/cache/1.jpg');
+    expect(state.viewerList[0].thumbPath, '/cache/1.jpg');
+
+    // Favorite updates sync across every cached list.
+    state.applyFavoriteUpdateForTest(1, true);
+    expect(state.personAssets[0].isFavorite, isTrue);
+    expect(state.collectionAssets[0].isFavorite, isTrue);
+    expect(state.searchHits[0].asset.isFavorite, isTrue);
+    expect(state.duplicates[0].asset.isFavorite, isTrue);
+    expect(state.viewerList[0].isFavorite, isTrue);
+
+    // Deleting active viewer asset clamps viewerIndex and closes if empty.
+    state.removePathsFromCachedLists({'/tmp/2.jpg'});
+    expect(state.viewerList.map((a) => a.id), [1]);
+    expect(state.viewerIndex, 0);
+    expect(state.viewerOpen, isTrue);
+
+    // Pruning selections drops stale IDs no longer in the active tab list.
+    state.toggleAssetSelection(999);
+    state.pruneSelectionsForTest();
+    expect(state.selectedAssetIds, isEmpty);
+
+    // Entering category settings resets collectionIsAlbum.
+    state.setCategoriesMode(CategoriesMode.albumsGrid, isAlbum: true);
+    expect(state.collectionIsAlbum, isTrue);
+    state.setCategoriesMode(CategoriesMode.settings);
+    expect(state.collectionIsAlbum, isFalse);
+  });
 }

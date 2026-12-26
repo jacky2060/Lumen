@@ -192,3 +192,44 @@ fn build_gpt2_byte_encoder() -> HashMap<u8, char> {
         .zip(cs.into_iter().filter_map(char::from_u32))
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clip_tokenizer_truncates_and_handles_empty_input() {
+        let dir = std::env::temp_dir().join(format!("lumen_clip_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let vocab = dir.join("vocab.json");
+        let merges = dir.join("merges.txt");
+        std::fs::write(
+            &vocab,
+            r#"{"a":1,"a</w>":2,"b":3,"b</w>":4,"ab</w>":5,"cat</w>":6,"c":7,"t":8,"at</w>":9}"#,
+        )
+        .unwrap();
+        std::fs::write(&merges, "#version: 0.2\na b</w>\na t</w>\nc at</w>\n").unwrap();
+
+        let tok = ClipTokenizer::from_files(&vocab, &merges).unwrap();
+        let empty = tok.encode("!!! ???");
+        assert_eq!(empty.input_ids[0], CLIP_BOS_ID);
+        assert_eq!(empty.input_ids[1], CLIP_EOS_ID);
+        assert_eq!(empty.attention_mask[1], 1);
+        assert_eq!(empty.attention_mask[2], 0);
+
+        let merged = tok.encode("ab cat");
+        assert_eq!(merged.input_ids[0], CLIP_BOS_ID);
+        assert_eq!(merged.input_ids[1], 5);
+        assert_eq!(merged.input_ids[2], 6);
+        assert_eq!(merged.input_ids[3], CLIP_EOS_ID);
+
+        let long_text = vec!["ab"; 120].join(" ");
+        let long = tok.encode(&long_text);
+        assert_eq!(long.input_ids[0], CLIP_BOS_ID);
+        assert_eq!(long.input_ids[CLIP_MAX_LEN - 1], CLIP_EOS_ID);
+        assert!(long.attention_mask.iter().all(|&m| m == 1));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

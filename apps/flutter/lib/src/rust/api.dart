@@ -241,7 +241,7 @@ Future<String?> desktopPickFolder() =>
 Future<void> desktopCopyImage({required String path}) =>
     RustLib.instance.api.crateApiDesktopCopyImage(path: path);
 
-Future<void> desktopShareFile({required String path}) =>
+Future<String> desktopShareFile({required String path}) =>
     RustLib.instance.api.crateApiDesktopShareFile(path: path);
 
 Future<String> desktopShareFiles({required List<String> paths}) =>
@@ -253,7 +253,7 @@ Future<void> desktopOpenExternal({required String path}) =>
 Future<void> desktopTrashFile({required String path}) =>
     RustLib.instance.api.crateApiDesktopTrashFile(path: path);
 
-Future<void> desktopTrashFiles({required List<String> paths}) =>
+Future<List<String>> desktopTrashFiles({required List<String> paths}) =>
     RustLib.instance.api.crateApiDesktopTrashFiles(paths: paths);
 
 class FrbAlbum {

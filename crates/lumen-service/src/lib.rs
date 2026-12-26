@@ -16,7 +16,7 @@ use lumen_media::{decode_image, scan_barcodes};
 use lumen_ml_ort::{engine_descriptor, engine_group_id, open_embedding_engine, ModelManager};
 use lumen_store::{AssetUpsert, LumenStore, SearchFilters};
 use parking_lot::Mutex;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -55,6 +55,7 @@ pub struct LumenService {
     pub scan_running: AtomicBool,
     pub sha256_running: AtomicBool,
     pub download_running: AtomicBool,
+    download_queue: Mutex<VecDeque<String>>,
     pub user_cancelled: AtomicBool,
     pub shutting_down: AtomicBool,
     pub scan_cancel: Mutex<Arc<AtomicBool>>,
@@ -159,6 +160,7 @@ impl LumenService {
             scan_running: AtomicBool::new(false),
             sha256_running: AtomicBool::new(false),
             download_running: AtomicBool::new(false),
+            download_queue: Mutex::new(VecDeque::new()),
             user_cancelled: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
             scan_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
@@ -540,13 +542,10 @@ impl LumenService {
             return Ok(());
         }
         let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
-        let mut all_deleted_face_ids = Vec::new();
-        for path in paths {
-            let (_, deleted_face_ids) = store
-                .remove_asset_by_path_with_faces(Path::new(path))
-                .map_err(|e| e.to_string())?;
-            all_deleted_face_ids.extend(deleted_face_ids);
-        }
+        let bufs: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        let (_, all_deleted_face_ids) = store
+            .remove_assets_by_paths_with_faces(&bufs)
+            .map_err(|e| e.to_string())?;
         cleanup_deleted_face_covers(&self.thumb_root, &all_deleted_face_ids);
         self.emit(LumenEvent::RefreshNeeded(RefreshScope::All));
         self.emit_stats();
@@ -753,10 +752,33 @@ impl LumenService {
         if raw.is_empty() {
             return Ok(Vec::new());
         }
-        let people: std::collections::HashMap<String, PersonSummary> = self
-            .list_people()?
+        let needed: HashSet<&str> = raw
+            .iter()
+            .flat_map(|s| [s.first_id.as_str(), s.second_id.as_str()])
+            .collect();
+        let people: std::collections::HashMap<String, PersonSummary> = store
+            .list_persons()
+            .map_err(|e| e.to_string())?
             .into_iter()
-            .map(|p| (p.id.clone(), p))
+            .filter(|p| needed.contains(p.id.as_str()))
+            .map(|p| {
+                let cover_path = store
+                    .get_person_cover(&p.id)
+                    .ok()
+                    .flatten()
+                    .and_then(|c| ensure_face_cover_path(&self.thumb_root, &c))
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let summary = PersonSummary {
+                    id: p.id.clone(),
+                    name: p.display_name.unwrap_or_else(|| "Unnamed".into()),
+                    subtitle: format_face_count(p.face_count),
+                    face_count: p.face_count as u32,
+                    is_hidden: p.is_hidden,
+                    cover_path,
+                };
+                (p.id, summary)
+            })
             .collect();
         let mut out = Vec::with_capacity(raw.len());
         for s in raw {
@@ -778,24 +800,15 @@ impl LumenService {
         src_ids: &[String],
         new_name: Option<&str>,
     ) -> Result<(), String> {
-        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
-        for src_id in src_ids {
-            if src_id != dst_id {
-                store
-                    .merge_persons(dst_id, src_id)
-                    .map_err(|e| e.to_string())?;
-            }
+        if self.scan_running.load(Ordering::Acquire) {
+            return Err("Wait for active scan to finish before merging faces.".into());
         }
-        if let Some(name) = new_name {
-            let trimmed = name.trim();
-            let opt = if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed)
-            };
-            store
-                .rename_person(dst_id, opt)
-                .map_err(|e| e.to_string())?;
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        let merged = store
+            .merge_persons_batch(dst_id, src_ids, new_name)
+            .map_err(|e| e.to_string())?;
+        if merged == 0 && new_name.is_none() {
+            return Err("Selected face groups are no longer available.".into());
         }
         self.emit(LumenEvent::RefreshNeeded(RefreshScope::People));
         self.emit_stats();
@@ -812,6 +825,9 @@ impl LumenService {
     }
 
     pub fn recluster_people(&self) -> Result<String, String> {
+        if self.scan_running.load(Ordering::Acquire) {
+            return Err("Wait for active scan to finish before reclustering faces.".into());
+        }
         let mgr = ModelManager::new(self.models_dir.clone()).map_err(|e| e.to_string())?;
         if !mgr.is_group_ready("face-balanced") && !mgr.is_group_ready("face-accurate") {
             return Err(
@@ -1083,70 +1099,95 @@ impl LumenService {
     }
 
     pub fn download_model(self: &Arc<Self>, group_id: String) {
+        {
+            let mut q = self.download_queue.lock();
+            if !q.contains(&group_id) {
+                q.push_back(group_id.clone());
+            }
+        }
         if self
             .download_running
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
-            self.emit(LumenEvent::Toast(
-                "Another model download is already in progress.".into(),
-            ));
+            self.emit(LumenEvent::Toast(format!("Queued download for '{group_id}'")));
             return;
         }
         let svc = self.clone();
-        svc.emit(LumenEvent::DownloadProgress(DownloadProgressEvent {
-            active: true,
-            progress: 0.0,
-            label: group_id.clone(),
-        }));
         thread::spawn(move || {
-            let mut last_emit = Instant::now() - Duration::from_secs(1);
-            let res = match ModelManager::new(svc.models_dir.clone()) {
-                Ok(mgr) => mgr
-                    .download_group(&group_id, |file, done, total| {
-                        if last_emit.elapsed() >= Duration::from_millis(120)
-                            || total.is_some_and(|t| done >= t)
-                        {
-                            let (cur_mb, tot_mb) = match total {
-                                Some(t) if t > 0 => (
-                                    (done / (1024 * 1024)) as usize,
-                                    (t / (1024 * 1024)).max(1) as usize,
-                                ),
-                                _ => ((done / (1024 * 1024)) as usize, 0),
-                            };
-                            let label = if tot_mb > 0 {
-                                format!("{file} ({cur_mb}/{tot_mb} MB)")
-                            } else {
-                                format!("{file} ({cur_mb} MB)")
-                            };
-                            svc.emit(LumenEvent::DownloadProgress(DownloadProgressEvent {
-                                active: true,
-                                progress: scan_progress_fraction(cur_mb, tot_mb.max(1)),
-                                label,
-                            }));
-                            last_emit = Instant::now();
-                        }
-                    })
-                    .map(|files| format!("Installed {} file(s) for '{group_id}'", files.len()))
-                    .map_err(|e| format!("Download error: {e}")),
-                Err(e) => Err(format!("ModelManager error: {e}")),
-            };
-            svc.download_running.store(false, Ordering::Release);
+            loop {
+                let next_id = svc.download_queue.lock().pop_front();
+                let Some(gid) = next_id else {
+                    svc.download_running.store(false, Ordering::Release);
+                    // Re-check in case another item arrived right before clearing the flag.
+                    if svc.download_queue.lock().is_empty() {
+                        break;
+                    }
+                    if svc
+                        .download_running
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_err()
+                    {
+                        break;
+                    }
+                    continue;
+                };
+                svc.emit(LumenEvent::DownloadProgress(DownloadProgressEvent {
+                    active: true,
+                    progress: 0.0,
+                    label: gid.clone(),
+                }));
+                let mut last_emit = Instant::now() - Duration::from_secs(1);
+                let res = match ModelManager::new(svc.models_dir.clone()) {
+                    Ok(mgr) => mgr
+                        .download_group(&gid, |file, done, total| {
+                            if last_emit.elapsed() >= Duration::from_millis(120)
+                                || total.is_some_and(|t| done >= t)
+                            {
+                                let (cur_mb, tot_mb) = match total {
+                                    Some(t) if t > 0 => (
+                                        (done / (1024 * 1024)) as usize,
+                                        (t / (1024 * 1024)).max(1) as usize,
+                                    ),
+                                    _ => ((done / (1024 * 1024)) as usize, 0),
+                                };
+                                let label = if tot_mb > 0 {
+                                    format!("{file} ({cur_mb}/{tot_mb} MB)")
+                                } else {
+                                    format!("{file} ({cur_mb} MB)")
+                                };
+                                svc.emit(LumenEvent::DownloadProgress(DownloadProgressEvent {
+                                    active: true,
+                                    progress: scan_progress_fraction(cur_mb, tot_mb.max(1)),
+                                    label,
+                                }));
+                                last_emit = Instant::now();
+                            }
+                        })
+                        .map(|files| format!("Installed {} file(s) for '{gid}'", files.len()))
+                        .map_err(|e| format!("Download error: {e}")),
+                    Err(e) => Err(format!("ModelManager error: {e}")),
+                };
+                match res {
+                    Ok(msg) => svc.emit(LumenEvent::Toast(msg)),
+                    Err(err) => svc.emit(LumenEvent::Error(err)),
+                }
+                svc.emit(LumenEvent::RefreshNeeded(RefreshScope::Models));
+                svc.emit_stats();
+            }
             svc.emit(LumenEvent::DownloadProgress(DownloadProgressEvent {
                 active: false,
                 progress: 0.0,
                 label: String::new(),
             }));
-            match res {
-                Ok(msg) => svc.emit(LumenEvent::Toast(msg)),
-                Err(err) => svc.emit(LumenEvent::Error(err)),
-            }
-            svc.emit(LumenEvent::RefreshNeeded(RefreshScope::Models));
-            svc.emit_stats();
         });
     }
 
     pub fn import_model(&self, group_id: &str, dir: &str) -> Result<String, String> {
+        if self.download_running.load(Ordering::Acquire) || self.scan_running.load(Ordering::Acquire)
+        {
+            return Err("Wait for active download or scan to finish before importing a model.".into());
+        }
         let mgr = ModelManager::new(self.models_dir.clone()).map_err(|e| e.to_string())?;
         let files = mgr
             .import_local_group(group_id, Path::new(dir))
@@ -1157,6 +1198,10 @@ impl LumenService {
     }
 
     pub fn remove_model(&self, group_id: &str) -> Result<(), String> {
+        if self.download_running.load(Ordering::Acquire) || self.scan_running.load(Ordering::Acquire)
+        {
+            return Err("Wait for active download or scan to finish before removing a model.".into());
+        }
         let mgr = ModelManager::new(self.models_dir.clone()).map_err(|e| e.to_string())?;
         mgr.remove_group(group_id).map_err(|e| e.to_string())?;
         self.emit(LumenEvent::Toast(format!("Removed '{group_id}'")));
@@ -1232,6 +1277,10 @@ impl LumenService {
 
         if self.scan_running.load(Ordering::Acquire) {
             self.cancel_scan();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while self.scan_running.load(Ordering::Acquire) && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(25));
+            }
         }
 
         let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
@@ -1356,5 +1405,121 @@ impl LumenService {
             };
             svc.emit(LumenEvent::HandoverStatus(dto));
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lumen_core::LumenConfig;
+
+    fn make_temp_service(tag: &str) -> (PathBuf, Arc<LumenService>) {
+        let dir = std::env::temp_dir().join(format!(
+            "lumen_svc_test_{tag}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let svc = LumenService::new(
+            dir.join("lumen.db"),
+            dir.join("cache"),
+            dir.join("config.toml"),
+            LumenConfig::default(),
+        );
+        (dir, svc)
+    }
+
+    #[test]
+    fn ingest_mediastore_entries_prunes_permitted_kinds_and_skips_empty() {
+        let (dir, svc) = make_temp_service("mediastore");
+        let e_img1 = MediaStoreEntry {
+            path: "/m/keep.jpg".into(),
+            mime_type: "image/jpeg".into(),
+            size_bytes: 100,
+            mtime_ms: 1_000,
+            captured_at: None,
+            width: Some(10),
+            height: Some(10),
+            duration_ms: None,
+            orientation: None,
+        };
+        let e_img2 = MediaStoreEntry {
+            path: "/m/gone.jpg".into(),
+            ..e_img1.clone()
+        };
+        let e_vid = MediaStoreEntry {
+            path: "/m/clip.mp4".into(),
+            mime_type: "video/mp4".into(),
+            ..e_img1.clone()
+        };
+
+        assert_eq!(svc.ingest_mediastore_entries(vec![e_img1.clone(), e_img2, e_vid], true, true).unwrap(), 3);
+        // Empty snapshot must never wipe DB rows.
+        assert_eq!(svc.ingest_mediastore_entries(vec![], true, true).unwrap(), 0);
+        // Photo-only prune removes gone.jpg while preserving clip.mp4.
+        assert_eq!(svc.ingest_mediastore_entries(vec![e_img1], true, false).unwrap(), 1);
+        let store = LumenStore::open(&svc.db_path).unwrap();
+        let fps = store.load_sync_fingerprints().unwrap();
+        assert!(fps.contains_key("/m/keep.jpg"));
+        assert!(!fps.contains_key("/m/gone.jpg"));
+        assert!(fps.contains_key("/m/clip.mp4"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn service_guards_block_mutations_while_scan_or_download_active() {
+        let (dir, svc) = make_temp_service("guards");
+        svc.scan_running.store(true, Ordering::Release);
+        assert!(svc.merge_people("a", &["b".into()], None).is_err());
+        assert!(svc.recluster_people().is_err());
+        assert!(svc.remove_model("clip-vit-b32").is_err());
+        assert!(svc.import_model("clip-vit-b32", dir.to_str().unwrap()).is_err());
+        svc.scan_running.store(false, Ordering::Release);
+
+        svc.download_running.store(true, Ordering::Release);
+        assert!(svc.remove_model("clip-vit-b32").is_err());
+        assert!(svc.import_model("clip-vit-b32", dir.to_str().unwrap()).is_err());
+        svc.download_running.store(false, Ordering::Release);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_model_queue_dedups_and_drains() {
+        let (dir, svc) = make_temp_service("dlq");
+        let events = Arc::new(Mutex::new(Vec::<(bool, String)>::new()));
+        let events_cb = events.clone();
+        svc.set_event_listener(Some(Arc::new(move |ev| {
+            if let LumenEvent::DownloadProgress(p) = ev {
+                events_cb.lock().push((p.active, p.label));
+            }
+        })));
+
+        // Unknown group IDs fail immediately without network while still exercising queue dedup + drain.
+        svc.download_model("nonexistent-a".to_string());
+        svc.download_model("nonexistent-a".to_string());
+        svc.download_model("nonexistent-b".to_string());
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if !svc.download_running.load(Ordering::Acquire)
+                && svc.download_queue.lock().is_empty()
+                && events.lock().iter().any(|(active, _)| !*active)
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        assert!(!svc.download_running.load(Ordering::Acquire));
+        assert!(svc.download_queue.lock().is_empty());
+        let recorded = events.lock();
+        assert_eq!(recorded.last().map(|(a, _)| *a), Some(false));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

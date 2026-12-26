@@ -214,3 +214,66 @@ impl LumenStore {
             .map_err(|e| LumenError::Database(e.to_string()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::AssetUpsert;
+    use lumen_core::{AssetKind, MediaMetadata};
+    use std::path::PathBuf;
+
+    #[test]
+    fn replace_category_scores_preserves_manual_and_exclusions() {
+        let store = LumenStore::open_in_memory().unwrap();
+        let mk = |p: &str, h: &str| AssetUpsert {
+            path: PathBuf::from(p),
+            sha256: h.into(),
+            kind: AssetKind::Image,
+            mime_type: "image/jpeg".into(),
+            size_bytes: 100,
+            mtime_ms: 1,
+            metadata: MediaMetadata::default(),
+            is_corrupt: false,
+            last_error: None,
+        };
+        let a_manual = store.upsert_asset(&mk("/c/manual.jpg", "cm1")).unwrap();
+        let a_excl = store.upsert_asset(&mk("/c/excl.jpg", "cm2")).unwrap();
+        let a_auto = store.upsert_asset(&mk("/c/auto.jpg", "cm3")).unwrap();
+
+        let cat = store
+            .upsert_category(None, "Pets", "cat, dog", 0.5, true)
+            .unwrap();
+        store
+            .conn_ref()
+            .execute(
+                "INSERT INTO asset_categories(asset_id, category_id, model_id, score, is_manual)
+                 VALUES (?1, ?2, 'manual', 1.0, 1)",
+                params![a_manual.0, cat.id],
+            )
+            .unwrap();
+        store.exclude_asset_from_category(&cat.id, a_excl).unwrap();
+
+        let inserted = store
+            .replace_category_scores(
+                &cat.id,
+                "m1",
+                &[(a_excl, 0.99), (a_auto, 0.80)],
+            )
+            .unwrap();
+        assert_eq!(inserted, 1);
+
+        let ids: HashSet<AssetId> = store
+            .list_category_assets(&cat.id)
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert!(ids.contains(&a_manual));
+        assert!(ids.contains(&a_auto));
+        assert!(!ids.contains(&a_excl));
+
+        assert!(store
+            .exclude_asset_from_category("nonexistent-category", a_auto)
+            .is_err());
+    }
+}

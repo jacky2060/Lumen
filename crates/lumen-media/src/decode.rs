@@ -281,3 +281,25 @@ pub fn apply_exif_orientation(img: DynamicImage, orientation: u32) -> DynamicIma
         _ => img,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::RgbImage;
+
+    #[test]
+    fn apply_exif_orientation_handles_all_tags_1_to_8() {
+        // Asymmetric 2x3 image so dimension swaps for 5..=8 are unambiguous.
+        let src = DynamicImage::ImageRgb8(RgbImage::from_fn(2, 3, |x, y| {
+            image::Rgb([(x * 100) as u8, (y * 80) as u8, 42])
+        }));
+        for tag in 1..=4 {
+            let out = apply_exif_orientation(src.clone(), tag);
+            assert_eq!((out.width(), out.height()), (2, 3));
+        }
+        for tag in 5..=8 {
+            let out = apply_exif_orientation(src.clone(), tag);
+            assert_eq!((out.width(), out.height()), (3, 2));
+        }
+    }
+}

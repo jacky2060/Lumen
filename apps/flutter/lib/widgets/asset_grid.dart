@@ -168,6 +168,7 @@ class AssetGrid extends StatefulWidget {
 class _AssetGridState extends State<AssetGrid> {
   List<AssetGridSection> _sections = const [];
   List<int> _offsets = const [];
+  List<rust.FrbAsset>? _cachedList;
   int _cachedLen = -1;
   int _cachedGroupMode = -1;
   int? _cachedFirstId;
@@ -176,14 +177,34 @@ class _AssetGridState extends State<AssetGrid> {
   String _cachedLastDate = '';
 
   final Map<int, Offset> _activePointers = {};
+  (int, int)? _pinchPair;
   double? _pinchStartSpan;
   int? _pinchStartCols;
+  int? _lastAppliedCols;
   bool _isPinching = false;
+  bool _multiTouchActive = false;
+  bool _ctrlHeld = false;
   int? _zoomBadgeCols;
   Timer? _zoomBadgeTimer;
 
   @override
+  void initState() {
+    super.initState();
+    _ctrlHeld = HardwareKeyboard.instance.isControlPressed;
+    HardwareKeyboard.instance.addHandler(_onKeyEvent);
+  }
+
+  bool _onKeyEvent(KeyEvent event) {
+    final held = HardwareKeyboard.instance.isControlPressed;
+    if (held != _ctrlHeld && mounted) {
+      setState(() => _ctrlHeld = held);
+    }
+    return false;
+  }
+
+  @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onKeyEvent);
     _zoomBadgeTimer?.cancel();
     super.dispose();
   }
@@ -201,7 +222,8 @@ class _AssetGridState extends State<AssetGrid> {
   }
 
   void _applyZoomCols(int currentCols, int nextCols, {required bool haptic}) {
-    if (nextCols == currentCols) return;
+    if (nextCols == currentCols || nextCols == _lastAppliedCols) return;
+    _lastAppliedCols = nextCols;
     if (haptic && widget.isCompact) {
       unawaited(HapticFeedback.selectionClick());
     }
@@ -216,7 +238,8 @@ class _AssetGridState extends State<AssetGrid> {
     final lastId = len > 0 ? assets.last.id : null;
     final firstDate = len > 0 ? assets.first.dateKey : '';
     final lastDate = len > 0 ? assets.last.dateKey : '';
-    if (len == _cachedLen &&
+    if (identical(assets, _cachedList) &&
+        len == _cachedLen &&
         widget.groupMode == _cachedGroupMode &&
         firstId == _cachedFirstId &&
         lastId == _cachedLastId &&
@@ -224,6 +247,7 @@ class _AssetGridState extends State<AssetGrid> {
         lastDate == _cachedLastDate) {
       return;
     }
+    _cachedList = assets;
     _cachedLen = len;
     _cachedGroupMode = widget.groupMode;
     _cachedFirstId = firstId;
@@ -240,15 +264,26 @@ class _AssetGridState extends State<AssetGrid> {
     _offsets = offsets;
   }
 
-  double? _currentTwoFingerSpan() {
-    if (_activePointers.length < 2) return null;
-    final it = _activePointers.values.iterator;
-    it.moveNext();
-    final p1 = it.current;
-    it.moveNext();
-    final p2 = it.current;
+  double? _pairSpan((int, int)? pair) {
+    if (pair == null) return null;
+    final p1 = _activePointers[pair.$1];
+    final p2 = _activePointers[pair.$2];
+    if (p1 == null || p2 == null) return null;
     return (p1 - p2).distance;
   }
+
+  (int, int)? _pickPinchPair() {
+    if (_activePointers.length < 2) return null;
+    final it = _activePointers.keys.iterator;
+    it.moveNext();
+    final a = it.current;
+    it.moveNext();
+    final b = it.current;
+    return (a, b);
+  }
+
+  bool _isTouchLike(PointerDeviceKind kind) =>
+      kind == PointerDeviceKind.touch || kind == PointerDeviceKind.stylus;
 
   @override
   Widget build(BuildContext context) {
@@ -274,7 +309,9 @@ class _AssetGridState extends State<AssetGrid> {
 
         final scrollView = CustomScrollView(
           key: PageStorageKey<String>(widget.storageKey),
-          physics: _isPinching ? const NeverScrollableScrollPhysics() : null,
+          physics: (_isPinching || (canZoom && _ctrlHeld))
+              ? const NeverScrollableScrollPhysics()
+              : null,
           slivers: [
             for (var si = 0; si < sections.length; si++) ...[
               if (sections[si].majorTitle != null)
@@ -335,18 +372,31 @@ class _AssetGridState extends State<AssetGrid> {
                     }
                     final selected = widget.selectedIds.contains(item.id);
                     return AssetTileWidget(
+                      key: ValueKey(item.id),
                       asset: item,
                       selected: selected,
                       selectionMode: widget.selectionMode,
-                      onTap: () => widget.onTapAsset(widget.assets, flatIdx),
+                      onTap: () {
+                        if (_multiTouchActive || _isPinching) return;
+                        widget.onTapAsset(widget.assets, flatIdx);
+                      },
                       onToggleSelect: widget.onToggleSelect != null
-                          ? () => widget.onToggleSelect!(item, flatIdx)
+                          ? () {
+                              if (_multiTouchActive || _isPinching) return;
+                              widget.onToggleSelect!(item, flatIdx);
+                            }
                           : null,
                       onRangeSelect: widget.onRangeSelect != null
-                          ? () => widget.onRangeSelect!(item, flatIdx)
+                          ? () {
+                              if (_multiTouchActive || _isPinching) return;
+                              widget.onRangeSelect!(item, flatIdx);
+                            }
                           : null,
                       onLongPressSelect: widget.onLongPressSelect != null
-                          ? () => widget.onLongPressSelect!(item, flatIdx)
+                          ? () {
+                              if (_multiTouchActive || _isPinching) return;
+                              widget.onLongPressSelect!(item, flatIdx);
+                            }
                           : null,
                     );
                   },
@@ -364,20 +414,42 @@ class _AssetGridState extends State<AssetGrid> {
           children: [
             Listener(
               onPointerDown: (e) {
+                if (!_isTouchLike(e.kind)) return;
                 _activePointers[e.pointer] = e.localPosition;
-                if (_activePointers.length >= 2 && !_isPinching) {
-                  _pinchStartSpan = _currentTwoFingerSpan();
-                  _pinchStartCols = cols;
-                  setState(() => _isPinching = true);
+                if (_activePointers.length >= 2) {
+                  _multiTouchActive = true;
+                  if (_pinchPair == null) {
+                    _pinchPair = _pickPinchPair();
+                    _pinchStartSpan = _pairSpan(_pinchPair);
+                    _pinchStartCols = cols;
+                    _lastAppliedCols = cols;
+                  }
                 }
               },
               onPointerMove: (e) {
                 if (!_activePointers.containsKey(e.pointer)) return;
                 _activePointers[e.pointer] = e.localPosition;
-                if (!_isPinching || _activePointers.length < 2) return;
+                if (_activePointers.length < 2) return;
+                final pair = _pinchPair ?? _pickPinchPair();
+                if (pair != _pinchPair) {
+                  _pinchPair = pair;
+                  _pinchStartSpan = _pairSpan(pair);
+                  _pinchStartCols = cols;
+                  _lastAppliedCols = cols;
+                  return;
+                }
+                final curSpan = _pairSpan(pair);
+                if (!_isPinching) {
+                  if (curSpan != null && curSpan >= 24.0) {
+                    _pinchStartSpan = curSpan;
+                    _pinchStartCols = cols;
+                    _lastAppliedCols = cols;
+                    setState(() => _isPinching = true);
+                  }
+                  return;
+                }
                 final startSpan = _pinchStartSpan;
                 final startCols = _pinchStartCols;
-                final curSpan = _currentTwoFingerSpan();
                 if (startSpan == null ||
                     startCols == null ||
                     curSpan == null ||
@@ -394,18 +466,41 @@ class _AssetGridState extends State<AssetGrid> {
               },
               onPointerUp: (e) {
                 _activePointers.remove(e.pointer);
-                if (_isPinching && _activePointers.length < 2) {
+                if (_activePointers.isEmpty) {
+                  _multiTouchActive = false;
+                }
+                if (_activePointers.length < 2) {
+                  _pinchPair = null;
                   _pinchStartSpan = null;
                   _pinchStartCols = null;
-                  setState(() => _isPinching = false);
+                  _lastAppliedCols = null;
+                  if (_isPinching) setState(() => _isPinching = false);
+                } else if (_pinchPair != null &&
+                    (e.pointer == _pinchPair!.$1 || e.pointer == _pinchPair!.$2)) {
+                  // Rebase seamlessly onto the remaining two pointers.
+                  _pinchPair = _pickPinchPair();
+                  _pinchStartSpan = _pairSpan(_pinchPair);
+                  _pinchStartCols = cols;
+                  _lastAppliedCols = cols;
                 }
               },
               onPointerCancel: (e) {
                 _activePointers.remove(e.pointer);
-                if (_isPinching && _activePointers.length < 2) {
+                if (_activePointers.isEmpty) {
+                  _multiTouchActive = false;
+                }
+                if (_activePointers.length < 2) {
+                  _pinchPair = null;
                   _pinchStartSpan = null;
                   _pinchStartCols = null;
-                  setState(() => _isPinching = false);
+                  _lastAppliedCols = null;
+                  if (_isPinching) setState(() => _isPinching = false);
+                } else if (_pinchPair != null &&
+                    (e.pointer == _pinchPair!.$1 || e.pointer == _pinchPair!.$2)) {
+                  _pinchPair = _pickPinchPair();
+                  _pinchStartSpan = _pairSpan(_pinchPair);
+                  _pinchStartCols = cols;
+                  _lastAppliedCols = cols;
                 }
               },
               onPointerSignal: (event) {
@@ -418,6 +513,7 @@ class _AssetGridState extends State<AssetGrid> {
                       if (scroll.scrollDelta.dy == 0) return;
                       final delta = scroll.scrollDelta.dy < 0 ? -1 : 1;
                       final nextCols = (cols + delta).clamp(minCols, maxCols);
+                      _lastAppliedCols = null;
                       _applyZoomCols(cols, nextCols, haptic: false);
                     },
                   );

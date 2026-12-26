@@ -80,6 +80,7 @@ class VideoPlayerPlugin(
                 if (existing != null && existingEntry != null) {
                     generation += 1L
                     handler.removeCallbacks(positionTick)
+                    existing.playWhenReady = false
                     existing.stop()
                     existing.clearMediaItems()
                     existing.volume = 1f

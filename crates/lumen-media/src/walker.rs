@@ -106,3 +106,17 @@ pub fn walk_media_dirs(dirs: &[PathBuf], ignore_globs: &[String]) -> Result<Vec<
 
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_ignored_under_ignores_hidden_children_not_hidden_ancestors() {
+        let ignore = build_ignore_set(&[".*".into(), "**/.*".into()]).unwrap();
+        let root = Path::new("/tmp/.hidden_root");
+        assert!(!is_ignored_under(root, Path::new("/tmp/.hidden_root/photo.jpg"), &ignore));
+        assert!(is_ignored_under(root, Path::new("/tmp/.hidden_root/.trash/photo.jpg"), &ignore));
+        assert!(is_ignored_under(root, Path::new("/tmp/.hidden_root/.secret.jpg"), &ignore));
+    }
+}

@@ -481,6 +481,7 @@ class _SettingsViewState extends State<SettingsView> {
     VoidCallback? onAction,
     Widget? extra,
   }) {
+    final modelBusy = s.downloadActive || s.scanActive;
     final scheme = Theme.of(context).colorScheme;
     return Card(
       child: Padding(
@@ -524,7 +525,7 @@ class _SettingsViewState extends State<SettingsView> {
                                   ? scheme.primary
                                   : scheme.onSurfaceVariant,
                             ),
-                            onPressed: () => onSelect(m),
+                            onPressed: modelBusy ? null : () => onSelect(m),
                           ),
                         Expanded(
                           child: Column(
@@ -578,13 +579,15 @@ class _SettingsViewState extends State<SettingsView> {
                             child: const Text('Download'),
                           ),
                         OutlinedButton(
-                          onPressed: () => s.importModel(m.id),
+                          onPressed: modelBusy ? null : () => s.importModel(m.id),
                           child: const Text('Import'),
                         ),
                         if (m.installed)
                           TextButton(
                             style: TextButton.styleFrom(foregroundColor: scheme.error),
-                            onPressed: () async {
+                            onPressed: modelBusy
+                                ? null
+                                : () async {
                               final ok = await showDialog<bool>(
                                 context: context,
                                 builder: (ctx) => AlertDialog(

@@ -192,21 +192,39 @@ fn split_words_proportional(text: &str, l: f32, t: f32, r: f32, b: f32, conf: f3
     let total_chars = text.chars().count().max(1) as f32;
     let width = r - l;
     let mut words = Vec::new();
-    let mut cursor = 0usize;
-    for part in text.split_whitespace() {
-        let start_chars = text[..cursor].chars().count();
-        let part_chars = part.chars().count();
-        let wl = l + width * (start_chars as f32 / total_chars);
-        let wr = l + width * ((start_chars + part_chars) as f32 / total_chars);
+    let mut in_word = false;
+    let mut word_start_byte = 0usize;
+    let mut word_start_char = 0usize;
+    let mut char_idx = 0usize;
+
+    for (byte_idx, ch) in text.char_indices() {
+        if ch.is_whitespace() {
+            if in_word {
+                let wl = l + width * (word_start_char as f32 / total_chars);
+                let wr = l + width * (char_idx as f32 / total_chars);
+                words.push(OcrWord {
+                    text: text[word_start_byte..byte_idx].to_string(),
+                    quad: [(wl, t), (wr, t), (wr, b), (wl, b)],
+                    confidence: conf,
+                });
+                in_word = false;
+            }
+        } else if !in_word {
+            word_start_byte = byte_idx;
+            word_start_char = char_idx;
+            in_word = true;
+        }
+        char_idx += 1;
+    }
+
+    if in_word {
+        let wl = l + width * (word_start_char as f32 / total_chars);
+        let wr = l + width * (char_idx as f32 / total_chars);
         words.push(OcrWord {
-            text: part.to_string(),
+            text: text[word_start_byte..].to_string(),
             quad: [(wl, t), (wr, t), (wr, b), (wl, b)],
             confidence: conf,
         });
-        cursor += part.len() + 1;
-        if cursor > text.len() {
-            cursor = text.len();
-        }
     }
     words
 }
@@ -240,4 +258,48 @@ fn parse_paddle_dict(path: &Path) -> Result<Vec<String>, MlError> {
     // PaddleOCR appends a space token at the end of character_dict.
     dict.push(" ".into());
     Ok(dict)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn split_words_proportional_handles_utf8_tabs_and_multiple_spaces() {
+        for input in [
+            "  hello\t\tworld",
+            "Привіт  світ",
+            "a   é   b",
+            "single",
+        ] {
+            let words = split_words_proportional(input, 10.0, 20.0, 110.0, 40.0, 0.9);
+            assert!(!words.is_empty());
+            let mut prev_r = 10.0f32;
+            for w in &words {
+                let wl = w.quad[0].0;
+                let wr = w.quad[1].0;
+                assert!(wl >= prev_r - 1e-4 && wr > wl && wr <= 110.0 + 1e-4);
+                prev_r = wr;
+            }
+        }
+        assert!(split_words_proportional("", 0.0, 0.0, 10.0, 10.0, 1.0).is_empty());
+        assert!(split_words_proportional("   \t  ", 0.0, 0.0, 10.0, 10.0, 1.0).is_empty());
+    }
+
+    #[test]
+    fn parse_paddle_dict_reads_entries_and_appends_space() {
+        let dir = tempdir().unwrap();
+        let yml = dir.path().join("inference.yml");
+        std::fs::write(
+            &yml,
+            "Global:\n  character_dict:\n  - a\n  # comment\n  - 'b'\n  - \"'\"\nOther:\n  x: 1\n",
+        )
+        .unwrap();
+        let dict = parse_paddle_dict(&yml).unwrap();
+        assert_eq!(dict.last().map(String::as_str), Some(" "));
+        assert!(dict.len() == 4);
+        assert_eq!(dict[0], "a");
+        assert_eq!(dict[1], "b");
+    }
 }

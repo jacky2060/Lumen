@@ -21,21 +21,10 @@ class PeopleView extends StatelessWidget {
   final double bottomClearance;
 
   Future<void> _renameDialog(BuildContext context, LumenState s, rust.FrbPerson p) async {
-    final ctrl = TextEditingController(text: p.name == 'Unnamed' ? '' : p.name);
     final res = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Rename person'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          decoration: const InputDecoration(hintText: 'Enter name'),
-          onSubmitted: (v) => Navigator.pop(ctx, v),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('Save')),
-        ],
+      builder: (_) => _RenamePersonDialog(
+        initialName: p.name == 'Unnamed' ? '' : p.name,
       ),
     );
     if (res != null) {
@@ -80,116 +69,23 @@ class PeopleView extends StatelessWidget {
         if (aNamed != bNamed) return aNamed ? -1 : 1;
         return b.faceCount.compareTo(a.faceCount);
       });
-    var dstId = sorted.first.id;
-    final initialName = sorted.first.name == 'Unnamed' ? '' : sorted.first.name;
-    final nameCtrl = TextEditingController(text: initialName);
 
-    final confirmed = await showDialog<bool>(
+    final result = await showDialog<({String dstId, String? newName})>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setState) {
-          final scheme = Theme.of(ctx).colorScheme;
-          return AlertDialog(
-            title: Text('Merge ${sorted.length} face groups'),
-            content: SizedBox(
-              width: 360,
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      'Choose which cover & identity to keep. All faces will be pinned together across rescans.',
-                      style: Theme.of(ctx)
-                          .textTheme
-                          .bodySmall
-                          ?.copyWith(color: scheme.onSurfaceVariant),
-                    ),
-                    const SizedBox(height: 10),
-                    for (final p in sorted)
-                      InkWell(
-                        borderRadius: BorderRadius.circular(12),
-                        onTap: () {
-                          setState(() {
-                            dstId = p.id;
-                            nameCtrl.text = p.name == 'Unnamed' ? '' : p.name;
-                          });
-                        },
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                          child: Row(
-                            children: [
-                              Icon(
-                                dstId == p.id
-                                    ? Icons.radio_button_checked_rounded
-                                    : Icons.radio_button_off_rounded,
-                                color: dstId == p.id ? scheme.primary : scheme.onSurfaceVariant,
-                                size: 20,
-                              ),
-                              const SizedBox(width: 10),
-                              CircleAvatar(
-                                radius: 18,
-                                backgroundColor: scheme.surfaceContainerHigh,
-                                backgroundImage:
-                                    p.coverPath.isNotEmpty ? FileImage(File(p.coverPath)) : null,
-                                child: p.coverPath.isEmpty
-                                    ? Icon(
-                                        Icons.person_rounded,
-                                        size: 18,
-                                        color: scheme.onSurfaceVariant,
-                                      )
-                                    : null,
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-                                    Text(
-                                      p.subtitle,
-                                      style: Theme.of(ctx)
-                                          .textTheme
-                                          .labelSmall
-                                          ?.copyWith(color: scheme.onSurfaceVariant),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: nameCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Merged name (optional)',
-                        hintText: 'Leave blank for Unnamed',
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-              FilledButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('Merge'),
-              ),
-            ],
-          );
-        },
-      ),
+      builder: (_) => MergePersonDialog(candidates: sorted),
     );
 
-    if (confirmed == true) {
-      final srcIds = sorted.map((p) => p.id).where((id) => id != dstId).toList();
-      final name = nameCtrl.text;
-      await s.mergePeople(dstId: dstId, srcIds: srcIds, newName: name);
+    if (result != null) {
+      final srcIds = sorted
+          .map((p) => p.id)
+          .where((id) => id != result.dstId)
+          .toList();
+      await s.mergePeople(
+        dstId: result.dstId,
+        srcIds: srcIds,
+        newName: result.newName,
+      );
     }
-    nameCtrl.dispose();
   }
 
   Future<void> _showMergeIntoPicker(
@@ -252,7 +148,18 @@ class PeopleView extends StatelessWidget {
 
     if (s.peopleMode == PeopleMode.detail && s.activePerson != null) {
       final p = s.activePerson!;
-      return Padding(
+      return SelectionShortcuts(
+        enabled: !s.viewerOpen,
+        selectionMode: s.isSelectionMode,
+        hasItems: s.personAssets.isNotEmpty,
+        onClear: s.clearSelection,
+        onSelectAll: () => s.selectAllAssets(s.personAssets),
+        onDelete: () async {
+          if (await confirmTrashSelected(context, s.selectedAssetIds.length)) {
+            await s.trashSelected(s.personAssets);
+          }
+        },
+        child: Padding(
         padding: EdgeInsets.fromLTRB(pad, 10, pad, 0),
         child: Column(
           children: [
@@ -314,31 +221,49 @@ class PeopleView extends StatelessWidget {
               ),
             const SizedBox(height: 8),
             Expanded(
-              child: AssetGrid(
-                assets: s.personAssets,
-                groupMode: 2,
-                density: 1,
-                isCompact: isCompact,
-                storageKey: 'person_detail_${p.id}',
-                bottomPadding: bottomClearance,
-                selectedIds: s.selectedAssetIds,
-                selectionMode: s.isSelectionMode,
-                onToggleSelect: (a, _) => s.toggleAssetSelection(a.id),
-                onRangeSelect: (_, idx) => s.selectAssetRange(s.personAssets, idx),
-                onLongPressSelect: (a, _) => s.toggleAssetSelection(a.id),
-                onTapAsset: s.openViewer,
-                onRequestThumbs: s.requestThumbsFor,
-              ),
+              child: s.personAssets.isEmpty
+                  ? Center(
+                      child: Text(
+                        'No photos for this person yet.',
+                        style: Theme.of(context)
+                            .textTheme
+                            .bodyMedium
+                            ?.copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                    )
+                  : AssetGrid(
+                      assets: s.personAssets,
+                      groupMode: 2,
+                      density: 1,
+                      isCompact: isCompact,
+                      storageKey: 'person_detail_${p.id}',
+                      bottomPadding: bottomClearance,
+                      selectedIds: s.selectedAssetIds,
+                      selectionMode: s.isSelectionMode,
+                      onToggleSelect: (a, _) => s.toggleAssetSelection(a.id),
+                      onRangeSelect: (_, idx) => s.selectAssetRange(s.personAssets, idx),
+                      onLongPressSelect: (a, _) => s.toggleAssetSelection(a.id),
+                      onTapAsset: s.openViewer,
+                      onRequestThumbs: s.requestThumbsFor,
+                    ),
             ),
           ],
         ),
+      ),
       );
     }
 
     final selectedPeople =
         s.people.where((p) => s.selectedPersonIds.contains(p.id)).toList();
 
-    return Padding(
+    return SelectionShortcuts(
+      enabled: !s.viewerOpen,
+      selectionMode: s.isPersonSelectionMode,
+      hasItems: false,
+      onClear: s.clearPersonSelection,
+      onSelectAll: () {},
+      onDelete: () {},
+      child: Padding(
       padding: EdgeInsets.fromLTRB(pad, 10, pad, 0),
       child: Column(
         children: [
@@ -477,6 +402,7 @@ class PeopleView extends StatelessWidget {
                         itemBuilder: (context, i) {
                           final p = s.people[i];
                           return _PersonAvatarCard(
+                            key: ValueKey(p.id),
                             person: p,
                             selected: s.selectedPersonIds.contains(p.id),
                             selectionMode: s.isPersonSelectionMode,
@@ -503,12 +429,209 @@ class PeopleView extends StatelessWidget {
           ),
         ],
       ),
+      ),
+    );
+  }
+}
+
+class _RenamePersonDialog extends StatefulWidget {
+  const _RenamePersonDialog({required this.initialName});
+  final String initialName;
+
+  @override
+  State<_RenamePersonDialog> createState() => _RenamePersonDialogState();
+}
+
+class _RenamePersonDialogState extends State<_RenamePersonDialog> {
+  late final TextEditingController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialName);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Rename person'),
+      content: TextField(
+        controller: _ctrl,
+        autofocus: true,
+        decoration: const InputDecoration(hintText: 'Enter name'),
+        onSubmitted: (v) => Navigator.pop(context, v),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(context, _ctrl.text), child: const Text('Save')),
+      ],
+    );
+  }
+}
+
+@visibleForTesting
+class MergePersonDialog extends StatefulWidget {
+  const MergePersonDialog({super.key, required this.candidates});
+  final List<rust.FrbPerson> candidates;
+
+  @override
+  State<MergePersonDialog> createState() => _MergePersonDialogState();
+}
+
+class _MergePersonDialogState extends State<MergePersonDialog> {
+  late String _dstId;
+  late final TextEditingController _nameCtrl;
+  bool _nameEdited = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final first = widget.candidates.first;
+    _dstId = first.id;
+    _nameCtrl = TextEditingController(text: first.name == 'Unnamed' ? '' : first.name);
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final sorted = widget.candidates;
+    return AlertDialog(
+      title: Text('Merge ${sorted.length} face groups'),
+      content: SizedBox(
+        width: 360,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Choose which cover & identity to keep. All faces will be pinned together across rescans.',
+                style: Theme.of(context)
+                    .textTheme
+                    .bodySmall
+                    ?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: 10),
+              for (final p in sorted)
+                InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () {
+                    setState(() {
+                      _dstId = p.id;
+                      if (!_nameEdited) {
+                        _nameCtrl.text = p.name == 'Unnamed' ? '' : p.name;
+                      }
+                    });
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                    child: Row(
+                      children: [
+                        Icon(
+                          _dstId == p.id
+                              ? Icons.radio_button_checked_rounded
+                              : Icons.radio_button_off_rounded,
+                          color: _dstId == p.id ? scheme.primary : scheme.onSurfaceVariant,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 10),
+                        CircleAvatar(
+                          radius: 18,
+                          backgroundColor: scheme.surfaceContainerHigh,
+                          backgroundImage:
+                              p.coverPath.isNotEmpty ? FileImage(File(p.coverPath)) : null,
+                          child: p.coverPath.isEmpty
+                              ? Icon(
+                                  Icons.person_rounded,
+                                  size: 18,
+                                  color: scheme.onSurfaceVariant,
+                                )
+                              : null,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                                  ),
+                                  if (p.isHidden) ...[
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                      decoration: BoxDecoration(
+                                        color: scheme.secondaryContainer,
+                                        borderRadius: BorderRadius.circular(999),
+                                      ),
+                                      child: Text(
+                                        'HIDDEN',
+                                        style: Theme.of(context).textTheme.labelSmall,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              Text(
+                                p.subtitle,
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .labelSmall
+                                    ?.copyWith(color: scheme.onSurfaceVariant),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _nameCtrl,
+                onChanged: (_) => _nameEdited = true,
+                decoration: const InputDecoration(
+                  labelText: 'Merged name (optional)',
+                  hintText: 'Keep existing name if left blank',
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(
+          onPressed: () {
+            final trimmed = _nameCtrl.text.trim();
+            final String? newName =
+                (_nameEdited && trimmed.isNotEmpty) ? trimmed : null;
+            Navigator.pop(context, (dstId: _dstId, newName: newName));
+          },
+          child: const Text('Merge'),
+        ),
+      ],
     );
   }
 }
 
 class _PersonAvatarCard extends StatefulWidget {
   const _PersonAvatarCard({
+    super.key,
     required this.person,
     required this.selected,
     required this.selectionMode,
@@ -634,17 +757,42 @@ class _PersonAvatarCardState extends State<_PersonAvatarCard> {
   }
 }
 
-class _MergeReviewSheet extends StatelessWidget {
+class _MergeReviewSheet extends StatefulWidget {
   const _MergeReviewSheet();
+
+  @override
+  State<_MergeReviewSheet> createState() => _MergeReviewSheetState();
+}
+
+class _MergeReviewSheetState extends State<_MergeReviewSheet> {
+  bool _popping = false;
+  bool _busy = false;
+
+  Future<void> _runAction(Future<void> Function() action) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await action();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final s = context.watch<LumenState>();
     final suggestions = s.mergeSuggestions;
     if (suggestions.isEmpty) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (Navigator.of(context).canPop()) Navigator.of(context).pop();
-      });
+      if (!_popping) {
+        _popping = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted &&
+              ModalRoute.of(context)?.isCurrent == true &&
+              Navigator.of(context).canPop()) {
+            Navigator.of(context).pop();
+          }
+        });
+      }
       return const SizedBox(height: 80);
     }
 
@@ -676,9 +824,13 @@ class _MergeReviewSheet extends StatelessWidget {
                 separatorBuilder: (_, _) => const Divider(height: 20),
                 itemBuilder: (ctx, i) {
                   final sug = suggestions[i];
-                  final dst = sug.first.name != 'Unnamed' || sug.second.name == 'Unnamed'
-                      ? sug.first
-                      : sug.second;
+                  final aNamed = sug.first.name != 'Unnamed';
+                  final bNamed = sug.second.name != 'Unnamed';
+                  final dst = aNamed != bNamed
+                      ? (aNamed ? sug.first : sug.second)
+                      : (sug.first.faceCount >= sug.second.faceCount
+                          ? sug.first
+                          : sug.second);
                   final src = dst.id == sug.first.id ? sug.second : sug.first;
                   return Column(
                     children: [
@@ -694,14 +846,22 @@ class _MergeReviewSheet extends StatelessWidget {
                         children: [
                           Expanded(
                             child: OutlinedButton(
-                              onPressed: () => s.rejectPersonPair(sug.first.id, sug.second.id),
+                              onPressed: _busy
+                                  ? null
+                                  : () => _runAction(
+                                        () => s.rejectPersonPair(sug.first.id, sug.second.id),
+                                      ),
                               child: const Text('Different people'),
                             ),
                           ),
                           const SizedBox(width: 12),
                           Expanded(
                             child: FilledButton.tonal(
-                              onPressed: () => s.mergePeople(dstId: dst.id, srcIds: [src.id]),
+                              onPressed: _busy
+                                  ? null
+                                  : () => _runAction(
+                                        () => s.mergePeople(dstId: dst.id, srcIds: [src.id]),
+                                      ),
                               child: const Text('Same person'),
                             ),
                           ),
@@ -754,6 +914,17 @@ class _ReviewAvatar extends StatelessWidget {
                 .labelSmall
                 ?.copyWith(color: scheme.onSurfaceVariant),
           ),
+          if (person.isHidden) ...[
+            const SizedBox(height: 4),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+              decoration: BoxDecoration(
+                color: scheme.secondaryContainer,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text('HIDDEN', style: Theme.of(context).textTheme.labelSmall),
+            ),
+          ],
         ],
       ),
     );

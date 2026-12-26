@@ -89,10 +89,11 @@ class PlatformBridge {
     return dirs ?? const [];
   }
 
-  Future<List<rust.FrbMediaStoreEntry>> queryMediaStoreAssets() async {
+  Future<List<rust.FrbMediaStoreEntry>?> queryMediaStoreAssets() async {
     if (!Platform.isAndroid) return const [];
     final jsonStr = await _channel.invokeMethod<String>('queryMediaStoreAssets');
-    if (jsonStr == null || jsonStr.isEmpty || jsonStr == '[]') return const [];
+    if (jsonStr == null) return null;
+    if (jsonStr.isEmpty || jsonStr == '[]') return const [];
     final decoded = jsonDecode(jsonStr);
     if (decoded is! List) return const [];
     final out = <rust.FrbMediaStoreEntry>[];
@@ -137,8 +138,13 @@ class PlatformBridge {
     }
   }
 
-  Future<void> shareFile(String path) async {
-    await shareFiles([path]);
+  Future<String?> shareFile(String path) async {
+    if (Platform.isAndroid) {
+      await shareFiles([path]);
+      return null;
+    } else {
+      return rust.desktopShareFile(path: path);
+    }
   }
 
   Future<String?> shareFiles(List<String> paths) async {
@@ -188,8 +194,7 @@ class PlatformBridge {
       );
       return trashed ?? const [];
     } else {
-      await rust.desktopTrashFiles(paths: paths);
-      return paths;
+      return rust.desktopTrashFiles(paths: paths);
     }
   }
 }

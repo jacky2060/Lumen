@@ -48,7 +48,7 @@ pub fn copy_image_to_clipboard(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-pub fn share_file(path: &Path) -> Result<(), String> {
+pub fn share_file(path: &Path) -> Result<String, String> {
     use std::collections::HashMap;
     use std::fs::File;
     use std::os::fd::AsFd;
@@ -74,14 +74,16 @@ pub fn share_file(path: &Path) -> Result<(), String> {
         })
     })();
     if portal_res.is_ok() {
-        return Ok(());
+        return Ok("Opened share dialog".into());
     }
-    open_external(path)
+    open_external(path)?;
+    Ok("Opened externally".into())
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn share_file(path: &Path) -> Result<(), String> {
-    open_external(path)
+pub fn share_file(path: &Path) -> Result<String, String> {
+    open_external(path)?;
+    Ok("Opened externally".into())
 }
 
 #[cfg(target_os = "linux")]
@@ -102,15 +104,19 @@ fn path_to_file_uri(path: &Path) -> String {
 }
 
 pub fn share_files(paths: &[PathBuf]) -> Result<String, String> {
-    match paths {
-        [] => Err("No files selected".into()),
-        [single] => {
-            share_file(single)?;
-            Ok("Opened share dialog".into())
-        }
+    let existing: Vec<PathBuf> = paths
+        .iter()
+        .filter(|p| p.exists())
+        .map(|p| p.canonicalize().unwrap_or_else(|_| p.clone()))
+        .collect();
+    match existing.as_slice() {
+        [] => Err("No existing files selected".into()),
+        [single] => share_file(single),
         many => {
             #[cfg(target_os = "linux")]
             {
+                use std::io::Write;
+                use std::process::{Command, Stdio};
                 use zbus::Connection;
                 let uris: Vec<String> = many.iter().map(|p| path_to_file_uri(p)).collect();
                 let show_res = zbus::block_on(async {
@@ -129,20 +135,55 @@ pub fn share_files(paths: &[PathBuf]) -> Result<String, String> {
                 if show_res.is_ok() {
                     return Ok(format!("Revealed {} items in file manager", many.len()));
                 }
-                // Fallback: copy file URI list to clipboard so the user can paste them directly.
-                let uri_text = uris.join("\n");
+                let uri_list = format!("{}\r\n", uris.join("\r\n"));
+                // Try native text/uri-list via wl-copy on Wayland before plain-text fallback.
+                if std::env::var_os("WAYLAND_DISPLAY").is_some()
+                    && let Ok(mut child) = Command::new("wl-copy")
+                        .args(["--type", "text/uri-list"])
+                        .stdin(Stdio::piped())
+                        .spawn()
+                    && let Some(mut stdin) = child.stdin.take()
+                    && stdin.write_all(uri_list.as_bytes()).is_ok()
+                    && child.wait().is_ok_and(|st| st.success())
+                {
+                    return Ok(format!("Copied {} files to clipboard", many.len()));
+                }
+                let plain = uris.join("\n");
                 let mut guard = CLIPBOARD.lock();
                 if guard.is_none() {
                     *guard = Clipboard::new().ok();
                 }
-                if let Some(cb) = guard.as_mut()
-                    && cb.set_text(uri_text).is_ok()
-                {
-                    return Ok(format!("Copied {} file URIs to clipboard", many.len()));
-                }
-                Err(show_res
-                    .err()
-                    .unwrap_or_else(|| "Could not share multiple files on desktop".into()))
+                let cb_err = if let Some(cb) = guard.as_mut() {
+                    match cb.set_text(&plain) {
+                        Ok(()) => {
+                            return Ok(format!("Copied {} file URI paths as text", many.len()));
+                        }
+                        Err(_) => {
+                            *guard = None;
+                            match Clipboard::new().and_then(|mut c| {
+                                let r = c.set_text(&plain);
+                                if r.is_ok() {
+                                    *guard = Some(c);
+                                }
+                                r
+                            }) {
+                                Ok(()) => {
+                                    return Ok(format!(
+                                        "Copied {} file URI paths as text",
+                                        many.len()
+                                    ));
+                                }
+                                Err(e) => e.to_string(),
+                            }
+                        }
+                    }
+                } else {
+                    "Could not connect to clipboard".into()
+                };
+                Err(format!(
+                    "File manager unavailable ({}); clipboard failed ({cb_err})",
+                    show_res.err().unwrap_or_default()
+                ))
             }
             #[cfg(not(target_os = "linux"))]
             {
@@ -165,6 +206,38 @@ pub fn trash_file(path: &Path) -> Result<(), String> {
     lumen_media::trash_file(path).map_err(|e| e.to_string())
 }
 
-pub fn trash_files(paths: &[PathBuf]) -> Result<(), String> {
-    lumen_media::trash_files(paths).map_err(|e| e.to_string())
+pub fn trash_files(paths: &[PathBuf]) -> Result<Vec<String>, String> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (removed, errors) = lumen_media::trash_files_partial(paths);
+    if removed.is_empty() && !errors.is_empty() {
+        let (p, msg) = &errors[0];
+        return Err(format!("Could not move {} to Trash: {msg}", p.display()));
+    }
+    Ok(removed
+        .into_iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn path_to_file_uri_percent_encodes_special_and_utf8_bytes() {
+        let uri = path_to_file_uri(Path::new("/tmp/a b#1?%.jpg"));
+        assert_eq!(uri, "file:///tmp/a%20b%231%3F%25.jpg");
+
+        let cyr = path_to_file_uri(Path::new("/tmp/фото.jpg"));
+        assert!(cyr.starts_with("file:///tmp/%D1%84%D0%BE%D1%82%D0%BE.jpg"));
+    }
+
+    #[test]
+    fn share_files_rejects_all_missing_paths() {
+        let res = share_files(&[PathBuf::from("/tmp/definitely-missing-lumen-file.jpg")]);
+        assert!(res.is_err());
+    }
 }

@@ -96,13 +96,13 @@ abstract class RustLibApi extends BaseApi {
 
   Future<String?> crateApiDesktopPickFolder();
 
-  Future<void> crateApiDesktopShareFile({required String path});
+  Future<String> crateApiDesktopShareFile({required String path});
 
   Future<String> crateApiDesktopShareFiles({required List<String> paths});
 
   Future<void> crateApiDesktopTrashFile({required String path});
 
-  Future<void> crateApiDesktopTrashFiles({required List<String> paths});
+  Future<List<String>> crateApiDesktopTrashFiles({required List<String> paths});
 
   Future<void> crateApiDownloadModel({required String groupId});
 
@@ -464,7 +464,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "desktop_pick_folder", argNames: []);
 
   @override
-  Future<void> crateApiDesktopShareFile({required String path}) {
+  Future<String> crateApiDesktopShareFile({required String path}) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
@@ -478,7 +478,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
+          decodeSuccessData: sse_decode_String,
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiDesktopShareFileConstMeta,
@@ -550,7 +550,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "desktop_trash_file", argNames: ["path"]);
 
   @override
-  Future<void> crateApiDesktopTrashFiles({required List<String> paths}) {
+  Future<List<String>> crateApiDesktopTrashFiles({
+    required List<String> paths,
+  }) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
@@ -564,7 +566,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
+          decodeSuccessData: sse_decode_list_String,
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiDesktopTrashFilesConstMeta,
