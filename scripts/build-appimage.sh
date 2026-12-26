@@ -81,6 +81,7 @@ chmod +x "${APPDIR}/AppRun"
 echo "==> Packaging AppImage"
 mkdir -p "${DIST_DIR}"
 OUT="${DIST_DIR}/Lumen-${VERSION}-x86_64.AppImage"
-ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 appimagetool "${APPDIR}" "${OUT}"
+UPDATE_INFO="gh-releases-zsync|jacky2060|Lumen|latest|Lumen-*-x86_64.AppImage.zsync"
+(cd "${DIST_DIR}" && ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 appimagetool -u "${UPDATE_INFO}" "${APPDIR}" "$(basename "${OUT}")")
 (cd "${DIST_DIR}" && sha256sum "$(basename "${OUT}")" > "$(basename "${OUT}").sha256")
 echo "==> Done: ${OUT}"

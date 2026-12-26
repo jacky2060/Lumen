@@ -89,5 +89,6 @@ jobs:
           generate_release_notes: true
           files: |
             artifacts/*.AppImage
+            artifacts/*.AppImage.zsync
             artifacts/*.apk
             artifacts/SHA256SUMS.txt
