@@ -77,6 +77,57 @@ impl VectorIndex {
         hits
     }
 
+    /// Scores every vector in the index against an unnormalized relative `target` direction,
+    /// subtracting `confuser_lambda * max(dot(v, confuser))` when confusers are provided.
+    /// Returns hits with `score >= min_score` sorted descending by `score`.
+    pub fn score_with_confusers(
+        &self,
+        target: &[f32],
+        confusers: &[Vec<f32>],
+        confuser_lambda: f32,
+        min_score: f32,
+    ) -> Vec<VectorSearchHit> {
+        if self.asset_ids.is_empty() || target.len() != self.dim || self.dim == 0 {
+            return Vec::new();
+        }
+        let dim = self.dim;
+        let mut hits: Vec<VectorSearchHit> = self
+            .asset_ids
+            .par_iter()
+            .enumerate()
+            .filter_map(|(i, &asset_id)| {
+                let slice = &self.vectors[i * dim..(i + 1) * dim];
+                let mut score = dot_product(target, slice);
+                if !confusers.is_empty() && confuser_lambda != 0.0 {
+                    let mut max_conf = f32::NEG_INFINITY;
+                    for c in confusers {
+                        if c.len() == dim {
+                            let cs = dot_product(c, slice);
+                            if cs > max_conf {
+                                max_conf = cs;
+                            }
+                        }
+                    }
+                    if max_conf.is_finite() {
+                        score -= confuser_lambda * max_conf;
+                    }
+                }
+                if score >= min_score {
+                    Some(VectorSearchHit { asset_id, score })
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        hits.sort_unstable_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        hits
+    }
+
     /// Finds near-duplicate groups using cache-tiled upper-triangle pair discovery
     /// followed by strict complete-linkage (clique) clustering so dissimilar items
     /// can never chain transitively into mega-groups.
@@ -542,5 +593,35 @@ mod tests {
             assert!(g2[0].0.contains(&cid));
         }
         assert!(g2[0].1 >= 0.985);
+    }
+
+    #[test]
+    fn score_with_confusers_penalizes_stronger_confuser() {
+        let store = LumenStore::open_in_memory().unwrap();
+        let clean = upsert(&store, "/tmp/clean.jpg");
+        let mixed = upsert(&store, "/tmp/mixed.jpg");
+
+        let mut v_clean = vec![0.0f32; 8];
+        v_clean[0] = 1.0;
+        let mut v_mixed = vec![0.0f32; 8];
+        v_mixed[0] = 0.75;
+        v_mixed[1] = 0.66;
+        store
+            .upsert_embedding(clean, "m", "r", &l2_normalize(&v_clean))
+            .unwrap();
+        store
+            .upsert_embedding(mixed, "m", "r", &l2_normalize(&v_mixed))
+            .unwrap();
+
+        let idx = store.load_vector_index("m", "r", None).unwrap();
+        let mut target = vec![0.0f32; 8];
+        target[0] = 0.5;
+        let mut confuser = vec![0.0f32; 8];
+        confuser[1] = 1.0;
+
+        let hits = idx.score_with_confusers(&target, &[confuser], 0.25, 0.30);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].asset_id, clean);
+        assert!((hits[0].score - 0.5).abs() < 1e-3);
     }
 }

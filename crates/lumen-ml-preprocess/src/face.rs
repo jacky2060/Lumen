@@ -2,7 +2,9 @@ use crate::image_ops::resize_bilinear;
 use lumen_ml_api::{DetectedFace, RgbFrame};
 
 pub const YUNET_BALANCED_SIZE: u32 = 640;
-pub const YUNET_ACCURATE_SIZE: u32 = 960;
+/// Both face tiers share `face_detection_yunet_2023mar_int8.onnx`, which has a fixed 640x640 input.
+/// High Accuracy improves recognition via the FP32 SFace embedder rather than a larger detector input.
+pub const YUNET_ACCURATE_SIZE: u32 = 640;
 pub const YUNET_DEFAULT_SCORE_THRESHOLD: f32 = 0.80;
 pub const YUNET_DEFAULT_NMS_IOU: f32 = 0.30;
 pub const ARCFACE_SIZE: u32 = 112;

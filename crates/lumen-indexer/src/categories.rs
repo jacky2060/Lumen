@@ -1,28 +1,455 @@
 use lumen_core::{Result, SearchEngineKind};
 use lumen_ml_api::{EmbeddingEngine, MlError};
+use lumen_ml_preprocess::l2_normalize;
 use lumen_store::{LumenStore, StoredCategory, VectorIndex};
+use std::collections::HashMap;
 
 /// Default built-in smart categories seeded into SQLite.
 pub const BUILTIN_CATEGORIES: &[(&str, &str, &str, f32)] = &[
-    ("cat-screenshots", "Screenshots", "screenshot, app interface, phone screen, desktop window", 0.55),
-    ("cat-documents", "Documents", "document, receipt, invoice, printed page, paper text", 0.55),
-    ("cat-nature", "Nature", "forest, mountain, landscape, trees, lake, sunset", 0.50),
-    ("cat-food", "Food", "food, meal, dish, restaurant plate, dessert, coffee", 0.50),
-    ("cat-animals", "Animals", "dog, cat, pet, bird, wildlife animal", 0.50),
-    ("cat-vehicles", "Vehicles", "car, truck, motorcycle, bicycle, train, airplane", 0.50),
-    ("cat-night", "Night", "night sky, dark street lights, city at night, moonlight", 0.50),
+    (
+        "cat-screenshots",
+        "Screenshots",
+        "screenshot, app interface, phone screen, desktop window",
+        0.50,
+    ),
+    (
+        "cat-documents",
+        "Documents",
+        "document, receipt, invoice, printed page, paper text",
+        0.50,
+    ),
+    (
+        "cat-nature",
+        "Nature",
+        "forest, mountain, landscape, trees, lake, sunset",
+        0.50,
+    ),
+    (
+        "cat-food",
+        "Food",
+        "food, meal, dish, restaurant plate, dessert, coffee",
+        0.50,
+    ),
+    (
+        "cat-animals",
+        "Animals",
+        "dog, cat, pet, bird, wildlife animal",
+        0.50,
+    ),
+    (
+        "cat-vehicles",
+        "Vehicles",
+        "car, truck, motorcycle, bicycle, train, airplane",
+        0.50,
+    ),
+    (
+        "cat-night",
+        "Night",
+        "night sky, dark street lights, city at night, moonlight",
+        0.50,
+    ),
 ];
 
-/// Maps a normalized user sensitivity slider `[0.0, 1.0]` onto each engine's cosine band.
-/// Higher sensitivity => lower cosine threshold (more inclusive).
-pub fn calibration_threshold(kind: SearchEngineKind, sensitivity: f32) -> f32 {
+/// ReFra's 6 prompt templates for category text ensembling.
+pub const CATEGORY_PROMPT_TEMPLATES: &[&str] = &[
+    "a photo of {}.",
+    "a picture of {}.",
+    "an image of {}.",
+    "a close-up photo of {}.",
+    "a photo showing {}.",
+    "a phone photo of {}.",
+];
+
+/// Fixed 15-category anchor bank used for background mean subtraction.
+/// Kept fixed regardless of which categories the user creates, edits, or removes.
+pub const CATEGORY_BANK_TERMS: &[(&str, &str)] = &[
+    (
+        "Nature",
+        "nature, landscape, forest, trees, plants, flowers, garden, outdoor scenery",
+    ),
+    (
+        "Animals",
+        "animals, pets, dogs, cats, wildlife, birds, fish, zoo",
+    ),
+    (
+        "People",
+        "people, portrait, selfie, group photo, family, friends, faces",
+    ),
+    (
+        "Food",
+        "food, meal, dish, cooking, restaurant, cuisine, eating, dinner, lunch",
+    ),
+    (
+        "Travel",
+        "travel, vacation, trip, tourism, landmark, monument, sightseeing, adventure",
+    ),
+    (
+        "Architecture",
+        "architecture, building, house, city, urban, skyline, structure, interior design",
+    ),
+    (
+        "Art",
+        "art, painting, drawing, sculpture, museum, gallery, creative, artistic",
+    ),
+    (
+        "Sports",
+        "sports, fitness, exercise, gym, athletics, game, match, competition",
+    ),
+    (
+        "Events",
+        "event, party, celebration, wedding, birthday, concert, festival, gathering",
+    ),
+    (
+        "Documents",
+        "document, text, paper, screenshot, receipt, letter, form, certificate",
+    ),
+    (
+        "Vehicles",
+        "car, vehicle, motorcycle, bike, transport, automobile, truck, boat",
+    ),
+    (
+        "Night",
+        "night, dark, stars, moon, nighttime, evening, lights, city at night",
+    ),
+    (
+        "Beach",
+        "beach, ocean, sea, coast, sand, waves, tropical, seaside, summer",
+    ),
+    (
+        "Mountains",
+        "mountain, hiking, peak, summit, alpine, hills, climbing, trail",
+    ),
+    (
+        "Sunset",
+        "sunset, sunrise, golden hour, sky, dusk, dawn, colorful sky",
+    ),
+];
+
+pub const CONFUSER_LAMBDA: f32 = 0.25;
+
+#[derive(Debug, Clone, Copy)]
+struct EngineCalibration {
+    default_slope: f32,
+    user_base_threshold: f32,
+    user_slope: f32,
+    use_joined_for_user: bool,
+}
+
+fn engine_calibration(kind: SearchEngineKind) -> EngineCalibration {
+    match kind {
+        SearchEngineKind::ClipVitB32 => EngineCalibration {
+            default_slope: 0.027_178_816,
+            user_base_threshold: 0.040_541_467,
+            user_slope: 0.027_178_816,
+            use_joined_for_user: false,
+        },
+        SearchEngineKind::EmbeddingGemma2 => EngineCalibration {
+            default_slope: 0.034_731_045,
+            user_base_threshold: 0.048_195_645,
+            user_slope: 0.057_794_23,
+            use_joined_for_user: true,
+        },
+        SearchEngineKind::Siglip2NaflexBaseInt8 => EngineCalibration {
+            default_slope: 0.035,
+            user_base_threshold: 0.035,
+            user_slope: 0.045,
+            use_joined_for_user: false,
+        },
+    }
+}
+
+/// Maps a category's calibrated `(base_threshold, slope)` and Lumen's sensitivity slider `[0.0, 1.0]`.
+/// Preserves Lumen's slider direction: higher sensitivity => lower threshold (more inclusive),
+/// with the default `0.50` landing directly on the calibrated `base_threshold`.
+pub fn calibrated_threshold(base_threshold: f32, slope: f32, sensitivity: f32) -> f32 {
     let s = sensitivity.clamp(0.0, 1.0);
-    let (strict, loose) = match kind {
-        SearchEngineKind::Siglip2NaflexBaseInt8 => (0.18, 0.08),
-        SearchEngineKind::EmbeddingGemma2 => (0.68, 0.45),
-        SearchEngineKind::ClipVitB32 => (0.28, 0.16),
+    base_threshold - (s - 0.50) * slope
+}
+
+/// Backwards-compatible generic threshold helper centered around `0.0` relative bank-subtracted score.
+pub fn calibration_threshold(kind: SearchEngineKind, sensitivity: f32) -> f32 {
+    let cal = engine_calibration(kind);
+    calibrated_threshold(cal.user_base_threshold, cal.user_slope, sensitivity)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BuiltinCalibration {
+    bank_key: Option<&'static str>,
+    base_threshold: f32,
+    confusers: &'static [&'static str],
+}
+
+fn builtin_calibration(kind: SearchEngineKind, cat: &StoredCategory) -> Option<BuiltinCalibration> {
+    if cat.is_custom {
+        return None;
+    }
+    match (kind, cat.id.as_str(), cat.name.as_str()) {
+        // Nature
+        (SearchEngineKind::ClipVitB32, "cat-nature", _)
+        | (SearchEngineKind::ClipVitB32, _, "Nature") => Some(BuiltinCalibration {
+            bank_key: Some("Nature"),
+            base_threshold: 0.010_687_383,
+            confusers: &["Food", "Art"],
+        }),
+        (SearchEngineKind::EmbeddingGemma2, "cat-nature", _)
+        | (SearchEngineKind::EmbeddingGemma2, _, "Nature") => Some(BuiltinCalibration {
+            bank_key: Some("Nature"),
+            base_threshold: 0.018_439_656,
+            confusers: &["Animals", "Food"],
+        }),
+        (SearchEngineKind::Siglip2NaflexBaseInt8, "cat-nature", _)
+        | (SearchEngineKind::Siglip2NaflexBaseInt8, _, "Nature") => Some(BuiltinCalibration {
+            bank_key: Some("Nature"),
+            base_threshold: 0.025,
+            confusers: &["Animals", "Food"],
+        }),
+
+        // Animals
+        (SearchEngineKind::ClipVitB32, "cat-animals", _)
+        | (SearchEngineKind::ClipVitB32, _, "Animals") => Some(BuiltinCalibration {
+            bank_key: Some("Animals"),
+            base_threshold: 0.005_364_747,
+            confusers: &["Food", "Nature"],
+        }),
+        (SearchEngineKind::EmbeddingGemma2, "cat-animals", _)
+        | (SearchEngineKind::EmbeddingGemma2, _, "Animals") => Some(BuiltinCalibration {
+            bank_key: Some("Animals"),
+            base_threshold: 0.018_551_25,
+            confusers: &["Food", "Nature"],
+        }),
+        (SearchEngineKind::Siglip2NaflexBaseInt8, "cat-animals", _)
+        | (SearchEngineKind::Siglip2NaflexBaseInt8, _, "Animals") => Some(BuiltinCalibration {
+            bank_key: Some("Animals"),
+            base_threshold: 0.025,
+            confusers: &["Food", "Nature"],
+        }),
+
+        // Food
+        (SearchEngineKind::ClipVitB32, "cat-food", _)
+        | (SearchEngineKind::ClipVitB32, _, "Food") => Some(BuiltinCalibration {
+            bank_key: Some("Food"),
+            base_threshold: 0.034_604_47,
+            confusers: &["Animals", "Architecture"],
+        }),
+        (SearchEngineKind::EmbeddingGemma2, "cat-food", _)
+        | (SearchEngineKind::EmbeddingGemma2, _, "Food") => Some(BuiltinCalibration {
+            bank_key: Some("Food"),
+            base_threshold: 0.020_704_845,
+            confusers: &["Documents", "Architecture"],
+        }),
+        (SearchEngineKind::Siglip2NaflexBaseInt8, "cat-food", _)
+        | (SearchEngineKind::Siglip2NaflexBaseInt8, _, "Food") => Some(BuiltinCalibration {
+            bank_key: Some("Food"),
+            base_threshold: 0.028,
+            confusers: &["Documents", "Architecture"],
+        }),
+
+        // Documents
+        (SearchEngineKind::ClipVitB32, "cat-documents", _)
+        | (SearchEngineKind::ClipVitB32, _, "Documents") => Some(BuiltinCalibration {
+            bank_key: Some("Documents"),
+            base_threshold: 0.040_829_57,
+            confusers: &["Art", "People"],
+        }),
+        (SearchEngineKind::EmbeddingGemma2, "cat-documents", _)
+        | (SearchEngineKind::EmbeddingGemma2, _, "Documents") => Some(BuiltinCalibration {
+            bank_key: Some("Documents"),
+            base_threshold: 0.042_351_946,
+            confusers: &["Art", "People"],
+        }),
+        (SearchEngineKind::Siglip2NaflexBaseInt8, "cat-documents", _)
+        | (SearchEngineKind::Siglip2NaflexBaseInt8, _, "Documents") => Some(BuiltinCalibration {
+            bank_key: Some("Documents"),
+            base_threshold: 0.035,
+            confusers: &["Art", "People"],
+        }),
+
+        // Vehicles
+        (SearchEngineKind::ClipVitB32, "cat-vehicles", _)
+        | (SearchEngineKind::ClipVitB32, _, "Vehicles") => Some(BuiltinCalibration {
+            bank_key: Some("Vehicles"),
+            base_threshold: 0.017_466_27,
+            confusers: &["Animals", "Architecture"],
+        }),
+        (SearchEngineKind::EmbeddingGemma2, "cat-vehicles", _)
+        | (SearchEngineKind::EmbeddingGemma2, _, "Vehicles") => Some(BuiltinCalibration {
+            bank_key: Some("Vehicles"),
+            base_threshold: 0.010_219_819,
+            confusers: &["Architecture", "Art"],
+        }),
+        (SearchEngineKind::Siglip2NaflexBaseInt8, "cat-vehicles", _)
+        | (SearchEngineKind::Siglip2NaflexBaseInt8, _, "Vehicles") => Some(BuiltinCalibration {
+            bank_key: Some("Vehicles"),
+            base_threshold: 0.025,
+            confusers: &["Architecture", "Art"],
+        }),
+
+        // Night
+        (SearchEngineKind::ClipVitB32, "cat-night", _)
+        | (SearchEngineKind::ClipVitB32, _, "Night") => Some(BuiltinCalibration {
+            bank_key: Some("Night"),
+            base_threshold: 0.047_079_45,
+            confusers: &["Animals", "Vehicles"],
+        }),
+        (SearchEngineKind::EmbeddingGemma2, "cat-night", _)
+        | (SearchEngineKind::EmbeddingGemma2, _, "Night") => Some(BuiltinCalibration {
+            bank_key: Some("Night"),
+            base_threshold: 0.042_684_186,
+            confusers: &["Vehicles", "Animals"],
+        }),
+        (SearchEngineKind::Siglip2NaflexBaseInt8, "cat-night", _)
+        | (SearchEngineKind::Siglip2NaflexBaseInt8, _, "Night") => Some(BuiltinCalibration {
+            bank_key: Some("Night"),
+            base_threshold: 0.035,
+            confusers: &["Vehicles", "Animals"],
+        }),
+
+        // Screenshots (kept separate from Documents; uses its own ensemble against the bank)
+        (SearchEngineKind::ClipVitB32, "cat-screenshots", _)
+        | (SearchEngineKind::ClipVitB32, _, "Screenshots") => Some(BuiltinCalibration {
+            bank_key: None,
+            base_threshold: 0.040_541_467,
+            confusers: &["Nature", "Animals", "Food"],
+        }),
+        (SearchEngineKind::EmbeddingGemma2, "cat-screenshots", _)
+        | (SearchEngineKind::EmbeddingGemma2, _, "Screenshots") => Some(BuiltinCalibration {
+            bank_key: None,
+            base_threshold: 0.048_195_645,
+            confusers: &["Nature", "Animals", "Food"],
+        }),
+        (SearchEngineKind::Siglip2NaflexBaseInt8, "cat-screenshots", _)
+        | (SearchEngineKind::Siglip2NaflexBaseInt8, _, "Screenshots") => Some(BuiltinCalibration {
+            bank_key: None,
+            base_threshold: 0.035,
+            confusers: &["Nature", "Animals", "Food"],
+        }),
+
+        _ => None,
+    }
+}
+
+/// Shared anchor vectors for one embedding engine/revision/dimension.
+#[derive(Debug, Clone)]
+pub struct CategoryAnchors {
+    pub model_id: String,
+    pub revision_tag: String,
+    pub dim: usize,
+    pub bank_pooled: HashMap<&'static str, Vec<f32>>,
+    pub ensemble_bank: Vec<f32>,
+    pub joined_bank: Option<Vec<f32>>,
+}
+
+impl CategoryAnchors {
+    pub fn matches(&self, model_id: &str, revision_tag: &str, dim: usize) -> bool {
+        self.model_id == model_id && self.revision_tag == revision_tag && self.dim == dim
+    }
+
+    pub fn bank_direction(&self, name: &str) -> Option<Vec<f32>> {
+        let pooled = self.bank_pooled.get(name)?;
+        Some(subtract_vec(pooled, &self.ensemble_bank))
+    }
+}
+
+fn split_terms(search_terms: &str) -> Vec<&str> {
+    search_terms
+        .split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn mean_vec(vectors: &[Vec<f32>]) -> Vec<f32> {
+    let dim = vectors.first().map(|v| v.len()).unwrap_or(0);
+    let mut out = vec![0.0f32; dim];
+    if vectors.is_empty() || dim == 0 {
+        return out;
+    }
+    for v in vectors {
+        for (dst, &src) in out.iter_mut().zip(v.iter()) {
+            *dst += src;
+        }
+    }
+    let inv = 1.0 / vectors.len() as f32;
+    for x in &mut out {
+        *x *= inv;
+    }
+    out
+}
+
+fn pooled_vec(vectors: &[Vec<f32>]) -> Vec<f32> {
+    l2_normalize(&mean_vec(vectors))
+}
+
+fn subtract_vec(a: &[f32], b: &[f32]) -> Vec<f32> {
+    a.iter().zip(b.iter()).map(|(x, y)| x - y).collect()
+}
+
+fn embed_fitted(
+    engine: &dyn EmbeddingEngine,
+    text: &str,
+    target_dim: usize,
+) -> std::result::Result<Vec<f32>, MlError> {
+    let mut v = engine.embed_text(text)?;
+    if target_dim > 0 && target_dim < v.len() {
+        v.truncate(target_dim);
+    }
+    Ok(l2_normalize(&v))
+}
+
+fn embed_ensemble(
+    engine: &dyn EmbeddingEngine,
+    search_terms: &str,
+    target_dim: usize,
+) -> std::result::Result<Vec<f32>, MlError> {
+    let terms = split_terms(search_terms);
+    let mut vecs = Vec::with_capacity(terms.len() * CATEGORY_PROMPT_TEMPLATES.len());
+    for term in terms {
+        for tmpl in CATEGORY_PROMPT_TEMPLATES {
+            let prompt = tmpl.replace("{}", term);
+            vecs.push(embed_fitted(engine, &prompt, target_dim)?);
+        }
+    }
+    if vecs.is_empty() {
+        return embed_fitted(engine, search_terms, target_dim);
+    }
+    Ok(pooled_vec(&vecs))
+}
+
+/// Computes the 15-category anchor bank using ReFra's 6 prompt templates.
+pub fn build_category_anchors(
+    engine: &dyn EmbeddingEngine,
+    target_dim: usize,
+) -> std::result::Result<CategoryAnchors, MlError> {
+    let desc = engine.descriptor();
+    let cal = engine_calibration(desc.engine_kind);
+    let mut bank_pooled = HashMap::with_capacity(CATEGORY_BANK_TERMS.len());
+    let mut pooled_list = Vec::with_capacity(CATEGORY_BANK_TERMS.len());
+
+    for &(name, terms) in CATEGORY_BANK_TERMS {
+        let p = embed_ensemble(engine, terms, target_dim)?;
+        pooled_list.push(p.clone());
+        bank_pooled.insert(name, p);
+    }
+
+    let ensemble_bank = mean_vec(&pooled_list);
+    let joined_bank = if cal.use_joined_for_user {
+        let mut joined = Vec::with_capacity(CATEGORY_BANK_TERMS.len());
+        for &(_, terms) in CATEGORY_BANK_TERMS {
+            joined.push(embed_fitted(engine, terms, target_dim)?);
+        }
+        Some(mean_vec(&joined))
+    } else {
+        None
     };
-    strict + (loose - strict) * s
+
+    Ok(CategoryAnchors {
+        model_id: desc.id.0.clone(),
+        revision_tag: desc.revision_tag.0.clone(),
+        dim: target_dim,
+        bank_pooled,
+        ensemble_bank,
+        joined_bank,
+    })
 }
 
 pub fn ensure_builtin_categories(store: &LumenStore) -> Result<()> {
@@ -35,24 +462,61 @@ pub fn ensure_builtin_categories(store: &LumenStore) -> Result<()> {
     Ok(())
 }
 
-/// Evaluates all stored categories (built-in + custom) instantly over the in-memory `VectorIndex`
-/// without re-running vision inference, respecting persistent user exclusions.
-pub fn rescore_categories(
+/// Evaluates all stored categories using precomputed bank-subtracted `CategoryAnchors`
+/// and confuser penalties without re-running vision inference.
+pub fn rescore_categories_with_anchors(
     store: &LumenStore,
     engine: &dyn EmbeddingEngine,
     index: &VectorIndex,
+    anchors: &CategoryAnchors,
 ) -> std::result::Result<Vec<(StoredCategory, usize)>, MlError> {
     let desc = engine.descriptor();
+    let cal = engine_calibration(desc.engine_kind);
     let cats = store
         .list_categories()
         .map_err(|e| MlError::Runtime(e.to_string()))?;
 
     let mut summary = Vec::with_capacity(cats.len());
     for cat in cats {
-        let prompt = format!("a photo of {}", cat.prompt_terms);
-        let q_vec = engine.embed_text(&prompt)?;
-        let threshold = calibration_threshold(desc.engine_kind, cat.sensitivity);
-        let hits = index.search(&q_vec, index.len(), threshold);
+        let (target_vec, confusers, threshold) =
+            if let Some(bc) = builtin_calibration(desc.engine_kind, &cat) {
+                let target = if let Some(bank_key) = bc.bank_key {
+                    match anchors.bank_direction(bank_key) {
+                        Some(v) => v,
+                        None => {
+                            let pooled = embed_ensemble(engine, &cat.prompt_terms, index.dim)?;
+                            subtract_vec(&pooled, &anchors.ensemble_bank)
+                        }
+                    }
+                } else {
+                    let pooled = embed_ensemble(engine, &cat.prompt_terms, index.dim)?;
+                    subtract_vec(&pooled, &anchors.ensemble_bank)
+                };
+                let conf_vecs: Vec<Vec<f32>> = bc
+                    .confusers
+                    .iter()
+                    .filter_map(|&name| anchors.bank_direction(name))
+                    .collect();
+                let thresh = calibrated_threshold(bc.base_threshold, cal.default_slope, cat.sensitivity);
+                (target, conf_vecs, thresh)
+            } else {
+                let target = if cal.use_joined_for_user {
+                    if let Some(ref jb) = anchors.joined_bank {
+                        let v = embed_fitted(engine, &cat.prompt_terms, index.dim)?;
+                        subtract_vec(&v, jb)
+                    } else {
+                        let pooled = embed_ensemble(engine, &cat.prompt_terms, index.dim)?;
+                        subtract_vec(&pooled, &anchors.ensemble_bank)
+                    }
+                } else {
+                    let pooled = embed_ensemble(engine, &cat.prompt_terms, index.dim)?;
+                    subtract_vec(&pooled, &anchors.ensemble_bank)
+                };
+                let thresh = calibrated_threshold(cal.user_base_threshold, cal.user_slope, cat.sensitivity);
+                (target, Vec::new(), thresh)
+            };
+
+        let hits = index.score_with_confusers(&target_vec, &confusers, CONFUSER_LAMBDA, threshold);
         let pairs: Vec<_> = hits.into_iter().map(|h| (h.asset_id, h.score)).collect();
         let count = store
             .replace_category_scores(&cat.id, &desc.id.0, &pairs)
@@ -60,4 +524,222 @@ pub fn rescore_categories(
         summary.push((cat, count));
     }
     Ok(summary)
+}
+
+/// Evaluates all stored categories (built-in + custom) over the in-memory `VectorIndex`,
+/// building anchors on demand and respecting persistent user exclusions.
+pub fn rescore_categories(
+    store: &LumenStore,
+    engine: &dyn EmbeddingEngine,
+    index: &VectorIndex,
+) -> std::result::Result<Vec<(StoredCategory, usize)>, MlError> {
+    let anchors = build_category_anchors(engine, index.dim)?;
+    rescore_categories_with_anchors(store, engine, index, &anchors)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lumen_core::{AssetKind, ExecutionPreference, MediaMetadata, ModelId, RevisionTag};
+    use lumen_ml_api::{ModelDescriptor, RgbFrame};
+    use lumen_store::AssetUpsert;
+    use std::path::PathBuf;
+
+    /// Synthetic embedding engine where EVERY prompt and image shares a giant +0.85 bias on axis 0
+    /// (mimicking EG2/CLIP's anisotropic image cone), while semantic topics live on orthogonal axes.
+    struct MockBiasedEngine {
+        desc: ModelDescriptor,
+    }
+
+    impl MockBiasedEngine {
+        fn new(kind: SearchEngineKind) -> Self {
+            Self {
+                desc: ModelDescriptor {
+                    id: ModelId(match kind {
+                        SearchEngineKind::ClipVitB32 => "clip-test".into(),
+                        SearchEngineKind::EmbeddingGemma2 => "eg2-test".into(),
+                        SearchEngineKind::Siglip2NaflexBaseInt8 => "siglip2-test".into(),
+                    }),
+                    revision_tag: RevisionTag("v1".into()),
+                    engine_kind: kind,
+                    stored_dim: 8,
+                    supports_video: false,
+                    supports_mrl: false,
+                    default_threshold: 0.0,
+                    active_ep: "cpu".into(),
+                },
+            }
+        }
+    }
+
+    impl EmbeddingEngine for MockBiasedEngine {
+        fn descriptor(&self) -> &ModelDescriptor {
+            &self.desc
+        }
+        fn embed_text(&self, text: &str) -> std::result::Result<Vec<f32>, MlError> {
+            let t = text.to_ascii_lowercase();
+            let mut v = vec![0.85f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+            if t.contains("dog")
+                || t.contains("cat")
+                || t.contains("animal")
+                || t.contains("pet")
+                || t.contains("wildlife")
+                || t.contains("bird")
+                || t.contains("fish")
+                || t.contains("zoo")
+            {
+                v[1] = 0.50;
+            } else if t.contains("food")
+                || t.contains("meal")
+                || t.contains("dish")
+                || t.contains("restaurant")
+                || t.contains("cooking")
+                || t.contains("cuisine")
+                || t.contains("eating")
+                || t.contains("dinner")
+                || t.contains("lunch")
+            {
+                v[2] = 0.50;
+            } else if t.contains("document")
+                || t.contains("receipt")
+                || t.contains("paper")
+                || t.contains("text")
+                || t.contains("letter")
+                || t.contains("form")
+                || t.contains("certificate")
+                || t.contains("screenshot")
+                || t.contains("interface")
+                || t.contains("window")
+            {
+                v[3] = 0.50;
+            } else if t.contains("retro") || t.contains("arcade") {
+                v[4] = 0.50;
+            } else {
+                v[5] = 0.10;
+            }
+            Ok(l2_normalize(&v))
+        }
+        fn embed_image(&self, _rgb: &RgbFrame) -> std::result::Result<Vec<f32>, MlError> {
+            let _ = ExecutionPreference::Auto;
+            unimplemented!()
+        }
+        fn embed_video(&self, _frames: &[RgbFrame]) -> std::result::Result<Vec<f32>, MlError> {
+            unimplemented!()
+        }
+    }
+
+    #[test]
+    fn calibrated_threshold_preserves_lumen_sensitivity_direction() {
+        let strict = calibrated_threshold(0.02, 0.04, 0.0);
+        let base = calibrated_threshold(0.02, 0.04, 0.5);
+        let loose = calibrated_threshold(0.02, 0.04, 1.0);
+        assert!((base - 0.02).abs() < 1e-6);
+        assert!(strict > base && base > loose);
+    }
+
+    #[test]
+    fn bank_subtraction_cancels_shared_bias_and_separates_categories() {
+        for kind in [
+            SearchEngineKind::ClipVitB32,
+            SearchEngineKind::EmbeddingGemma2,
+            SearchEngineKind::Siglip2NaflexBaseInt8,
+        ] {
+            let store = LumenStore::open_in_memory().unwrap();
+            ensure_builtin_categories(&store).unwrap();
+            store
+                .upsert_category(None, "Arcade", "retro, arcade", 0.50, true)
+                .unwrap();
+
+            let mk = |p: &str, h: &str| {
+                store
+                    .upsert_asset(&AssetUpsert {
+                        path: PathBuf::from(p),
+                        sha256: h.into(),
+                        kind: AssetKind::Image,
+                        mime_type: "image/jpeg".into(),
+                        size_bytes: 100,
+                        mtime_ms: 1,
+                        metadata: MediaMetadata::default(),
+                        is_corrupt: false,
+                        last_error: None,
+                    })
+                    .unwrap()
+            };
+            let a_animal = mk("/a/rabbit.jpg", "h1");
+            let a_food = mk("/a/pizza.jpg", "h2");
+            let a_noise = mk("/a/terminal.png", "h3");
+            let a_arcade = mk("/a/arcade.png", "h4");
+
+            let eng = MockBiasedEngine::new(kind);
+            let desc = eng.descriptor();
+
+            store
+                .upsert_embedding(
+                    a_animal,
+                    &desc.id.0,
+                    &desc.revision_tag.0,
+                    &l2_normalize(&[0.85, 0.55, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+                )
+                .unwrap();
+            store
+                .upsert_embedding(
+                    a_food,
+                    &desc.id.0,
+                    &desc.revision_tag.0,
+                    &l2_normalize(&[0.85, 0.0, 0.55, 0.0, 0.0, 0.0, 0.0, 0.0]),
+                )
+                .unwrap();
+            store
+                .upsert_embedding(
+                    a_noise,
+                    &desc.id.0,
+                    &desc.revision_tag.0,
+                    &l2_normalize(&[0.85, 0.0, 0.0, 0.0, 0.0, 0.0, 0.55, 0.0]),
+                )
+                .unwrap();
+            store
+                .upsert_embedding(
+                    a_arcade,
+                    &desc.id.0,
+                    &desc.revision_tag.0,
+                    &l2_normalize(&[0.85, 0.0, 0.0, 0.0, 0.55, 0.0, 0.0, 0.0]),
+                )
+                .unwrap();
+
+            let idx = store
+                .load_vector_index(&desc.id.0, &desc.revision_tag.0, None)
+                .unwrap();
+            let anchors = build_category_anchors(&eng, idx.dim).unwrap();
+            assert!(anchors.matches(&desc.id.0, &desc.revision_tag.0, idx.dim));
+            assert_eq!(
+                anchors.joined_bank.is_some(),
+                kind == SearchEngineKind::EmbeddingGemma2
+            );
+
+            rescore_categories_with_anchors(&store, &eng, &idx, &anchors).unwrap();
+
+            let animals: Vec<_> = store
+                .list_category_assets("cat-animals")
+                .unwrap()
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
+            let food: Vec<_> = store
+                .list_category_assets("cat-food")
+                .unwrap()
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
+            let arcade: Vec<_> = store
+                .list_category_assets("Arcade")
+                .unwrap()
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
+
+            assert_eq!(animals, vec![a_animal], "kind={kind:?}");
+            assert_eq!(food, vec![a_food], "kind={kind:?}");
+            assert_eq!(arcade, vec![a_arcade], "kind={kind:?}");
+        }
+    }
 }

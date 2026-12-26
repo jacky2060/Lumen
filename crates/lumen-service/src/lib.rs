@@ -11,7 +11,10 @@ use chrono::{Local, TimeZone};
 use lumen_core::{
     Asset, AssetId, AssetKind, HandoverAuthMode, LumenConfig, MediaMetadata,
 };
-use lumen_indexer::{ensure_builtin_categories, rescore_categories, HandoverClient, SmartScanDag};
+use lumen_indexer::{
+    build_category_anchors, ensure_builtin_categories, rescore_categories_with_anchors,
+    CategoryAnchors, HandoverClient, SmartScanDag,
+};
 use lumen_media::{decode_image, scan_barcodes};
 use lumen_ml_ort::{
     default_near_duplicate_threshold, engine_descriptor, engine_group_id, open_embedding_engine,
@@ -76,6 +79,7 @@ pub struct LumenService {
     download_queue: Mutex<VecDeque<String>>,
     last_merge_undo: Mutex<Option<MergeUndoSnapshot>>,
     near_dupes_cache: Mutex<Option<NearDupesCache>>,
+    category_anchors_cache: Mutex<Option<CategoryAnchors>>,
     pub user_cancelled: AtomicBool,
     pub shutting_down: AtomicBool,
     pub scan_cancel: Mutex<Arc<AtomicBool>>,
@@ -183,6 +187,7 @@ impl LumenService {
             download_queue: Mutex::new(VecDeque::new()),
             last_merge_undo: Mutex::new(None),
             near_dupes_cache: Mutex::new(None),
+            category_anchors_cache: Mutex::new(None),
             user_cancelled: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
             scan_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
@@ -1050,6 +1055,30 @@ impl LumenService {
         Ok(())
     }
 
+    pub(crate) fn rescore_categories_cached(
+        &self,
+        store: &LumenStore,
+        eng: &dyn lumen_ml_api::EmbeddingEngine,
+        idx: &lumen_store::VectorIndex,
+    ) -> Result<Vec<(lumen_store::StoredCategory, usize)>, String> {
+        let desc = eng.descriptor();
+        let cached = self
+            .category_anchors_cache
+            .lock()
+            .as_ref()
+            .filter(|a| a.matches(&desc.id.0, &desc.revision_tag.0, idx.dim))
+            .cloned();
+        let anchors = match cached {
+            Some(a) => a,
+            None => {
+                let built = build_category_anchors(eng, idx.dim).map_err(|e| e.to_string())?;
+                *self.category_anchors_cache.lock() = Some(built.clone());
+                built
+            }
+        };
+        rescore_categories_with_anchors(store, eng, idx, &anchors).map_err(|e| e.to_string())
+    }
+
     pub fn rescore_categories(&self) -> Result<String, String> {
         let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
         ensure_builtin_categories(&store).map_err(|e| e.to_string())?;
@@ -1079,7 +1108,7 @@ impl LumenService {
                 desc.id.0
             ));
         }
-        let res = rescore_categories(&store, eng.as_ref(), &idx).map_err(|e| e.to_string())?;
+        let res = self.rescore_categories_cached(&store, eng.as_ref(), &idx)?;
         self.emit(LumenEvent::RefreshNeeded(RefreshScope::Categories));
         self.emit_stats();
         Ok(format!("Rescored {} categories", res.len()))

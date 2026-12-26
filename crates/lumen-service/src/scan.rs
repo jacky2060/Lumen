@@ -5,7 +5,7 @@ use crate::helpers::{
 };
 use crate::LumenService;
 use lumen_core::{AssetKind, MediaMetadata, ScanPhase, ScanStatus};
-use lumen_indexer::{ensure_builtin_categories, rescore_categories, SmartScanDag};
+use lumen_indexer::{ensure_builtin_categories, SmartScanDag};
 use lumen_media::{decode_image, extract_video_frames};
 #[cfg(not(target_os = "android"))]
 use lumen_media::{MediaWatchEvent, MediaWatcher, ThumbnailCache};
@@ -671,7 +671,7 @@ fn run_embed_phase(svc: &Arc<LumenService>, cancel: &Arc<AtomicBool>) -> Result<
         match store
             .load_vector_index(&desc.id.0, &desc.revision_tag.0, None)
             .ok()
-            .and_then(|idx| rescore_categories(&store, engine.as_ref(), &idx).ok())
+            .and_then(|idx| svc.rescore_categories_cached(&store, engine.as_ref(), &idx).ok())
         {
             Some(res) => format!(" • rescored {} categories", res.len()),
             None => String::new(),
