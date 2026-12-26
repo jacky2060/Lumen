@@ -226,7 +226,11 @@ pub fn extract_video_frames(
     );
 
     let mut t = 0.0f64;
-    while frames.len() < max_frames && (t < dur_s || frames.is_empty()) {
+    let mut attempts = 0usize;
+    let max_attempts = max_frames.max(1);
+    let mut consecutive_misses = 0usize;
+    while frames.len() < max_frames && attempts < max_attempts && (attempts == 0 || t < dur_s) {
+        attempts += 1;
         let ts = format!("{t:.3}");
         let output = Command::new("ffmpeg")
             .args(["-v", "error", "-ss", &ts, "-i"])
@@ -252,13 +256,38 @@ pub fn extract_video_frames(
             if let Ok(img) = image::load_from_memory_with_format(&output.stdout, image::ImageFormat::Png)
             {
                 frames.push(img);
+                consecutive_misses = 0;
+            } else {
+                consecutive_misses += 1;
             }
+        } else {
+            consecutive_misses += 1;
         }
-        if step <= 0.0 {
+        if consecutive_misses >= 2 || step <= 0.0 {
             break;
         }
         t += step;
     }
 
     Ok(frames)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_video_frames_terminates_on_unreadable_video() {
+        let res = extract_video_frames(
+            Path::new("/nonexistent/lumen_missing_video.mp4"),
+            Some(60_000),
+            5,
+            256,
+        );
+        match res {
+            Ok(frames) => assert!(frames.is_empty()),
+            Err(LumenError::ExternalTool { tool: "ffmpeg", .. }) => {}
+            Err(other) => panic!("unexpected error: {other}"),
+        }
+    }
 }

@@ -602,7 +602,11 @@ fn run_embed_phase(svc: &Arc<LumenService>, cancel: &Arc<AtomicBool>) -> Result<
             AssetKind::Video => extract_video_frames(
                 &asset.path,
                 asset.duration_ms,
-                cfg.video_max_frames.max(1),
+                if desc.supports_video {
+                    cfg.video_max_frames.max(1)
+                } else {
+                    1
+                },
                 768,
             )
             .map_err(|e| e.to_string())

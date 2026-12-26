@@ -147,7 +147,11 @@ impl MediaHooks for AndroidMediaHooks {
         let step = (dur_us / max_frames.max(1) as i64).max(1_000_000);
         let mut frames = Vec::new();
         let mut t = 0i64;
-        while frames.len() < max_frames && (t < dur_us || frames.is_empty()) {
+        let mut attempts = 0usize;
+        let max_attempts = max_frames.max(1);
+        let mut consecutive_misses = 0usize;
+        while frames.len() < max_frames && attempts < max_attempts && (attempts == 0 || t < dur_us) {
+            attempts += 1;
             let p = path.to_string_lossy().into_owned();
             if let Some(Ok(img)) = self.decode_png_bytes("extractVideoFramePng", |env, act| {
                 let jpath = env.new_string(&p).map_err(|e| e.to_string())?;
@@ -172,6 +176,12 @@ impl MediaHooks for AndroidMediaHooks {
                     .map_err(|e| e.to_string())
             }) {
                 frames.push(img);
+                consecutive_misses = 0;
+            } else {
+                consecutive_misses += 1;
+                if consecutive_misses >= 2 {
+                    break;
+                }
             }
             t += step;
         }
