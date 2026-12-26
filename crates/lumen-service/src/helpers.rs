@@ -248,7 +248,7 @@ pub fn format_paused_summary(auto: &AutoScanConfig) -> String {
         String::new()
     } else {
         format!(
-            "Auto-scan paused after stop/error: {} — tap Scan All to resume",
+            "Auto-scan paused after error: {} — tap Scan All to resume",
             paused.join(", ")
         )
     }

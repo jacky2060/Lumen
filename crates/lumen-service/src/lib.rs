@@ -14,7 +14,7 @@ use lumen_core::{
 use lumen_indexer::{ensure_builtin_categories, rescore_categories, HandoverClient, SmartScanDag};
 use lumen_media::{decode_image, scan_barcodes};
 use lumen_ml_ort::{engine_descriptor, engine_group_id, open_embedding_engine, ModelManager};
-use lumen_store::{AssetUpsert, LumenStore, SearchFilters};
+use lumen_store::{AssetUpsert, LumenStore, MergeUndoSnapshot, SearchFilters};
 use parking_lot::Mutex;
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -56,6 +56,7 @@ pub struct LumenService {
     pub sha256_running: AtomicBool,
     pub download_running: AtomicBool,
     download_queue: Mutex<VecDeque<String>>,
+    last_merge_undo: Mutex<Option<MergeUndoSnapshot>>,
     pub user_cancelled: AtomicBool,
     pub shutting_down: AtomicBool,
     pub scan_cancel: Mutex<Arc<AtomicBool>>,
@@ -161,6 +162,7 @@ impl LumenService {
             sha256_running: AtomicBool::new(false),
             download_running: AtomicBool::new(false),
             download_queue: Mutex::new(VecDeque::new()),
+            last_merge_undo: Mutex::new(None),
             user_cancelled: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
             scan_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
@@ -748,7 +750,7 @@ impl LumenService {
     pub fn list_merge_suggestions(&self) -> Result<Vec<PersonMergeSuggestionDto>, String> {
         let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
         let raw = store
-            .list_merge_suggestions(0.45, 50, 20)
+            .list_merge_suggestions(0.52, 80, 20)
             .map_err(|e| e.to_string())?;
         if raw.is_empty() {
             return Ok(Vec::new());
@@ -805,15 +807,47 @@ impl LumenService {
             return Err("Wait for active scan to finish before merging faces.".into());
         }
         let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
-        let merged = store
-            .merge_persons_batch(dst_id, src_ids, new_name)
+        let (merged, undo) = store
+            .merge_persons_batch_with_undo(dst_id, src_ids, new_name)
             .map_err(|e| e.to_string())?;
         if merged == 0 && new_name.is_none() {
             return Err("Selected face groups are no longer available.".into());
         }
+        if undo.is_some() {
+            *self.last_merge_undo.lock() = undo;
+        }
         self.emit(LumenEvent::RefreshNeeded(RefreshScope::People));
         self.emit_stats();
         Ok(())
+    }
+
+    pub fn undo_last_merge(&self) -> Result<(), String> {
+        let Some(snap) = self.last_merge_undo.lock().take() else {
+            return Err("No merge to undo.".into());
+        };
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        store
+            .restore_merge_snapshot(&snap)
+            .map_err(|e| e.to_string())?;
+        self.emit(LumenEvent::RefreshNeeded(RefreshScope::People));
+        self.emit_stats();
+        Ok(())
+    }
+
+    pub fn exclude_assets_from_person(
+        &self,
+        person_id: &str,
+        asset_ids: &[i64],
+    ) -> Result<usize, String> {
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        let removed = store
+            .exclude_assets_from_person(person_id, asset_ids)
+            .map_err(|e| e.to_string())?;
+        if removed > 0 {
+            self.emit(LumenEvent::RefreshNeeded(RefreshScope::People));
+            self.emit_stats();
+        }
+        Ok(removed)
     }
 
     pub fn reject_person_pair(&self, first_id: &str, second_id: &str) -> Result<(), String> {

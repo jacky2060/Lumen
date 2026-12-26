@@ -225,9 +225,6 @@ pub fn start_scan_all(svc: Arc<LumenService>, is_startup: bool) {
                                     Ok((msg, cancelled_early)) => {
                                         summaries.push(msg);
                                         if cancelled_early {
-                                            if svc.user_cancelled.load(Ordering::Acquire) {
-                                                persist_pipeline_paused(&svc, kind, true);
-                                            }
                                             break;
                                         } else {
                                             persist_pipeline_paused(&svc, kind, false);
@@ -326,10 +323,7 @@ pub fn start_single_pipeline(svc: Arc<LumenService>, kind: PipelineKind) {
         svc.scan_running.store(false, Ordering::Release);
         emit_scan_progress(&svc, false, "", 0, 0, "");
         match res {
-            Ok((msg, cancelled_early)) => {
-                if cancelled_early && svc.user_cancelled.load(Ordering::Acquire) {
-                    persist_pipeline_paused(&svc, kind, true);
-                }
+            Ok((msg, _cancelled_early)) => {
                 svc.emit(LumenEvent::Status(msg));
             }
             Err(err) => {

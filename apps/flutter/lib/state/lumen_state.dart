@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart' show Int64List;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -93,6 +94,8 @@ class LumenState extends ChangeNotifier {
   String statusText = 'Ready';
   String errorBanner = '';
   String toastText = '';
+  String toastActionLabel = '';
+  VoidCallback? onToastAction;
 
   // Timeline
   int timelineFilter = 0; // 0=All, 1=Fav, 2=Photos, 3=Videos
@@ -763,11 +766,15 @@ class LumenState extends ChangeNotifier {
 
   void clearToast() {
     toastText = '';
+    toastActionLabel = '';
+    onToastAction = null;
     notifyListeners();
   }
 
   void showToast(String msg) {
     toastText = msg;
+    toastActionLabel = '';
+    onToastAction = null;
     notifyListeners();
   }
 
@@ -868,6 +875,8 @@ class LumenState extends ChangeNotifier {
       clearPersonSelection(notify: false);
       final totalMerged = sources.length + 1;
       toastText = 'Merged $totalMerged face groups';
+      toastActionLabel = 'Undo';
+      onToastAction = () => unawaited(undoLastMerge());
       if (peopleMode == PeopleMode.detail && activePerson != null) {
         final refreshed = await rust.listPersonAssets(personId: dstId);
         personAssets = refreshed;
@@ -879,6 +888,47 @@ class LumenState extends ChangeNotifier {
       notifyListeners();
     } finally {
       _mergeInFlight = false;
+    }
+  }
+
+  Future<void> undoLastMerge() async {
+    try {
+      await rust.undoLastMerge();
+      toastText = 'Undid last merge';
+      toastActionLabel = '';
+      onToastAction = null;
+      if (peopleMode == PeopleMode.detail && activePerson != null) {
+        final refreshed = await rust.listPersonAssets(personId: activePerson!.id);
+        personAssets = refreshed;
+        requestThumbsFor(personAssets);
+      }
+      notifyListeners();
+    } catch (e) {
+      errorBanner = 'Undo failed: $e';
+      notifyListeners();
+    }
+  }
+
+  Future<void> excludeSelectedFromActivePerson() async {
+    final p = activePerson;
+    if (p == null || selectedAssetIds.isEmpty) return;
+    final ids = selectedAssetIds.toList();
+    try {
+      final removed = await rust.excludeAssetsFromPerson(
+        personId: p.id,
+        assetIds: Int64List.fromList(ids),
+      );
+      clearSelection(notify: false);
+      personAssets.removeWhere((a) => ids.contains(a.id));
+      toastText = removed == 1
+          ? 'Removed 1 face from ${p.name}'
+          : 'Removed $removed faces from ${p.name}';
+      toastActionLabel = '';
+      onToastAction = null;
+      notifyListeners();
+    } catch (e) {
+      errorBanner = 'Could not remove from person: $e';
+      notifyListeners();
     }
   }
 
@@ -1259,10 +1309,10 @@ class LumenState extends ChangeNotifier {
     }
   }
 
-  Future<void> copyImage(String path) async {
+  Future<void> copyImage(String path, {bool isVideo = false}) async {
     try {
       await platform.copyImageToClipboard(path);
-      showViewerFeedback('Copied image to clipboard');
+      showViewerFeedback(isVideo ? 'Copied video to clipboard' : 'Copied image to clipboard');
     } catch (e) {
       showViewerFeedback('Copy failed: $e', error: true);
     }

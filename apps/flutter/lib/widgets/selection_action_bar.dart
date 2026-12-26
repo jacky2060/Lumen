@@ -87,6 +87,9 @@ class SelectionActionBar extends StatelessWidget {
     required this.onSelectAll,
     required this.onShare,
     required this.onDelete,
+    this.extraIcon,
+    this.extraTooltip,
+    this.onExtraAction,
   });
 
   final int selectedCount;
@@ -95,6 +98,9 @@ class SelectionActionBar extends StatelessWidget {
   final VoidCallback onSelectAll;
   final VoidCallback onShare;
   final VoidCallback onDelete;
+  final IconData? extraIcon;
+  final String? extraTooltip;
+  final VoidCallback? onExtraAction;
 
   @override
   Widget build(BuildContext context) {
@@ -129,6 +135,12 @@ class SelectionActionBar extends StatelessWidget {
             onPressed: allSelected ? onClear : onSelectAll,
             child: Text(allSelected ? 'None' : 'All'),
           ),
+          if (extraIcon != null && onExtraAction != null)
+            IconButton(
+              tooltip: extraTooltip,
+              icon: Icon(extraIcon),
+              onPressed: selectedCount > 0 ? onExtraAction : null,
+            ),
           IconButton(
             tooltip: 'Share selected',
             icon: const Icon(Icons.share_rounded),

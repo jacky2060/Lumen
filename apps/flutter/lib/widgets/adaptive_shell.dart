@@ -93,7 +93,12 @@ class AdaptiveShell extends StatelessWidget {
                                     onCancel: s.cancelScan,
                                   ),
                                 if (s.toastText.isNotEmpty && s.errorBanner.isEmpty)
-                                  _ToastBanner(message: s.toastText, onDismiss: s.clearToast),
+                                  _ToastBanner(
+                                    message: s.toastText,
+                                    actionLabel: s.toastActionLabel,
+                                    onAction: s.onToastAction,
+                                    onDismiss: s.clearToast,
+                                  ),
                                 Expanded(child: content),
                               ],
                             ),
@@ -478,9 +483,16 @@ class _ErrorBanner extends StatelessWidget {
 }
 
 class _ToastBanner extends StatelessWidget {
-  const _ToastBanner({required this.message, required this.onDismiss});
+  const _ToastBanner({
+    required this.message,
+    required this.onDismiss,
+    this.actionLabel = '',
+    this.onAction,
+  });
   final String message;
   final VoidCallback onDismiss;
+  final String actionLabel;
+  final VoidCallback? onAction;
 
   @override
   Widget build(BuildContext context) {
@@ -496,6 +508,8 @@ class _ToastBanner extends StatelessWidget {
       child: Row(
         children: [
           Expanded(child: Text(message, style: const TextStyle(fontSize: 12))),
+          if (actionLabel.isNotEmpty && onAction != null)
+            TextButton(onPressed: onAction, child: Text(actionLabel)),
           TextButton(onPressed: onDismiss, child: const Text('Dismiss')),
         ],
       ),

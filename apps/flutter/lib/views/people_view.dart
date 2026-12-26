@@ -169,6 +169,9 @@ class PeopleView extends StatelessWidget {
                 totalCount: s.personAssets.length,
                 onClear: s.clearSelection,
                 onSelectAll: () => s.selectAllAssets(s.personAssets),
+                extraIcon: Icons.person_remove_outlined,
+                extraTooltip: 'Remove from person',
+                onExtraAction: () => s.excludeSelectedFromActivePerson(),
                 onShare: () => s.shareSelected(s.personAssets),
                 onDelete: () async {
                   if (await confirmTrashSelected(context, s.selectedAssetIds.length)) {
@@ -325,12 +328,6 @@ class PeopleView extends StatelessWidget {
                   tooltip: 'Scan faces',
                   icon: const Icon(Icons.face_retouching_natural_rounded),
                   onPressed: () => s.runPipeline(rust.FrbPipelineKind.face),
-                ),
-                const SizedBox(width: 4),
-                IconButton.filledTonal(
-                  tooltip: 'Recluster',
-                  icon: const Icon(Icons.refresh_rounded),
-                  onPressed: s.reclusterPeople,
                 ),
               ],
             ),

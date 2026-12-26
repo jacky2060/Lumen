@@ -3,7 +3,7 @@ use lumen_ml_api::{DetectedFace, RgbFrame};
 
 pub const YUNET_BALANCED_SIZE: u32 = 640;
 pub const YUNET_ACCURATE_SIZE: u32 = 960;
-pub const YUNET_DEFAULT_SCORE_THRESHOLD: f32 = 0.70;
+pub const YUNET_DEFAULT_SCORE_THRESHOLD: f32 = 0.80;
 pub const YUNET_DEFAULT_NMS_IOU: f32 = 0.30;
 pub const ARCFACE_SIZE: u32 = 112;
 

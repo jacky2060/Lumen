@@ -8,6 +8,25 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 const MERGE_MATCH_IOU: f32 = 0.50;
+const MERGE_SUGGESTION_MIN_COHESION: f32 = 0.45;
+const MERGE_SUGGESTION_MIN_COHESION_FACES: usize = 6;
+const MERGE_SUGGESTION_MAX_PER_PERSON: usize = 3;
+
+#[derive(Debug, Clone)]
+pub struct MergeUndoPerson {
+    pub id: String,
+    pub display_name: Option<String>,
+    pub is_hidden: bool,
+    pub cover_face_id: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MergeUndoSnapshot {
+    pub involved_person_ids: Vec<String>,
+    pub persons: Vec<MergeUndoPerson>,
+    pub face_assignments: Vec<(i64, String)>,
+    pub assertions: Vec<(i64, f32, f32, f32, f32, String, bool)>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredMergeSuggestion {
@@ -246,6 +265,16 @@ impl LumenStore {
         src_ids: &[String],
         new_name: Option<&str>,
     ) -> Result<usize> {
+        let (merged, _) = self.merge_persons_batch_with_undo(dst_id, src_ids, new_name)?;
+        Ok(merged)
+    }
+
+    pub fn merge_persons_batch_with_undo(
+        &self,
+        dst_id: &str,
+        src_ids: &[String],
+        new_name: Option<&str>,
+    ) -> Result<(usize, Option<MergeUndoSnapshot>)> {
         let unique_srcs: Vec<&str> = {
             let mut seen = HashSet::new();
             let mut out = Vec::new();
@@ -257,7 +286,7 @@ impl LumenStore {
             out
         };
         if unique_srcs.is_empty() && new_name.is_none() {
-            return Ok(0);
+            return Ok((0, None));
         }
 
         let tx = self
@@ -265,15 +294,15 @@ impl LumenStore {
             .unchecked_transaction()
             .map_err(|e| LumenError::Database(e.to_string()))?;
 
-        let dst_meta: Option<(Option<String>, Option<i64>)> = tx
+        let dst_meta: Option<(Option<String>, bool, Option<i64>)> = tx
             .query_row(
-                "SELECT display_name, cover_face_id FROM persons WHERE id = ?1",
+                "SELECT display_name, is_hidden, cover_face_id FROM persons WHERE id = ?1",
                 params![dst_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0, r.get(2)?)),
             )
             .optional()
             .map_err(|e| LumenError::Database(e.to_string()))?;
-        let Some((mut keep_name, mut keep_cover)) = dst_meta else {
+        let Some((mut keep_name, dst_hidden, mut keep_cover)) = dst_meta else {
             return Err(LumenError::Database(format!("Target person not found: {dst_id}")));
         };
 
@@ -291,28 +320,45 @@ impl LumenStore {
             Ok(rows)
         };
 
+        let mut undo_persons: Vec<MergeUndoPerson> = vec![MergeUndoPerson {
+            id: dst_id.to_string(),
+            display_name: keep_name.clone(),
+            is_hidden: dst_hidden,
+            cover_face_id: keep_cover,
+        }];
+        let mut undo_face_assignments: Vec<(i64, String)> = Vec::new();
+        let mut involved_ids: Vec<String> = vec![dst_id.to_string()];
+
         let mut all_valid_face_ids: HashSet<i64> = HashSet::new();
         let mut all_merged_boxes: Vec<(i64, f32, f32, f32, f32)> = Vec::new();
         let dst_faces = load_boxes(dst_id)?;
         for &(fid, aid, l, t, r, b) in &dst_faces {
             all_valid_face_ids.insert(fid);
             all_merged_boxes.push((aid, l, t, r, b));
+            undo_face_assignments.push((fid, dst_id.to_string()));
         }
 
         let mut merged_count = 0usize;
         let mut actual_srcs: Vec<&str> = Vec::new();
         for &src_id in &unique_srcs {
-            let src_meta: Option<(Option<String>, Option<i64>)> = tx
+            let src_meta: Option<(Option<String>, bool, Option<i64>)> = tx
                 .query_row(
-                    "SELECT display_name, cover_face_id FROM persons WHERE id = ?1",
+                    "SELECT display_name, is_hidden, cover_face_id FROM persons WHERE id = ?1",
                     params![src_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0, r.get(2)?)),
                 )
                 .optional()
                 .map_err(|e| LumenError::Database(e.to_string()))?;
-            let Some((src_name, src_cover)) = src_meta else {
+            let Some((src_name, src_hidden, src_cover)) = src_meta else {
                 continue;
             };
+            undo_persons.push(MergeUndoPerson {
+                id: src_id.to_string(),
+                display_name: src_name.clone(),
+                is_hidden: src_hidden,
+                cover_face_id: src_cover,
+            });
+            involved_ids.push(src_id.to_string());
             actual_srcs.push(src_id);
             merged_count += 1;
             if keep_name.is_none() {
@@ -322,6 +368,7 @@ impl LumenStore {
             for &(fid, aid, l, t, r, b) in &src_faces {
                 all_valid_face_ids.insert(fid);
                 all_merged_boxes.push((aid, l, t, r, b));
+                undo_face_assignments.push((fid, src_id.to_string()));
             }
             if keep_cover.is_none() || keep_cover.is_some_and(|cid| !all_valid_face_ids.contains(&cid)) {
                 keep_cover = src_cover.filter(|cid| all_valid_face_ids.contains(cid));
@@ -331,6 +378,7 @@ impl LumenStore {
             keep_cover = all_valid_face_ids.iter().copied().min();
         }
 
+        let mut undo_assertions: Vec<(i64, f32, f32, f32, f32, String, bool)> = Vec::new();
         if merged_count > 0 {
             let matches_any =
                 |asset_id: i64, rect: (f32, f32, f32, f32), faces: &[(i64, f32, f32, f32, f32)]| {
@@ -363,6 +411,12 @@ impl LumenStore {
                 .collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(|e| LumenError::Database(e.to_string()))?;
             drop(stmt);
+
+            for &(_, asset_id, l, t, r, b, ref pid, include) in &existing {
+                if pid == dst_id || src_set.contains(pid.as_str()) {
+                    undo_assertions.push((asset_id, l, t, r, b, pid.clone(), include));
+                }
+            }
 
             let mut delete_ids: HashSet<i64> = HashSet::new();
             let mut dst_includes: Vec<(i64, f32, f32, f32, f32)> = Vec::new();
@@ -470,7 +524,163 @@ impl LumenStore {
         .map_err(|e| LumenError::Database(e.to_string()))?;
 
         tx.commit().map_err(|e| LumenError::Database(e.to_string()))?;
-        Ok(merged_count)
+        let undo = if merged_count > 0 {
+            Some(MergeUndoSnapshot {
+                involved_person_ids: involved_ids,
+                persons: undo_persons,
+                face_assignments: undo_face_assignments,
+                assertions: undo_assertions,
+            })
+        } else {
+            None
+        };
+        Ok((merged_count, undo))
+    }
+
+    /// Atomically reverts a previous `merge_persons_batch_with_undo` call.
+    pub fn restore_merge_snapshot(&self, snap: &MergeUndoSnapshot) -> Result<()> {
+        let tx = self
+            .conn_ref()
+            .unchecked_transaction()
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+
+        for p in &snap.persons {
+            tx.execute(
+                "INSERT INTO persons(id, display_name, is_hidden, cover_face_id)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(id) DO UPDATE SET
+                     display_name = excluded.display_name,
+                     is_hidden = excluded.is_hidden,
+                     cover_face_id = excluded.cover_face_id",
+                params![p.id, p.display_name, i64::from(p.is_hidden), p.cover_face_id],
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        }
+        for (fid, old_pid) in &snap.face_assignments {
+            tx.execute(
+                "UPDATE faces SET person_id = ?1 WHERE id = ?2",
+                params![old_pid, fid],
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        }
+        for pid in &snap.involved_person_ids {
+            tx.execute(
+                "DELETE FROM face_assertions WHERE person_id = ?1",
+                params![pid],
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        }
+        for &(aid, l, t, r, b, ref pid, include) in &snap.assertions {
+            tx.execute(
+                "INSERT INTO face_assertions(asset_id, left, top, right, bottom, person_id, include)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![aid, l, t, r, b, pid, i64::from(include)],
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        }
+        tx.commit().map_err(|e| LumenError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Removes faces on `asset_ids` from `person_id`, replacing matching `INCLUDE` assertions
+    /// with `EXCLUDE(person_id)` so rescans never re-attach them to the wrong person.
+    pub fn exclude_assets_from_person(&self, person_id: &str, asset_ids: &[i64]) -> Result<usize> {
+        if asset_ids.is_empty() {
+            return Ok(0);
+        }
+        let target_assets: HashSet<i64> = asset_ids.iter().copied().collect();
+        let tx = self
+            .conn_ref()
+            .unchecked_transaction()
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+
+        let mut stmt = tx
+            .prepare("SELECT id, asset_id, left, top, right, bottom FROM faces WHERE person_id = ?1")
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let faces_to_remove: Vec<(i64, i64, f32, f32, f32, f32)> = stmt
+            .query_map(params![person_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+            })
+            .map_err(|e| LumenError::Database(e.to_string()))?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|e| LumenError::Database(e.to_string()))?
+            .into_iter()
+            .filter(|(_, aid, ..)| target_assets.contains(aid))
+            .collect();
+        drop(stmt);
+
+        if faces_to_remove.is_empty() {
+            return Ok(0);
+        }
+
+        let mut a_stmt = tx
+            .prepare(
+                "SELECT id, asset_id, left, top, right, bottom, include
+                 FROM face_assertions WHERE person_id = ?1",
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let existing_assertions: Vec<(i64, i64, f32, f32, f32, f32, bool)> = a_stmt
+            .query_map(params![person_id], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get::<_, i64>(6)? != 0,
+                ))
+            })
+            .map_err(|e| LumenError::Database(e.to_string()))?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        drop(a_stmt);
+
+        let mut seen_excludes: HashSet<(i64, u32, u32, u32, u32)> = existing_assertions
+            .iter()
+            .filter(|(_, _, _, _, _, _, inc)| !*inc)
+            .map(|&(_, aid, l, t, r, b, _)| (aid, l.to_bits(), t.to_bits(), r.to_bits(), b.to_bits()))
+            .collect();
+
+        for &(id, aid, l, t, r, b, inc) in &existing_assertions {
+            if inc
+                && faces_to_remove.iter().any(|&(_, fa, fl, ft, fr, fb)| {
+                    fa == aid && box_iou((l, t, r, b), (fl, ft, fr, fb)) >= MERGE_MATCH_IOU
+                })
+            {
+                tx.execute("DELETE FROM face_assertions WHERE id = ?1", params![id])
+                    .map_err(|e| LumenError::Database(e.to_string()))?;
+            }
+        }
+
+        for &(fid, aid, l, t, r, b) in &faces_to_remove {
+            let k = (aid, l.to_bits(), t.to_bits(), r.to_bits(), b.to_bits());
+            if seen_excludes.insert(k) {
+                tx.execute(
+                    "INSERT INTO face_assertions(asset_id, left, top, right, bottom, person_id, include)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)",
+                    params![aid, l, t, r, b, person_id],
+                )
+                .map_err(|e| LumenError::Database(e.to_string()))?;
+            }
+            tx.execute("UPDATE faces SET person_id = NULL WHERE id = ?1", params![fid])
+                .map_err(|e| LumenError::Database(e.to_string()))?;
+        }
+
+        tx.execute(
+            "UPDATE persons SET cover_face_id = NULL
+             WHERE id = ?1
+               AND cover_face_id IS NOT NULL
+               AND NOT EXISTS (
+                   SELECT 1 FROM faces f
+                   WHERE f.id = persons.cover_face_id AND f.person_id = persons.id
+               )",
+            params![person_id],
+        )
+        .map_err(|e| LumenError::Database(e.to_string()))?;
+
+        tx.commit().map_err(|e| LumenError::Database(e.to_string()))?;
+        Ok(faces_to_remove.len())
     }
 
     /// Writes bidirectional `EXCLUDE` assertions between two people so they won't auto-merge
@@ -594,7 +804,27 @@ impl LumenStore {
                 }
             }
             if used > 0 {
-                centroids.push((p.id.as_str(), l2_normalize(&sum)));
+                let centroid = l2_normalize(&sum);
+                // Skip low-cohesion junk clusters so a broad hub never floods suggestions.
+                if used >= MERGE_SUGGESTION_MIN_COHESION_FACES {
+                    let mut sim_sum = 0.0f32;
+                    let mut sim_cnt = 0usize;
+                    for f in pfaces {
+                        if f.embedding.len() == dim {
+                            sim_sum += dot_product(&f.embedding, &centroid);
+                            sim_cnt += 1;
+                        }
+                    }
+                    let mean_cohesion = if sim_cnt > 0 {
+                        sim_sum / sim_cnt as f32
+                    } else {
+                        0.0
+                    };
+                    if mean_cohesion < MERGE_SUGGESTION_MIN_COHESION {
+                        continue;
+                    }
+                }
+                centroids.push((p.id.as_str(), centroid));
             }
         }
 
@@ -640,15 +870,23 @@ impl LumenStore {
         };
 
         let mut out = Vec::new();
+        let mut per_person: HashMap<&str, usize> = HashMap::new();
         let scan_budget = max_scanned.max(max_results);
         let mut scanned = 0usize;
         for (a_id, b_id, sim) in candidates {
+            if per_person.get(a_id).copied().unwrap_or(0) >= MERGE_SUGGESTION_MAX_PER_PERSON
+                || per_person.get(b_id).copied().unwrap_or(0) >= MERGE_SUGGESTION_MAX_PER_PERSON
+            {
+                continue;
+            }
             let faces_a = faces_by_person.get(a_id).map(Vec::as_slice).unwrap_or(&[]);
             let faces_b = faces_by_person.get(b_id).map(Vec::as_slice).unwrap_or(&[]);
             if is_excluded_against(a_id, faces_b) || is_excluded_against(b_id, faces_a) {
                 continue;
             }
             scanned += 1;
+            *per_person.entry(a_id).or_insert(0) += 1;
+            *per_person.entry(b_id).or_insert(0) += 1;
             out.push(StoredMergeSuggestion {
                 first_id: a_id.to_string(),
                 second_id: b_id.to_string(),
@@ -1246,5 +1484,126 @@ mod tests {
             .query_row("SELECT display_name FROM persons WHERE id = 'p-vis'", [], |r| r.get(0))
             .unwrap();
         assert!(vis_name.is_none());
+    }
+
+    #[test]
+    fn list_merge_suggestions_skips_low_cohesion_and_caps_per_person() {
+        let store = LumenStore::open_in_memory().unwrap();
+        let make = |p: &str, h: &str| AssetUpsert {
+            path: PathBuf::from(p),
+            sha256: h.into(),
+            kind: AssetKind::Image,
+            mime_type: "image/jpeg".into(),
+            size_bytes: 100,
+            mtime_ms: 1_000_000,
+            metadata: MediaMetadata::default(),
+            is_corrupt: false,
+            last_error: None,
+        };
+
+        // Create a 12-face chaotic blob with low internal cohesion (spread across 12 orthogonal dims
+        // with a small bias on dim 0 so its centroid STILL points near dim 0 with sim ~0.57 >= 0.52,
+        // while its internal cohesion stays ~0.35 < 0.45).
+        store.create_person("p-blob", None).unwrap();
+        let mut blob_fids = Vec::new();
+        for i in 0..12usize {
+            let a = store.upsert_asset(&make(&format!("/tmp/blob{i}.jpg"), &format!("hbl{i}"))).unwrap();
+            let mut v = vec![0.0f32; 13];
+            v[0] = 0.20;
+            v[i + 1] = 1.0;
+            let fid = store
+                .insert_face(a, "face-v1", 0.1, 0.1, 0.4, 0.4, 0.9, &l2_normalize(&v))
+                .unwrap();
+            blob_fids.push(fid);
+        }
+        store
+            .apply_face_clusters(&[("p-blob".into(), blob_fids)], &[], &[])
+            .unwrap();
+
+        // Create 5 coherent single-face people all aligned with dim 0 (hub cap test).
+        let mut hub_assign = Vec::new();
+        for i in 0..5usize {
+            let pid = format!("p-h{i}");
+            store.create_person(&pid, None).unwrap();
+            let a = store.upsert_asset(&make(&format!("/tmp/h{i}.jpg"), &format!("hh{i}"))).unwrap();
+            let mut v = vec![0.0f32; 13];
+            v[0] = 1.0;
+            let fid = store.insert_face(a, "face-v1", 0.1, 0.1, 0.4, 0.4, 0.9, &v).unwrap();
+            hub_assign.push((pid, vec![fid]));
+        }
+        store.apply_face_clusters(&hub_assign, &[], &[]).unwrap();
+
+        let sugs = store.list_merge_suggestions(0.52, 80, 20).unwrap();
+        // Low-cohesion blob must be excluded completely.
+        assert!(sugs.iter().all(|s| s.first_id != "p-blob" && s.second_id != "p-blob"));
+        // Every remaining person may appear at most MERGE_SUGGESTION_MAX_PER_PERSON (3) times.
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for s in &sugs {
+            *counts.entry(s.first_id.as_str()).or_insert(0) += 1;
+            *counts.entry(s.second_id.as_str()).or_insert(0) += 1;
+        }
+        assert!(counts.values().all(|&c| c <= MERGE_SUGGESTION_MAX_PER_PERSON));
+    }
+
+    #[test]
+    fn merge_undo_and_exclude_assets_from_person_roundtrip() {
+        let store = LumenStore::open_in_memory().unwrap();
+        let make = |p: &str, h: &str| AssetUpsert {
+            path: PathBuf::from(p),
+            sha256: h.into(),
+            kind: AssetKind::Image,
+            mime_type: "image/jpeg".into(),
+            size_bytes: 100,
+            mtime_ms: 1_000_000,
+            metadata: MediaMetadata::default(),
+            is_corrupt: false,
+            last_error: None,
+        };
+        let a1 = store.upsert_asset(&make("/tmp/u1.jpg", "hu1")).unwrap();
+        let a2 = store.upsert_asset(&make("/tmp/u2.jpg", "hu2")).unwrap();
+        store.create_person("p-a", Some("Alice")).unwrap();
+        store.create_person("p-b", Some("Bob")).unwrap();
+        let f1 = store.insert_face(a1, "face-v1", 0.1, 0.1, 0.4, 0.4, 0.9, &[1.0, 0.0]).unwrap();
+        let f2 = store.insert_face(a2, "face-v1", 0.1, 0.1, 0.4, 0.4, 0.9, &[0.9, 0.4358]).unwrap();
+        store
+            .apply_face_clusters(&[("p-a".into(), vec![f1]), ("p-b".into(), vec![f2])], &[], &[])
+            .unwrap();
+        store.reject_person_pair("p-a", "p-b").unwrap();
+        let orig_assertions = store.list_face_assertions().unwrap().len();
+
+        let (merged, snap) = store
+            .merge_persons_batch_with_undo("p-a", &["p-b".into()], Some("Renamed"))
+            .unwrap();
+        assert_eq!(merged, 1);
+        assert_eq!(store.list_persons().unwrap().len(), 1);
+        assert_eq!(store.list_persons().unwrap()[0].display_name.as_deref(), Some("Renamed"));
+
+        // Undo restores both people, names, face assignments, and exact assertion count.
+        store.restore_merge_snapshot(&snap.unwrap()).unwrap();
+        let restored = store.list_persons().unwrap();
+        assert_eq!(restored.len(), 2);
+        assert_eq!(
+            restored.iter().find(|p| p.id == "p-a").unwrap().display_name.as_deref(),
+            Some("Alice")
+        );
+        assert_eq!(
+            restored.iter().find(|p| p.id == "p-b").unwrap().display_name.as_deref(),
+            Some("Bob")
+        );
+        assert_eq!(store.list_face_assertions().unwrap().len(), orig_assertions);
+
+        // Exclude asset a1 from p-a: unassigns f1, clears cover_face_id, writes EXCLUDE(p-a).
+        store.add_face_assertion(a1, (0.1, 0.1, 0.4, 0.4), "p-a", true).unwrap();
+        let removed = store.exclude_assets_from_person("p-a", &[a1.0]).unwrap();
+        assert_eq!(removed, 1);
+        assert!(store.list_person_assets("p-a").unwrap().is_empty());
+        let a_cover: Option<i64> = store
+            .conn_ref()
+            .query_row("SELECT cover_face_id FROM persons WHERE id = 'p-a'", [], |r| r.get(0))
+            .unwrap();
+        assert!(a_cover.is_none());
+        let assertions = store.list_face_assertions().unwrap();
+        assert!(assertions.iter().any(|a| !a.include && a.asset_id == a1 && a.person_id == "p-a"));
+        assert!(!assertions.iter().any(|a| a.include && a.asset_id == a1 && a.person_id == "p-a"));
     }
 }

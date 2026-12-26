@@ -12,6 +12,9 @@ pub fn pick_folder() -> Option<PathBuf> {
 }
 
 pub fn copy_image_to_clipboard(path: &Path) -> Result<(), String> {
+    if lumen_media::classify_path(path).is_some_and(|f| f.kind == lumen_core::AssetKind::Video) {
+        return copy_file_to_clipboard(path);
+    }
     let dec = lumen_media::decode_image(path, None).map_err(|e| e.to_string())?;
     let rgba = dec.image.to_rgba8();
     let (w, h) = rgba.dimensions();
@@ -103,6 +106,52 @@ fn path_to_file_uri(path: &Path) -> String {
     out
 }
 
+#[cfg(target_os = "linux")]
+fn copy_file_list_to_clipboard(paths: &[PathBuf]) -> Result<String, String> {
+    let mut guard = CLIPBOARD.lock();
+    if guard.is_none() {
+        *guard =
+            Some(Clipboard::new().map_err(|e| format!("Could not connect to clipboard: {e}"))?);
+    }
+    match guard.as_mut().unwrap().set().file_list(paths) {
+        Ok(()) => Ok(if paths.len() == 1 {
+            "Copied file to clipboard".into()
+        } else {
+            format!("Copied {} files to clipboard", paths.len())
+        }),
+        Err(first_err) => {
+            *guard = None;
+            let mut cb = Clipboard::new()
+                .map_err(|e| format!("Clipboard error ({first_err}; reconnect: {e})"))?;
+            let res = cb.set().file_list(paths).map_err(|e| e.to_string());
+            if res.is_ok() {
+                *guard = Some(cb);
+                Ok(if paths.len() == 1 {
+                    "Copied file to clipboard".into()
+                } else {
+                    format!("Copied {} files to clipboard", paths.len())
+                })
+            } else {
+                Err(res.unwrap_err())
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn copy_file_to_clipboard(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err(format!("File not found: {}", path.display()));
+    }
+    let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    copy_file_list_to_clipboard(&[canon]).map(|_| ())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn copy_file_to_clipboard(_path: &Path) -> Result<(), String> {
+    Err("File copy is not supported on this platform".into())
+}
+
 pub fn share_files(paths: &[PathBuf]) -> Result<String, String> {
     let existing: Vec<PathBuf> = paths
         .iter()
@@ -115,8 +164,6 @@ pub fn share_files(paths: &[PathBuf]) -> Result<String, String> {
         many => {
             #[cfg(target_os = "linux")]
             {
-                use std::io::Write;
-                use std::process::{Command, Stdio};
                 use zbus::Connection;
                 let uris: Vec<String> = many.iter().map(|p| path_to_file_uri(p)).collect();
                 let show_res = zbus::block_on(async {
@@ -135,55 +182,12 @@ pub fn share_files(paths: &[PathBuf]) -> Result<String, String> {
                 if show_res.is_ok() {
                     return Ok(format!("Revealed {} items in file manager", many.len()));
                 }
-                let uri_list = format!("{}\r\n", uris.join("\r\n"));
-                // Try native text/uri-list via wl-copy on Wayland before plain-text fallback.
-                if std::env::var_os("WAYLAND_DISPLAY").is_some()
-                    && let Ok(mut child) = Command::new("wl-copy")
-                        .args(["--type", "text/uri-list"])
-                        .stdin(Stdio::piped())
-                        .spawn()
-                    && let Some(mut stdin) = child.stdin.take()
-                    && stdin.write_all(uri_list.as_bytes()).is_ok()
-                    && child.wait().is_ok_and(|st| st.success())
-                {
-                    return Ok(format!("Copied {} files to clipboard", many.len()));
-                }
-                let plain = uris.join("\n");
-                let mut guard = CLIPBOARD.lock();
-                if guard.is_none() {
-                    *guard = Clipboard::new().ok();
-                }
-                let cb_err = if let Some(cb) = guard.as_mut() {
-                    match cb.set_text(&plain) {
-                        Ok(()) => {
-                            return Ok(format!("Copied {} file URI paths as text", many.len()));
-                        }
-                        Err(_) => {
-                            *guard = None;
-                            match Clipboard::new().and_then(|mut c| {
-                                let r = c.set_text(&plain);
-                                if r.is_ok() {
-                                    *guard = Some(c);
-                                }
-                                r
-                            }) {
-                                Ok(()) => {
-                                    return Ok(format!(
-                                        "Copied {} file URI paths as text",
-                                        many.len()
-                                    ));
-                                }
-                                Err(e) => e.to_string(),
-                            }
-                        }
-                    }
-                } else {
-                    "Could not connect to clipboard".into()
-                };
-                Err(format!(
-                    "File manager unavailable ({}); clipboard failed ({cb_err})",
-                    show_res.err().unwrap_or_default()
-                ))
+                copy_file_list_to_clipboard(many).map_err(|cb_err| {
+                    format!(
+                        "File manager unavailable ({}); clipboard failed ({cb_err})",
+                        show_res.err().unwrap_or_default()
+                    )
+                })
             }
             #[cfg(not(target_os = "linux"))]
             {

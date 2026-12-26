@@ -2,15 +2,15 @@ use lumen_ml_preprocess::{box_iou, dot_product, l2_normalize};
 use std::collections::{HashMap, HashSet};
 
 /// Cosine similarity at/above which two faces are eligible to link.
-pub const LINK_THRESHOLD: f32 = 0.50;
+pub const LINK_THRESHOLD: f32 = 0.56;
 /// Above this similarity a pair links unconditionally (confident same-person match).
-pub const STRONG_LINK_THRESHOLD: f32 = 0.62;
+pub const STRONG_LINK_THRESHOLD: f32 = 0.68;
 /// Marginal links `[LINK_THRESHOLD, STRONG_LINK_THRESHOLD)` must be mutual top-K neighbors.
-pub const MUTUAL_K: usize = 8;
+pub const MUTUAL_K: usize = 5;
 /// Members below this similarity to their component centroid get ejected.
-pub const COHESION_MIN: f32 = 0.40;
+pub const COHESION_MIN: f32 = 0.50;
 /// Minimum normalized-box-area * confidence for a face to enter clustering.
-pub const MIN_FACE_QUALITY: f32 = 0.002;
+pub const MIN_FACE_QUALITY: f32 = 0.004;
 /// IoU at which a stored assertion/suppression box matches a live face box.
 pub const LINK_MATCH_IOU: f32 = 0.50;
 
@@ -244,9 +244,13 @@ pub fn cluster_faces(
     } else {
         Vec::new()
     };
+    let mut comp_sizes: Vec<usize> = vec![1; n];
+    let mut comp_sums: Vec<Vec<f32>> = usable.iter().map(|f| f.embedding.clone()).collect();
     let merge_comp_sets = |dsu: &mut UnionFind,
                            claimed: &mut [HashSet<String>],
                            excluded: &mut [HashSet<String>],
+                           sizes: &mut [usize],
+                           sums: &mut [Vec<f32>],
                            a: usize,
                            b: usize| {
         let ra = dsu.find(a);
@@ -263,6 +267,18 @@ pub fn cluster_faces(
             let moved_e = std::mem::take(&mut excluded[old_root]);
             excluded[new_root].extend(moved_e);
         }
+        if !sizes.is_empty() {
+            sizes[new_root] += sizes[old_root];
+            sizes[old_root] = 0;
+        }
+        if !sums.is_empty() {
+            let moved_sum = std::mem::take(&mut sums[old_root]);
+            if sums[new_root].len() == moved_sum.len() {
+                for (acc, v) in sums[new_root].iter_mut().zip(moved_sum) {
+                    *acc += v;
+                }
+            }
+        }
     };
 
     // ── Must-link pinned faces ──
@@ -278,6 +294,8 @@ pub fn cluster_faces(
                 &mut dsu,
                 &mut comp_claimed,
                 &mut comp_excluded,
+                &mut comp_sizes,
+                &mut comp_sums,
                 indices[0],
                 indices[k],
             );
@@ -343,7 +361,27 @@ pub fn cluster_faces(
                     continue;
                 }
             }
-            merge_comp_sets(&mut dsu, &mut comp_claimed, &mut comp_excluded, ri, rj);
+            // Prevent transitive single-linkage chaining into giant heterogeneous blobs
+            // by checking centroid cosine similarity when merging multi-face components.
+            if comp_sizes[ri] + comp_sizes[rj] >= 3 {
+                if comp_sums[ri].len() != comp_sums[rj].len() {
+                    continue;
+                }
+                let ca = l2_normalize(&comp_sums[ri]);
+                let cb = l2_normalize(&comp_sums[rj]);
+                if dot_product(&ca, &cb) < LINK_THRESHOLD {
+                    continue;
+                }
+            }
+            merge_comp_sets(
+                &mut dsu,
+                &mut comp_claimed,
+                &mut comp_excluded,
+                &mut comp_sizes,
+                &mut comp_sums,
+                ri,
+                rj,
+            );
         }
     }
 
@@ -438,7 +476,17 @@ pub fn cluster_faces(
                             continue;
                         }
                     }
-                    merge_comp_sets(&mut odd, &mut odd_claimed, &mut odd_excluded, ri, rj);
+                    let mut empty_sizes: [usize; 0] = [];
+                    let mut empty_sums: [Vec<f32>; 0] = [];
+                    merge_comp_sets(
+                        &mut odd,
+                        &mut odd_claimed,
+                        &mut odd_excluded,
+                        &mut empty_sizes,
+                        &mut empty_sums,
+                        ri,
+                        rj,
+                    );
                 }
             }
         }
@@ -789,6 +837,30 @@ mod tests {
         for comp in &res.fresh {
             assert!(!(comp.face_ids.contains(&1) && comp.face_ids.contains(&3)));
             assert!(!(comp.face_ids.contains(&4) && comp.face_ids.len() > 1));
+        }
+    }
+
+    #[test]
+    fn component_centroid_guard_blocks_transitive_chaining() {
+        // Construct a chain A-B-C-D where adjacent pairs are ~0.68..0.72 similar,
+        // but endpoints A and D are nearly orthogonal. Centroid-checked unioning must
+        // refuse to collapse the whole chain into a single mega-cluster.
+        let mk_dir = |angle_deg: f32| -> Vec<f32> {
+            let rad = angle_deg.to_radians();
+            let mut v = vec![0.0f32; 128];
+            v[0] = rad.cos();
+            v[1] = rad.sin();
+            l2_normalize(&v)
+        };
+        let faces = vec![
+            mk_face(1, 1, mk_dir(0.0), None),
+            mk_face(2, 2, mk_dir(45.0), None),
+            mk_face(3, 3, mk_dir(90.0), None),
+            mk_face(4, 4, mk_dir(135.0), None),
+        ];
+        let res = cluster_faces(&faces, &[], &[], &[], &[]);
+        for comp in &res.fresh {
+            assert!(!(comp.face_ids.contains(&1) && comp.face_ids.contains(&4)));
         }
     }
 }

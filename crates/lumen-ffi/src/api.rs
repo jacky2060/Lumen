@@ -700,6 +700,14 @@ pub fn merge_people(
     svc()?.merge_people(&dst_id, &src_ids, new_name.as_deref())
 }
 
+pub fn undo_last_merge() -> Result<(), String> {
+    svc()?.undo_last_merge()
+}
+
+pub fn exclude_assets_from_person(person_id: String, asset_ids: Vec<i64>) -> Result<u32, String> {
+    Ok(svc()?.exclude_assets_from_person(&person_id, &asset_ids)? as u32)
+}
+
 pub fn reject_person_pair(first_id: String, second_id: String) -> Result<(), String> {
     svc()?.reject_person_pair(&first_id, &second_id)
 }

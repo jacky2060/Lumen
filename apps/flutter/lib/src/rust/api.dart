@@ -115,6 +115,16 @@ Future<void> mergePeople({
   newName: newName,
 );
 
+Future<void> undoLastMerge() => RustLib.instance.api.crateApiUndoLastMerge();
+
+Future<int> excludeAssetsFromPerson({
+  required String personId,
+  required Int64List assetIds,
+}) => RustLib.instance.api.crateApiExcludeAssetsFromPerson(
+  personId: personId,
+  assetIds: assetIds,
+);
+
 Future<void> rejectPersonPair({
   required String firstId,
   required String secondId,

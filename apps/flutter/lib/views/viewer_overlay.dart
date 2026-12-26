@@ -337,7 +337,7 @@ class _ViewerOverlayState extends State<ViewerOverlay>
         },
         const SingleActivator(LogicalKeyboardKey.delete): () => _confirmTrash(context, s, asset),
         const SingleActivator(LogicalKeyboardKey.keyC, control: true): () {
-          if (!asset.isVideo && !asset.isCorrupt) s.copyImage(asset.path);
+          if (!asset.isCorrupt) s.copyImage(asset.path, isVideo: asset.isVideo);
         },
       },
       child: Focus(
@@ -907,10 +907,10 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                             onPressed: () => s.toggleFavorite(asset.id),
                           ),
                           IconButton(
-                            tooltip: 'Copy image (Ctrl+C)',
+                            tooltip: asset.isVideo ? 'Copy video (Ctrl+C)' : 'Copy image (Ctrl+C)',
                             icon: const Icon(Icons.copy_rounded, color: Color(0xFFF0F1F6)),
-                            onPressed: (!asset.isVideo && !asset.isCorrupt)
-                                ? () => s.copyImage(asset.path)
+                            onPressed: !asset.isCorrupt
+                                ? () => s.copyImage(asset.path, isVideo: asset.isVideo)
                                 : null,
                           ),
                           IconButton(

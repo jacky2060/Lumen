@@ -360,6 +360,17 @@ class _SettingsViewState extends State<SettingsView> {
           onSelect: (m) => s.setFaceModel(m.id),
           actionLabel: 'Scan Faces',
           onAction: () => s.runPipeline(rust.FrbPipelineKind.face),
+          extra: Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: const Text('Rebuild face groups'),
+                onPressed: (s.scanActive || s.downloadActive) ? null : s.reclusterPeople,
+              ),
+            ),
+          ),
         ),
         const SizedBox(height: 12),
 

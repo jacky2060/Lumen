@@ -388,8 +388,9 @@ class MainActivity : FlutterActivity() {
 
     private fun copyImageToClipboard(path: String) {
         val uri = contentUriForFile(path)
+        val label = if (mimeForFile(path).startsWith("video/")) "video" else "image"
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newUri(contentResolver, "image", uri))
+        cm.setPrimaryClip(ClipData.newUri(contentResolver, label, uri))
     }
 
     private fun openExternal(path: String) {
