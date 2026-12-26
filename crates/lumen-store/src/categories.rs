@@ -1,6 +1,6 @@
-use crate::db::LumenStore;
+use crate::db::{row_to_asset, LumenStore};
 use chrono::Utc;
-use lumen_core::{AssetId, LumenError, Result};
+use lumen_core::{Asset, AssetId, LumenError, Result};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -213,6 +213,28 @@ impl LumenStore {
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(|e| LumenError::Database(e.to_string()))
     }
+
+    pub fn list_category_assets_by_date(&self, id_or_name: &str) -> Result<Vec<Asset>> {
+        let mut stmt = self
+            .conn_ref()
+            .prepare(
+                "SELECT a.id, a.path, a.sha256, a.kind, a.mime_type, a.size_bytes, a.mtime_ms,
+                        a.width, a.height, a.duration_ms, a.orientation, a.captured_at,
+                        a.camera_make, a.camera_model, a.gps_lat, a.gps_lon,
+                        a.is_favorite, a.is_corrupt, a.last_error
+                 FROM asset_categories ac
+                 JOIN categories c ON c.id = ac.category_id
+                 JOIN assets a ON a.id = ac.asset_id
+                 WHERE c.id = ?1 OR c.name = ?1
+                 ORDER BY COALESCE(a.captured_at, a.mtime_ms / 1000) DESC, a.id DESC",
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![id_or_name], row_to_asset)
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|e| LumenError::Database(e.to_string()))
+    }
 }
 
 #[cfg(test)]
@@ -275,5 +297,60 @@ mod tests {
         assert!(store
             .exclude_asset_from_category("nonexistent-category", a_auto)
             .is_err());
+    }
+
+    #[test]
+    fn category_assets_sort_by_score_for_covers_and_by_date_for_listing() {
+        let store = LumenStore::open_in_memory().unwrap();
+        let mk = |p: &str, h: &str, captured_at: Option<i64>, mtime_ms: i64| AssetUpsert {
+            path: PathBuf::from(p),
+            sha256: h.into(),
+            kind: AssetKind::Image,
+            mime_type: "image/jpeg".into(),
+            size_bytes: 100,
+            mtime_ms,
+            metadata: MediaMetadata {
+                captured_at,
+                ..Default::default()
+            },
+            is_corrupt: false,
+            last_error: None,
+        };
+        let older_best = store
+            .upsert_asset(&mk("/c/old_best.jpg", "cs1", Some(1_000), 1_000_000))
+            .unwrap();
+        let mid_mtime = store
+            .upsert_asset(&mk("/c/mid_mtime.jpg", "cs2", None, 2_000_000))
+            .unwrap();
+        let newest_low = store
+            .upsert_asset(&mk("/c/new_low.jpg", "cs3", Some(3_000), 3_000_000))
+            .unwrap();
+
+        let cat = store
+            .upsert_category(None, "Nature", "tree", 0.5, true)
+            .unwrap();
+        store
+            .replace_category_scores(
+                &cat.id,
+                "m1",
+                &[(older_best, 0.95), (mid_mtime, 0.70), (newest_low, 0.55)],
+            )
+            .unwrap();
+
+        let by_score: Vec<AssetId> = store
+            .list_category_assets(&cat.id)
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(by_score, vec![older_best, mid_mtime, newest_low]);
+
+        let by_date: Vec<AssetId> = store
+            .list_category_assets_by_date(&cat.id)
+            .unwrap()
+            .into_iter()
+            .map(|a| a.id)
+            .collect();
+        assert_eq!(by_date, vec![newest_low, mid_mtime, older_best]);
     }
 }

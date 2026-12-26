@@ -7,8 +7,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lumen_app/services/platform_bridge.dart';
 import 'package:lumen_app/src/rust/api.dart' as rust;
 import 'package:lumen_app/state/lumen_state.dart';
+import 'package:lumen_app/views/library_view.dart';
 import 'package:lumen_app/views/people_view.dart';
 import 'package:lumen_app/views/viewer_overlay.dart';
+import 'package:lumen_app/widgets/adaptive_shell.dart';
 import 'package:lumen_app/widgets/animated_gif_view.dart';
 import 'package:lumen_app/widgets/asset_grid.dart';
 import 'package:lumen_app/widgets/selection_action_bar.dart';
@@ -315,5 +317,125 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pump();
     expect(state.viewerOpen, isFalse);
+  });
+
+  testWidgets('LibraryView Smart Index tile covers no-model, full, paused, and scanning states at 360px', (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final state = LumenState(platform: PlatformBridge())
+      ..activeTab = LumenTab.library
+      ..initialized = true
+      ..onboardingCompleted = true;
+
+    Widget wrap() => ChangeNotifierProvider<LumenState>.value(
+          value: state,
+          child: const MaterialApp(
+            home: Scaffold(
+              body: LibraryView(isCompact: true, bottomClearance: 96),
+            ),
+          ),
+        );
+
+    // 1. No models installed -> shows message and tap opens Settings.
+    await tester.pumpWidget(wrap());
+    expect(find.textContaining('No models installed'), findsOneWidget);
+    await tester.tap(find.text('Smart Index'));
+    await tester.pump();
+    expect(state.activeTab, LumenTab.settings);
+
+    // 2. All models installed (idle) -> renders Embed, Faces, OCR counts with no overflow.
+    state
+      ..activeTab = LumenTab.library
+      ..activeEngineInstalled = true
+      ..faceModelInstalled = true
+      ..ocrModelInstalled = true
+      ..embeddedCount = 10292
+      ..totalEmbeddable = 10301
+      ..faceDone = 8120
+      ..faceTotal = 8120
+      ..ocrDone = 8100
+      ..ocrTotal = 8120;
+    state.notifyListeners();
+    await tester.pump();
+    expect(find.text('Embed'), findsOneWidget);
+    expect(find.text('10292/10301'), findsOneWidget);
+    expect(find.text('Faces'), findsOneWidget);
+    expect(find.text('8120/8120'), findsOneWidget);
+    expect(find.text('OCR'), findsOneWidget);
+    expect(find.text('8100/8120'), findsOneWidget);
+    // Ensure metric value gets full remaining width (not halved by Spacer + Flexible)
+    // and all three values align cleanly to the same right edge.
+    final embedLabelRect = tester.getRect(find.text('Embed'));
+    final embedValRect = tester.getRect(find.text('10292/10301'));
+    final facesValRect = tester.getRect(find.text('8120/8120'));
+    final ocrValRect = tester.getRect(find.text('8100/8120'));
+    expect(embedValRect.left - embedLabelRect.right, closeTo(6.0, 0.5));
+    expect(embedValRect.right, closeTo(facesValRect.right, 0.5));
+    expect(embedValRect.right, closeTo(ocrValRect.right, 0.5));
+    expect(tester.takeException(), isNull);
+
+    // 3. Mixed missing + paused state.
+    state
+      ..ocrModelInstalled = false
+      ..autoPausedSummary = 'Auto-scan paused after error: Faces — tap Scan All to resume';
+    state.notifyListeners();
+    await tester.pump();
+    expect(find.text('No model'), findsOneWidget);
+    expect(find.byIcon(Icons.warning_amber_rounded), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // 4. Active scan -> shows progress & disables tile tap.
+    state
+      ..scanActive = true
+      ..scanPhase = 'Indexing'
+      ..scanDone = 711
+      ..scanTotal = 839
+      ..scanProgress = 711 / 839
+      ..scanCurrentFile = 'sample_photo_with_a_very_long_filename.jpg';
+    state.notifyListeners();
+    await tester.pump();
+    expect(find.text('Indexing'), findsOneWidget);
+    expect(find.text('711/839'), findsOneWidget);
+    final smartInk = tester.widget<InkWell>(
+      find.ancestor(of: find.text('Indexing'), matching: find.byType(InkWell)),
+    );
+    expect(smartInk.onTap, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('AdaptiveShell progress banner places large Stop button on the right', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final state = LumenState(platform: PlatformBridge())
+      ..activeTab = LumenTab.library
+      ..initialized = true
+      ..onboardingCompleted = true
+      ..scanActive = true
+      ..scanPhase = 'Indexing'
+      ..scanDone = 711
+      ..scanTotal = 839
+      ..scanProgress = 711 / 839
+      ..scanCurrentFile = 'photo.jpg';
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<LumenState>.value(
+        value: state,
+        child: const MaterialApp(home: AdaptiveShell()),
+      ),
+    );
+    await tester.pump();
+
+    final stopBtn = find.widgetWithText(FilledButton, 'Stop');
+    expect(stopBtn, findsOneWidget);
+    final stopRect = tester.getRect(stopBtn);
+    expect(stopRect.height, greaterThanOrEqualTo(40));
+    expect(stopRect.right, greaterThan(340));
+    expect(tester.takeException(), isNull);
   });
 }

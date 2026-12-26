@@ -2236,6 +2236,10 @@ impl SseDecode for crate::api::FrbLibraryStats {
         let mut var_categoryCount = <u64>::sse_decode(deserializer);
         let mut var_embeddedCount = <u64>::sse_decode(deserializer);
         let mut var_totalEmbeddable = <u64>::sse_decode(deserializer);
+        let mut var_faceDone = <u64>::sse_decode(deserializer);
+        let mut var_faceTotal = <u64>::sse_decode(deserializer);
+        let mut var_ocrDone = <u64>::sse_decode(deserializer);
+        let mut var_ocrTotal = <u64>::sse_decode(deserializer);
         let mut var_coverageText = <String>::sse_decode(deserializer);
         let mut var_hasActiveEmbeddings = <bool>::sse_decode(deserializer);
         let mut var_activeEngineInstalled = <bool>::sse_decode(deserializer);
@@ -2250,6 +2254,10 @@ impl SseDecode for crate::api::FrbLibraryStats {
             category_count: var_categoryCount,
             embedded_count: var_embeddedCount,
             total_embeddable: var_totalEmbeddable,
+            face_done: var_faceDone,
+            face_total: var_faceTotal,
+            ocr_done: var_ocrDone,
+            ocr_total: var_ocrTotal,
             coverage_text: var_coverageText,
             has_active_embeddings: var_hasActiveEmbeddings,
             active_engine_installed: var_activeEngineInstalled,
@@ -3080,6 +3088,10 @@ impl flutter_rust_bridge::IntoDart for crate::api::FrbLibraryStats {
             self.category_count.into_into_dart().into_dart(),
             self.embedded_count.into_into_dart().into_dart(),
             self.total_embeddable.into_into_dart().into_dart(),
+            self.face_done.into_into_dart().into_dart(),
+            self.face_total.into_into_dart().into_dart(),
+            self.ocr_done.into_into_dart().into_dart(),
+            self.ocr_total.into_into_dart().into_dart(),
             self.coverage_text.into_into_dart().into_dart(),
             self.has_active_embeddings.into_into_dart().into_dart(),
             self.active_engine_installed.into_into_dart().into_dart(),
@@ -3552,6 +3564,10 @@ impl SseEncode for crate::api::FrbLibraryStats {
         <u64>::sse_encode(self.category_count, serializer);
         <u64>::sse_encode(self.embedded_count, serializer);
         <u64>::sse_encode(self.total_embeddable, serializer);
+        <u64>::sse_encode(self.face_done, serializer);
+        <u64>::sse_encode(self.face_total, serializer);
+        <u64>::sse_encode(self.ocr_done, serializer);
+        <u64>::sse_encode(self.ocr_total, serializer);
         <String>::sse_encode(self.coverage_text, serializer);
         <bool>::sse_encode(self.has_active_embeddings, serializer);
         <bool>::sse_encode(self.active_engine_installed, serializer);

@@ -881,6 +881,40 @@ impl LumenStore {
         Ok(out)
     }
 
+    /// Returns `(done_count, total_non_corrupt)` for `(phase, revision_tag)`.
+    pub fn scan_phase_coverage(
+        &self,
+        phase: ScanPhase,
+        revision_tag: &str,
+        images_only: bool,
+    ) -> Result<(usize, usize)> {
+        let total_sql = if images_only {
+            "SELECT COUNT(*) FROM assets WHERE is_corrupt = 0 AND kind = 'image'"
+        } else {
+            "SELECT COUNT(*) FROM assets WHERE is_corrupt = 0"
+        };
+        let done_sql = if images_only {
+            "SELECT COUNT(*) FROM scan_phases sp
+             JOIN assets a ON a.id = sp.asset_id
+             WHERE a.is_corrupt = 0 AND a.kind = 'image'
+               AND sp.phase = ?1 AND sp.revision_tag = ?2 AND sp.status = 'done'"
+        } else {
+            "SELECT COUNT(*) FROM scan_phases sp
+             JOIN assets a ON a.id = sp.asset_id
+             WHERE a.is_corrupt = 0
+               AND sp.phase = ?1 AND sp.revision_tag = ?2 AND sp.status = 'done'"
+        };
+        let total: i64 = self
+            .conn
+            .query_row(total_sql, [], |r| r.get(0))
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let done: i64 = self
+            .conn
+            .query_row(done_sql, params![phase.as_str(), revision_tag], |r| r.get(0))
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        Ok((done as usize, total as usize))
+    }
+
     /// Returns exact duplicate groups based on identical SHA-256 hashes (ignoring 0-byte corrupt rows).
     pub fn find_exact_duplicates(&self) -> Result<Vec<DuplicateGroup>> {
         let mut hash_stmt = self
@@ -1135,9 +1169,18 @@ mod tests {
         let img = sample_upsert("/home/u/a.jpg", "ha", 100);
         let mut vid = sample_upsert("/home/u/b.mp4", "hb", 200);
         vid.kind = AssetKind::Video;
+        let mut corrupt = sample_upsert("/home/u/bad.jpg", "hc", 300);
+        corrupt.is_corrupt = true;
         let img_id = store.upsert_asset(&img).unwrap();
-        let _vid_id = store.upsert_asset(&vid).unwrap();
+        let vid_id = store.upsert_asset(&vid).unwrap();
+        let _corrupt_id = store.upsert_asset(&corrupt).unwrap();
 
+        assert_eq!(
+            store
+                .scan_phase_coverage(ScanPhase::OcrIndex, "ocr-v1", true)
+                .unwrap(),
+            (0, 1)
+        );
         let pending_img = store
             .assets_needing_scan_phase(ScanPhase::OcrIndex, "ocr-v1", true)
             .unwrap();
@@ -1147,11 +1190,32 @@ mod tests {
         store
             .set_scan_phase(img_id, ScanPhase::OcrIndex, "ocr-v1", ScanStatus::Done, None)
             .unwrap();
+        store
+            .set_scan_phase(vid_id, ScanPhase::OcrIndex, "ocr-v1", ScanStatus::Done, None)
+            .unwrap();
+        assert_eq!(
+            store
+                .scan_phase_coverage(ScanPhase::OcrIndex, "ocr-v1", true)
+                .unwrap(),
+            (1, 1)
+        );
+        assert_eq!(
+            store
+                .scan_phase_coverage(ScanPhase::OcrIndex, "ocr-v1", false)
+                .unwrap(),
+            (2, 2)
+        );
         assert!(store
             .assets_needing_scan_phase(ScanPhase::OcrIndex, "ocr-v1", true)
             .unwrap()
             .is_empty());
         // Revision bump invalidates completed marker automatically.
+        assert_eq!(
+            store
+                .scan_phase_coverage(ScanPhase::OcrIndex, "ocr-v2", true)
+                .unwrap(),
+            (0, 1)
+        );
         assert_eq!(
             store
                 .assets_needing_scan_phase(ScanPhase::OcrIndex, "ocr-v2", true)

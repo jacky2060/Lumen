@@ -540,6 +540,42 @@ class _ProgressStrip extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final headerTitle = (!compact && countLabel.isNotEmpty) ? '$title ($countLabel)' : title;
+    final infoColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          headerTitle,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+        ),
+        if (compact && countLabel.isNotEmpty) ...[
+          const SizedBox(height: 2),
+          Text(
+            countLabel,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11,
+              color: scheme.onSurfaceVariant,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+        const SizedBox(height: 5),
+        LinearProgressIndicator(value: progress > 0 ? progress : null),
+        if (subtitle.isNotEmpty) ...[
+          const SizedBox(height: 3),
+          Text(
+            subtitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+          ),
+        ],
+      ],
+    );
     return Container(
       margin: margin,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -547,58 +583,45 @@ class _ProgressStrip extends StatelessWidget {
         color: scheme.surfaceContainerHigh,
         borderRadius: BorderRadius.circular(12),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  headerTitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                ),
-              ),
-              if (onCancel != null)
-                TextButton(
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    minimumSize: Size.zero,
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      child: compact
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                infoColumn,
+                if (onCancel != null) ...[
+                  const SizedBox(height: 6),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: FilledButton.tonal(
+                      style: FilledButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        minimumSize: const Size(0, 32),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                      ),
+                      onPressed: onCancel,
+                      child: const Text('Stop', style: TextStyle(fontSize: 12)),
+                    ),
                   ),
-                  onPressed: onCancel,
-                  child: const Text('Stop', style: TextStyle(fontSize: 12)),
-                ),
-            ],
-          ),
-          if (compact && countLabel.isNotEmpty) ...[
-            const SizedBox(height: 2),
-            Text(
-              countLabel,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11,
-                color: scheme.onSurfaceVariant,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
+                ],
+              ],
+            )
+          : Row(
+              children: [
+                Expanded(child: infoColumn),
+                if (onCancel != null) ...[
+                  const SizedBox(width: 12),
+                  FilledButton.tonal(
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(0, 40),
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                      foregroundColor: scheme.error,
+                    ),
+                    onPressed: onCancel,
+                    child: const Text('Stop', style: TextStyle(fontWeight: FontWeight.w600)),
+                  ),
+                ],
+              ],
             ),
-          ],
-          const SizedBox(height: 5),
-          LinearProgressIndicator(value: progress > 0 ? progress : null),
-          if (subtitle.isNotEmpty) ...[
-            const SizedBox(height: 3),
-            Text(
-              subtitle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
-            ),
-          ],
-        ],
-      ),
     );
   }
 }

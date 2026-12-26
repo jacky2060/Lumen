@@ -290,19 +290,38 @@ impl LumenService {
         let (embedded_cnt, total_embeddable) = store
             .embedding_coverage(&active_desc.id.0, &active_desc.revision_tag.0)
             .unwrap_or((0, stats.total_assets));
-        let (active_installed, face_installed, ocr_installed) =
+        let (active_installed, face_tier, ocr_installed, ocr_rev) =
             ModelManager::new(self.models_dir.clone())
                 .ok()
                 .map(|mgr| {
+                    let ocr_ready = mgr.is_group_ready("ocr-core");
+                    let ocr_rev = mgr
+                        .manifest()
+                        .find_group("ocr-core")
+                        .map(|g| g.revision_tag.clone())
+                        .unwrap_or_else(|| "ocr-core-v1".into());
                     (
                         mgr.is_group_ready(active_group),
-                        mgr.is_group_ready(&cfg.active_face_model)
-                            || mgr.is_group_ready("face-balanced")
-                            || mgr.is_group_ready("face-accurate"),
-                        mgr.is_group_ready("ocr-core"),
+                        scan::resolve_face_tier(&mgr, &cfg.active_face_model),
+                        ocr_ready,
+                        ocr_rev,
                     )
                 })
-                .unwrap_or((false, false, false));
+                .unwrap_or((false, None, false, "ocr-core-v1".into()));
+        let face_installed = face_tier.is_some();
+        let (face_done, face_total) = match face_tier {
+            Some(t) => store
+                .scan_phase_coverage(lumen_core::ScanPhase::FaceIndex, t.revision_tag(), true)
+                .unwrap_or((0, 0)),
+            None => (0, 0),
+        };
+        let (ocr_done, ocr_total) = if ocr_installed {
+            store
+                .scan_phase_coverage(lumen_core::ScanPhase::OcrIndex, &ocr_rev, true)
+                .unwrap_or((0, 0))
+        } else {
+            (0, 0)
+        };
 
         Ok(LibraryStatsDto {
             total_assets: stats.total_assets as u64,
@@ -312,6 +331,10 @@ impl LumenService {
             category_count,
             embedded_count: embedded_cnt as u64,
             total_embeddable: total_embeddable as u64,
+            face_done: face_done as u64,
+            face_total: face_total as u64,
+            ocr_done: ocr_done as u64,
+            ocr_total: ocr_total as u64,
             coverage_text: format!(
                 "{embedded_cnt} / {total_embeddable} embedded • {}",
                 active_desc.id.0
@@ -960,12 +983,7 @@ impl LumenService {
         let assets: Vec<Asset> = if is_album {
             store.list_assets_in_dir(id).map_err(|e| e.to_string())?
         } else {
-            store
-                .list_category_assets(id)
-                .map_err(|e| e.to_string())?
-                .into_iter()
-                .filter_map(|(aid, _)| store.get_asset(aid).ok().flatten())
-                .collect()
+            store.list_category_assets_by_date(id).map_err(|e| e.to_string())?
         };
         Ok(assets.iter().map(|a| self.asset_to_summary(a)).collect())
     }

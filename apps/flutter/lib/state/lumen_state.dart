@@ -74,6 +74,12 @@ class LumenState extends ChangeNotifier {
   int duplicateCount = 0;
   int peopleCount = 0;
   int categoryCount = 0;
+  int embeddedCount = 0;
+  int totalEmbeddable = 0;
+  int faceDone = 0;
+  int faceTotal = 0;
+  int ocrDone = 0;
+  int ocrTotal = 0;
   String coverageText = '0 / 0 embedded';
   bool hasActiveEmbeddings = false;
   bool activeEngineInstalled = false;
@@ -283,6 +289,12 @@ class LumenState extends ChangeNotifier {
     duplicateCount = s.duplicateGroups.toInt();
     peopleCount = s.peopleCount.toInt();
     categoryCount = s.categoryCount.toInt();
+    embeddedCount = s.embeddedCount.toInt();
+    totalEmbeddable = s.totalEmbeddable.toInt();
+    faceDone = s.faceDone.toInt();
+    faceTotal = s.faceTotal.toInt();
+    ocrDone = s.ocrDone.toInt();
+    ocrTotal = s.ocrTotal.toInt();
     coverageText = s.coverageText;
     hasActiveEmbeddings = s.hasActiveEmbeddings;
     activeEngineInstalled = s.activeEngineInstalled;
@@ -1047,6 +1059,10 @@ class LumenState extends ChangeNotifier {
     if (activeTab == LumenTab.search || activeTab == LumenTab.library) {
       activeTab = LumenTab.timeline;
       notifyListeners();
+      return true;
+    }
+    if (activeTab == LumenTab.timeline && timelineFilter != 0) {
+      unawaited(setTimelineFilter(0));
       return true;
     }
     return false;

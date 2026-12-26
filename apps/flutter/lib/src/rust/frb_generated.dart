@@ -2260,8 +2260,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   FrbLibraryStats dco_decode_frb_library_stats(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 13)
-      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
+    if (arr.length != 17)
+      throw Exception('unexpected arr length: expect 17 but see ${arr.length}');
     return FrbLibraryStats(
       totalAssets: dco_decode_u_64(arr[0]),
       favorites: dco_decode_u_64(arr[1]),
@@ -2270,12 +2270,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       categoryCount: dco_decode_u_64(arr[4]),
       embeddedCount: dco_decode_u_64(arr[5]),
       totalEmbeddable: dco_decode_u_64(arr[6]),
-      coverageText: dco_decode_String(arr[7]),
-      hasActiveEmbeddings: dco_decode_bool(arr[8]),
-      activeEngineInstalled: dco_decode_bool(arr[9]),
-      faceModelInstalled: dco_decode_bool(arr[10]),
-      ocrModelInstalled: dco_decode_bool(arr[11]),
-      autoPausedSummary: dco_decode_String(arr[12]),
+      faceDone: dco_decode_u_64(arr[7]),
+      faceTotal: dco_decode_u_64(arr[8]),
+      ocrDone: dco_decode_u_64(arr[9]),
+      ocrTotal: dco_decode_u_64(arr[10]),
+      coverageText: dco_decode_String(arr[11]),
+      hasActiveEmbeddings: dco_decode_bool(arr[12]),
+      activeEngineInstalled: dco_decode_bool(arr[13]),
+      faceModelInstalled: dco_decode_bool(arr[14]),
+      ocrModelInstalled: dco_decode_bool(arr[15]),
+      autoPausedSummary: dco_decode_String(arr[16]),
     );
   }
 
@@ -2931,6 +2935,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_categoryCount = sse_decode_u_64(deserializer);
     var var_embeddedCount = sse_decode_u_64(deserializer);
     var var_totalEmbeddable = sse_decode_u_64(deserializer);
+    var var_faceDone = sse_decode_u_64(deserializer);
+    var var_faceTotal = sse_decode_u_64(deserializer);
+    var var_ocrDone = sse_decode_u_64(deserializer);
+    var var_ocrTotal = sse_decode_u_64(deserializer);
     var var_coverageText = sse_decode_String(deserializer);
     var var_hasActiveEmbeddings = sse_decode_bool(deserializer);
     var var_activeEngineInstalled = sse_decode_bool(deserializer);
@@ -2945,6 +2953,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       categoryCount: var_categoryCount,
       embeddedCount: var_embeddedCount,
       totalEmbeddable: var_totalEmbeddable,
+      faceDone: var_faceDone,
+      faceTotal: var_faceTotal,
+      ocrDone: var_ocrDone,
+      ocrTotal: var_ocrTotal,
       coverageText: var_coverageText,
       hasActiveEmbeddings: var_hasActiveEmbeddings,
       activeEngineInstalled: var_activeEngineInstalled,
@@ -3692,6 +3704,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_64(self.categoryCount, serializer);
     sse_encode_u_64(self.embeddedCount, serializer);
     sse_encode_u_64(self.totalEmbeddable, serializer);
+    sse_encode_u_64(self.faceDone, serializer);
+    sse_encode_u_64(self.faceTotal, serializer);
+    sse_encode_u_64(self.ocrDone, serializer);
+    sse_encode_u_64(self.ocrTotal, serializer);
     sse_encode_String(self.coverageText, serializer);
     sse_encode_bool(self.hasActiveEmbeddings, serializer);
     sse_encode_bool(self.activeEngineInstalled, serializer);

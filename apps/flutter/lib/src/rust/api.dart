@@ -660,6 +660,10 @@ class FrbLibraryStats {
   final BigInt categoryCount;
   final BigInt embeddedCount;
   final BigInt totalEmbeddable;
+  final BigInt faceDone;
+  final BigInt faceTotal;
+  final BigInt ocrDone;
+  final BigInt ocrTotal;
   final String coverageText;
   final bool hasActiveEmbeddings;
   final bool activeEngineInstalled;
@@ -675,6 +679,10 @@ class FrbLibraryStats {
     required this.categoryCount,
     required this.embeddedCount,
     required this.totalEmbeddable,
+    required this.faceDone,
+    required this.faceTotal,
+    required this.ocrDone,
+    required this.ocrTotal,
     required this.coverageText,
     required this.hasActiveEmbeddings,
     required this.activeEngineInstalled,
@@ -692,6 +700,10 @@ class FrbLibraryStats {
       categoryCount.hashCode ^
       embeddedCount.hashCode ^
       totalEmbeddable.hashCode ^
+      faceDone.hashCode ^
+      faceTotal.hashCode ^
+      ocrDone.hashCode ^
+      ocrTotal.hashCode ^
       coverageText.hashCode ^
       hasActiveEmbeddings.hashCode ^
       activeEngineInstalled.hashCode ^
@@ -711,6 +723,10 @@ class FrbLibraryStats {
           categoryCount == other.categoryCount &&
           embeddedCount == other.embeddedCount &&
           totalEmbeddable == other.totalEmbeddable &&
+          faceDone == other.faceDone &&
+          faceTotal == other.faceTotal &&
+          ocrDone == other.ocrDone &&
+          ocrTotal == other.ocrTotal &&
           coverageText == other.coverageText &&
           hasActiveEmbeddings == other.hasActiveEmbeddings &&
           activeEngineInstalled == other.activeEngineInstalled &&
