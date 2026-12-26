@@ -24,10 +24,13 @@ void main() {
       expect(m, greaterThan(l));
       expect(l, greaterThanOrEqualTo(3));
     }
-    expect(
-      computeGridCrossAxisCount(1200, density: 0, isCompact: false),
-      greaterThan(computeGridCrossAxisCount(1200, density: 2, isCompact: false)),
-    );
+    for (final w in [492.0, 542.0, 580.0, 672.0, 820.0, 1020.0, 1200.0, 1660.0]) {
+      final s = computeGridCrossAxisCount(w, density: 0, isCompact: false);
+      final m = computeGridCrossAxisCount(w, density: 1, isCompact: false);
+      final l = computeGridCrossAxisCount(w, density: 2, isCompact: false);
+      expect(s, greaterThan(m));
+      expect(m, greaterThan(l));
+    }
   });
 
   test('LumenTheme builds light, dark, and AMOLED themes cleanly', () {

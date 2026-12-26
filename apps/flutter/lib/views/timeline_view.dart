@@ -35,127 +35,130 @@ class _TimelineViewState extends State<TimelineView> {
     final scheme = Theme.of(context).colorScheme;
     final pad = widget.isCompact ? 8.0 : 16.0;
 
-    return Padding(
-      padding: EdgeInsets.fromLTRB(pad, widget.isCompact ? 8 : 14, pad, 0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // Top bar
-          Row(
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final useCompactControls = widget.isCompact || constraints.maxWidth < 720;
+        return Padding(
+          padding: EdgeInsets.fromLTRB(pad, widget.isCompact ? 8 : 14, pad, 0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (widget.isCompact)
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        'Photos',
-                        style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                              fontWeight: FontWeight.w700,
-                            ),
+              // Top bar
+              Row(
+                children: [
+                  if (widget.isCompact)
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            'Photos',
+                            style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                          ),
+                          Text(
+                            s.statsSummary,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                          ),
+                        ],
                       ),
-                      Text(
-                        s.statsSummary,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
+                    )
+                  else ...[
+                    Text(
+                      'Timeline',
+                      style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                    ),
+                    const Spacer(),
+                  ],
+                  if (!useCompactControls) ...[
+                    for (final (idx, label) in [(0, 'Day'), (1, 'Month'), (2, 'Flat')]) ...[
+                      ChoiceChip(
+                        label: Text(label),
+                        visualDensity: VisualDensity.compact,
+                        selected: s.timelineGroupMode == idx,
+                        onSelected: (_) => s.setTimelineGroupMode(idx),
                       ),
+                      const SizedBox(width: 4),
                     ],
-                  ),
-                )
-              else ...[
-                Text(
-                  'Timeline',
-                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                ),
-                const Spacer(),
-              ],
-              if (!widget.isCompact) ...[
-                for (final (idx, label) in [(0, 'Day'), (1, 'Month'), (2, 'Flat')]) ...[
-                  ChoiceChip(
-                    label: Text(label),
-                    visualDensity: VisualDensity.compact,
-                    selected: s.timelineGroupMode == idx,
-                    onSelected: (_) => s.setTimelineGroupMode(idx),
-                  ),
-                  const SizedBox(width: 4),
-                ],
-                const SizedBox(width: 6),
-                if (s.timelineGridMode)
-                  for (final (idx, label) in [(0, 'S'), (1, 'M'), (2, 'L')]) ...[
-                    ChoiceChip(
-                      label: Text(label),
+                    const SizedBox(width: 6),
+                    if (s.timelineGridMode)
+                      for (final (idx, label) in [(0, 'S'), (1, 'M'), (2, 'L')]) ...[
+                        ChoiceChip(
+                          label: Text(label),
+                          visualDensity: VisualDensity.compact,
+                          selected: s.timelineGridDensity == idx,
+                          onSelected: (_) => s.setTimelineGridDensity(idx),
+                        ),
+                        const SizedBox(width: 4),
+                      ],
+                  ] else if (s.timelineGridMode) ...[
+                    ActionChip(
                       visualDensity: VisualDensity.compact,
-                      selected: s.timelineGridDensity == idx,
-                      onSelected: (_) => s.setTimelineGridDensity(idx),
+                      avatar: const Icon(Icons.apps_rounded, size: 16),
+                      tooltip: 'Grid size (S / M / L)',
+                      label: Text(
+                        s.timelineGridDensity == 0
+                            ? 'S'
+                            : (s.timelineGridDensity == 1 ? 'M' : 'L'),
+                      ),
+                      onPressed: () =>
+                          s.setTimelineGridDensity((s.timelineGridDensity + 1) % 3),
                     ),
                     const SizedBox(width: 4),
                   ],
-              ] else if (s.timelineGridMode) ...[
-                ActionChip(
-                  visualDensity: VisualDensity.compact,
-                  avatar: const Icon(Icons.apps_rounded, size: 16),
-                  tooltip: 'Grid size (S / M / L)',
-                  label: Text(
-                    s.timelineGridDensity == 0
-                        ? 'S'
-                        : (s.timelineGridDensity == 1 ? 'M' : 'L'),
+                  IconButton.filledTonal(
+                    tooltip: s.timelineGridMode ? 'List view' : 'Grid view',
+                    icon: Icon(s.timelineGridMode ? Icons.view_list_rounded : Icons.grid_view_rounded),
+                    onPressed: s.toggleTimelineGridMode,
                   ),
-                  onPressed: () =>
-                      s.setTimelineGridDensity((s.timelineGridDensity + 1) % 3),
-                ),
-                const SizedBox(width: 4),
-              ],
-              IconButton.filledTonal(
-                tooltip: s.timelineGridMode ? 'List view' : 'Grid view',
-                icon: Icon(s.timelineGridMode ? Icons.view_list_rounded : Icons.grid_view_rounded),
-                onPressed: s.toggleTimelineGridMode,
-              ),
-              const SizedBox(width: 4),
-              IconButton.filledTonal(
-                tooltip: 'Rescan library',
-                icon: const Icon(Icons.refresh_rounded),
-                onPressed: () => s.runScanNow(),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          // Filter chips
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                for (final (idx, label) in [
-                  (0, 'All'),
-                  (1, 'Favorites'),
-                  (2, 'Photos'),
-                  (3, 'Videos'),
-                ]) ...[
-                  FilterChip(
-                    label: Text(label),
-                    visualDensity: VisualDensity.compact,
-                    selected: s.timelineFilter == idx,
-                    onSelected: (_) => s.setTimelineFilter(idx),
+                  const SizedBox(width: 4),
+                  IconButton.filledTonal(
+                    tooltip: 'Rescan library',
+                    icon: const Icon(Icons.refresh_rounded),
+                    onPressed: () => s.runScanNow(),
                   ),
-                  const SizedBox(width: 6),
                 ],
-                if (widget.isCompact)
-                  ActionChip(
-                    visualDensity: VisualDensity.compact,
-                    label: Text(
-                      s.timelineGroupMode == 0
-                          ? 'Day'
-                          : (s.timelineGroupMode == 1 ? 'Month' : 'Flat'),
-                    ),
-                    onPressed: () => s.setTimelineGroupMode((s.timelineGroupMode + 1) % 3),
-                  ),
-              ],
-            ),
-          ),
+              ),
+              const SizedBox(height: 8),
+              // Filter chips
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final (idx, label) in [
+                      (0, 'All'),
+                      (1, 'Favorites'),
+                      (2, 'Photos'),
+                      (3, 'Videos'),
+                    ]) ...[
+                      FilterChip(
+                        label: Text(label),
+                        visualDensity: VisualDensity.compact,
+                        selected: s.timelineFilter == idx,
+                        onSelected: (_) => s.setTimelineFilter(idx),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    if (useCompactControls)
+                      ActionChip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text(
+                          s.timelineGroupMode == 0
+                              ? 'Day'
+                              : (s.timelineGroupMode == 1 ? 'Month' : 'Flat'),
+                        ),
+                        onPressed: () => s.setTimelineGroupMode((s.timelineGroupMode + 1) % 3),
+                      ),
+                  ],
+                ),
+              ),
           const SizedBox(height: 8),
           // Body
           Expanded(
@@ -207,7 +210,9 @@ class _TimelineViewState extends State<TimelineView> {
                       ),
           ),
         ],
-      ),
+          ),
+        );
+      },
     );
   }
 
