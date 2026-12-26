@@ -492,4 +492,20 @@ void main() {
     expect(state.duplicates.map((d) => d.asset.id), [2]);
     expect(state.selectedAssetIds, isEmpty);
   });
+
+  test('LumenState person selection toggle, clear, and handleBack', () {
+    final state = LumenState(platform: PlatformBridge());
+    expect(state.isPersonSelectionMode, isFalse);
+
+    state.togglePersonSelection('p-1');
+    state.togglePersonSelection('p-2');
+    expect(state.isPersonSelectionMode, isTrue);
+    expect(state.selectedPersonIds, {'p-1', 'p-2'});
+
+    state.togglePersonSelection('p-1');
+    expect(state.selectedPersonIds, {'p-2'});
+
+    expect(state.handleBack(), isTrue);
+    expect(state.isPersonSelectionMode, isFalse);
+  });
 }

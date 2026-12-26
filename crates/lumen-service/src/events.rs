@@ -77,6 +77,13 @@ pub struct PersonSummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PersonMergeSuggestionDto {
+    pub first: PersonSummary,
+    pub second: PersonSummary,
+    pub similarity: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CategorySummary {
     pub id: String,
     pub name: String,

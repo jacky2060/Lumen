@@ -3,7 +3,8 @@ use lumen_core::{LumenConfig, LumenPaths};
 use lumen_service::{
     AlbumSummary, AppConfigSnapshot, AssetSummary, AutoScanSettingsDto, BarcodeInfo,
     CategorySummary, DownloadProgressEvent, DuplicateEntry, HandoverResultDto, LibraryStatsDto,
-    LumenEvent, LumenService, MediaStoreEntry, ModelInfo, PersonSummary, PipelineKind,
+    LumenEvent, LumenService, MediaStoreEntry, ModelInfo, PersonMergeSuggestionDto, PersonSummary,
+    PipelineKind,
     RefreshScope, ScanProgressEvent, SearchHitDto, SearchResponseDto, ThumbRequestDto,
     ViewerDetail,
 };
@@ -99,6 +100,13 @@ pub struct FrbPerson {
     pub face_count: u32,
     pub is_hidden: bool,
     pub cover_path: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct FrbPersonMergeSuggestion {
+    pub first: FrbPerson,
+    pub second: FrbPerson,
+    pub similarity: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -308,6 +316,16 @@ impl From<PersonSummary> for FrbPerson {
             face_count: p.face_count,
             is_hidden: p.is_hidden,
             cover_path: p.cover_path,
+        }
+    }
+}
+
+impl From<PersonMergeSuggestionDto> for FrbPersonMergeSuggestion {
+    fn from(s: PersonMergeSuggestionDto) -> Self {
+        Self {
+            first: s.first.into(),
+            second: s.second.into(),
+            similarity: s.similarity,
         }
     }
 }
@@ -664,6 +682,26 @@ pub fn set_person_hidden(person_id: String, hidden: bool) -> Result<(), String> 
 
 pub fn delete_person(person_id: String) -> Result<(), String> {
     svc()?.delete_person(&person_id)
+}
+
+pub fn list_merge_suggestions() -> Result<Vec<FrbPersonMergeSuggestion>, String> {
+    Ok(svc()?
+        .list_merge_suggestions()?
+        .into_iter()
+        .map(Into::into)
+        .collect())
+}
+
+pub fn merge_people(
+    dst_id: String,
+    src_ids: Vec<String>,
+    new_name: Option<String>,
+) -> Result<(), String> {
+    svc()?.merge_people(&dst_id, &src_ids, new_name.as_deref())
+}
+
+pub fn reject_person_pair(first_id: String, second_id: String) -> Result<(), String> {
+    svc()?.reject_person_pair(&first_id, &second_id)
 }
 
 pub fn recluster_people() -> Result<String, String> {

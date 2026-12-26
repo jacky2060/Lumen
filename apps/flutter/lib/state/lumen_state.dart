@@ -121,6 +121,9 @@ class LumenState extends ChangeNotifier {
 
   // People / Categories / Albums / Duplicates / Models
   List<rust.FrbPerson> people = [];
+  List<rust.FrbPersonMergeSuggestion> mergeSuggestions = [];
+  final Set<String> selectedPersonIds = {};
+  bool get isPersonSelectionMode => selectedPersonIds.isNotEmpty;
   rust.FrbPerson? activePerson;
   List<rust.FrbAsset> personAssets = [];
 
@@ -441,7 +444,12 @@ class LumenState extends ChangeNotifier {
       case rust.FrbRefreshScope.timeline:
         await refreshTimeline();
       case rust.FrbRefreshScope.people:
-        people = await rust.listPeople();
+        final results = await Future.wait([
+          rust.listPeople(),
+          rust.listMergeSuggestions(),
+        ]);
+        people = results[0] as List<rust.FrbPerson>;
+        mergeSuggestions = results[1] as List<rust.FrbPersonMergeSuggestion>;
         notifyListeners();
       case rust.FrbRefreshScope.categories:
         categories = await rust.listCategories();
@@ -466,6 +474,7 @@ class LumenState extends ChangeNotifier {
       rust.getLibraryStats().then(_applyStats),
       refreshTimeline(notify: false),
       rust.listPeople().then((v) => people = v),
+      rust.listMergeSuggestions().then((v) => mergeSuggestions = v),
       rust.listCategories().then((v) => categories = v),
       rust.listAlbums().then((v) => albums = v),
       rust.listDuplicates(nearMode: dupesNearMode).then((v) => duplicates = v),
@@ -680,6 +689,70 @@ class LumenState extends ChangeNotifier {
     notifyListeners();
   }
 
+  void togglePersonSelection(String personId) {
+    if (!selectedPersonIds.remove(personId)) {
+      selectedPersonIds.add(personId);
+    }
+    notifyListeners();
+  }
+
+  void clearPersonSelection({bool notify = true}) {
+    if (selectedPersonIds.isEmpty) return;
+    selectedPersonIds.clear();
+    if (notify) notifyListeners();
+  }
+
+  Future<void> mergePeople({
+    required String dstId,
+    required List<String> srcIds,
+    String? newName,
+  }) async {
+    final sources = srcIds.where((id) => id != dstId).toList();
+    if (sources.isEmpty) return;
+    try {
+      await rust.mergePeople(
+        dstId: dstId,
+        srcIds: sources,
+        newName: newName,
+      );
+      clearPersonSelection(notify: false);
+      final results = await Future.wait([
+        rust.listPeople(),
+        rust.listMergeSuggestions(),
+      ]);
+      people = results[0] as List<rust.FrbPerson>;
+      mergeSuggestions = results[1] as List<rust.FrbPersonMergeSuggestion>;
+      final totalMerged = sources.length + 1;
+      toastText = 'Merged $totalMerged face groups';
+      if (peopleMode == PeopleMode.detail && activePerson != null) {
+        final target = people.where((p) => p.id == dstId).firstOrNull;
+        if (target != null) {
+          activePerson = target;
+          personAssets = await rust.listPersonAssets(personId: dstId);
+          requestThumbsFor(personAssets);
+        } else {
+          peopleMode = PeopleMode.grid;
+          activePerson = null;
+        }
+      }
+      notifyListeners();
+    } catch (e) {
+      errorBanner = 'Merge failed: $e';
+      notifyListeners();
+    }
+  }
+
+  Future<void> rejectPersonPair(String firstId, String secondId) async {
+    try {
+      await rust.rejectPersonPair(firstId: firstId, secondId: secondId);
+      mergeSuggestions = await rust.listMergeSuggestions();
+      notifyListeners();
+    } catch (e) {
+      errorBanner = 'Could not update suggestion: $e';
+      notifyListeners();
+    }
+  }
+
   Future<void> reclusterPeople() async {
     try {
       toastText = await rust.reclusterPeople();
@@ -725,6 +798,7 @@ class LumenState extends ChangeNotifier {
 
   void navigate(LumenTab tab, {bool resetTimelineFilter = true}) {
     clearSelection(notify: false);
+    clearPersonSelection(notify: false);
     if (resetTimelineFilter && tab == LumenTab.timeline && timelineFilter == 1) {
       timelineFilter = 0;
       unawaited(refreshTimeline());
@@ -750,6 +824,10 @@ class LumenState extends ChangeNotifier {
     }
     if (isSelectionMode) {
       clearSelection();
+      return true;
+    }
+    if (isPersonSelectionMode) {
+      clearPersonSelection();
       return true;
     }
     if (activeTab == LumenTab.people && peopleMode != PeopleMode.grid) {

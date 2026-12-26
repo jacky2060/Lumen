@@ -1,10 +1,20 @@
 use crate::db::LumenStore;
 use chrono::Utc;
 use lumen_core::{AssetId, LumenError, Result};
-use lumen_ml_preprocess::{f16_bytes_to_f32, f32_to_f16_bytes, l2_normalize};
-use rusqlite::params;
+use lumen_ml_preprocess::{box_iou, dot_product, f16_bytes_to_f32, f32_to_f16_bytes, l2_normalize};
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
+
+const MERGE_MATCH_IOU: f32 = 0.50;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredMergeSuggestion {
+    pub first_id: String,
+    pub second_id: String,
+    pub similarity: f32,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredFace {
@@ -199,32 +209,156 @@ impl LumenStore {
         Ok(changed > 0)
     }
 
-    /// Merges `src_id` into `dst_id`, pinning all faces via `INCLUDE` assertions so rescans preserve the merge.
+    /// Merges `src_id` into `dst_id` transactionally:
+    /// - Retracts prior pairwise `EXCLUDE` assertions between `src_id` and `dst_id`.
+    /// - Carries `src_id`'s remaining third-party assertions onto `dst_id` without duplicates.
+    /// - Pins every moved face to `dst_id` with an `INCLUDE` assertion so rescans preserve the merge.
+    /// - Preserves `src_id`'s `display_name` / `cover_face_id` if `dst_id` lacks one.
     pub fn merge_persons(&self, dst_id: &str, src_id: &str) -> Result<()> {
+        if dst_id == src_id {
+            return Ok(());
+        }
         let tx = self
             .conn_ref()
             .unchecked_transaction()
             .map_err(|e| LumenError::Database(e.to_string()))?;
-        let mut stmt = tx
-            .prepare("SELECT asset_id, left, top, right, bottom FROM faces WHERE person_id = ?1")
+
+        let src_meta: Option<(Option<String>, Option<i64>)> = tx
+            .query_row(
+                "SELECT display_name, cover_face_id FROM persons WHERE id = ?1",
+                params![src_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
             .map_err(|e| LumenError::Database(e.to_string()))?;
-        let src_faces: Vec<(i64, f32, f32, f32, f32)> = stmt
-            .query_map(params![src_id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        let Some((src_name, src_cover)) = src_meta else {
+            return Ok(());
+        };
+        let dst_exists: Option<(Option<String>, Option<i64>)> = tx
+            .query_row(
+                "SELECT display_name, cover_face_id FROM persons WHERE id = ?1",
+                params![dst_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let Some((dst_name, dst_cover)) = dst_exists else {
+            return Err(LumenError::Database(format!("Target person not found: {dst_id}")));
+        };
+
+        let load_boxes = |pid: &str| -> Result<Vec<(i64, f32, f32, f32, f32)>> {
+            let mut stmt = tx
+                .prepare("SELECT asset_id, left, top, right, bottom FROM faces WHERE person_id = ?1")
+                .map_err(|e| LumenError::Database(e.to_string()))?;
+            let rows = stmt
+                .query_map(params![pid], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })
+                .map_err(|e| LumenError::Database(e.to_string()))?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|e| LumenError::Database(e.to_string()))?;
+            Ok(rows)
+        };
+        let src_faces = load_boxes(src_id)?;
+        let dst_faces = load_boxes(dst_id)?;
+
+        // Load all existing assertions for both sides.
+        let mut stmt = tx
+            .prepare(
+                "SELECT id, asset_id, left, top, right, bottom, person_id, include
+                 FROM face_assertions WHERE person_id = ?1 OR person_id = ?2",
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let existing: Vec<(i64, i64, f32, f32, f32, f32, String, bool)> = stmt
+            .query_map(params![src_id, dst_id], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get::<_, i64>(7)? != 0,
+                ))
             })
             .map_err(|e| LumenError::Database(e.to_string()))?
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(|e| LumenError::Database(e.to_string()))?;
         drop(stmt);
 
-        for (asset_id, l, t, r, b) in src_faces {
-            tx.execute(
-                "INSERT INTO face_assertions(asset_id, left, top, right, bottom, person_id, include)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
-                params![asset_id, l, t, r, b, dst_id],
-            )
-            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let matches_any = |asset_id: i64, rect: (f32, f32, f32, f32), faces: &[(i64, f32, f32, f32, f32)]| {
+            faces.iter().any(|&(fid, l, t, r, b)| {
+                fid == asset_id && box_iou(rect, (l, t, r, b)) >= MERGE_MATCH_IOU
+            })
+        };
+
+        let mut delete_ids: Vec<i64> = Vec::new();
+        let mut dst_keys: HashSet<(i64, u32, u32, u32, u32, bool)> = HashSet::new();
+        let key_of = |asset_id: i64, l: f32, t: f32, r: f32, b: f32, include: bool| {
+            (asset_id, l.to_bits(), t.to_bits(), r.to_bits(), b.to_bits(), include)
+        };
+
+        for &(id, asset_id, l, t, r, b, ref pid, include) in &existing {
+            let rect = (l, t, r, b);
+            // Retract pairwise EXCLUDE assertions between src and dst.
+            let is_pairwise_exclude = !include
+                && ((pid == src_id && matches_any(asset_id, rect, &dst_faces))
+                    || (pid == dst_id && matches_any(asset_id, rect, &src_faces)));
+            if is_pairwise_exclude {
+                delete_ids.push(id);
+                continue;
+            }
+            if pid == dst_id {
+                dst_keys.insert(key_of(asset_id, l, t, r, b, include));
+            }
         }
+
+        for id in &delete_ids {
+            tx.execute("DELETE FROM face_assertions WHERE id = ?1", params![id])
+                .map_err(|e| LumenError::Database(e.to_string()))?;
+        }
+
+        // Carry src's remaining assertions onto dst, deduplicating exact collisions.
+        for &(id, asset_id, l, t, r, b, ref pid, include) in &existing {
+            if pid != src_id || delete_ids.contains(&id) {
+                continue;
+            }
+            let k = key_of(asset_id, l, t, r, b, include);
+            if dst_keys.insert(k) {
+                tx.execute(
+                    "UPDATE face_assertions SET person_id = ?1 WHERE id = ?2",
+                    params![dst_id, id],
+                )
+                .map_err(|e| LumenError::Database(e.to_string()))?;
+            } else {
+                tx.execute("DELETE FROM face_assertions WHERE id = ?1", params![id])
+                    .map_err(|e| LumenError::Database(e.to_string()))?;
+            }
+        }
+
+        // Pin every moved face as an INCLUDE assertion on dst (deduplicated).
+        for (asset_id, l, t, r, b) in src_faces {
+            let k = key_of(asset_id, l, t, r, b, true);
+            if dst_keys.insert(k) {
+                tx.execute(
+                    "INSERT INTO face_assertions(asset_id, left, top, right, bottom, person_id, include)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
+                    params![asset_id, l, t, r, b, dst_id],
+                )
+                .map_err(|e| LumenError::Database(e.to_string()))?;
+            }
+        }
+
+        // Preserve source name/cover if destination lacks one.
+        let keep_name = dst_name.or(src_name);
+        let keep_cover = dst_cover.or(src_cover);
+        tx.execute(
+            "UPDATE persons SET display_name = ?1, cover_face_id = ?2 WHERE id = ?3",
+            params![keep_name, keep_cover, dst_id],
+        )
+        .map_err(|e| LumenError::Database(e.to_string()))?;
+
         tx.execute(
             "UPDATE faces SET person_id = ?1 WHERE person_id = ?2",
             params![dst_id, src_id],
@@ -234,6 +368,178 @@ impl LumenStore {
             .map_err(|e| LumenError::Database(e.to_string()))?;
         tx.commit().map_err(|e| LumenError::Database(e.to_string()))?;
         Ok(())
+    }
+
+    /// Writes bidirectional `EXCLUDE` assertions between two people so they won't auto-merge
+    /// or resurface in merge suggestions.
+    pub fn reject_person_pair(&self, first_id: &str, second_id: &str) -> Result<()> {
+        if first_id == second_id {
+            return Ok(());
+        }
+        let tx = self
+            .conn_ref()
+            .unchecked_transaction()
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let load_boxes = |pid: &str| -> Result<Vec<(i64, f32, f32, f32, f32)>> {
+            let mut stmt = tx
+                .prepare("SELECT asset_id, left, top, right, bottom FROM faces WHERE person_id = ?1")
+                .map_err(|e| LumenError::Database(e.to_string()))?;
+            let rows = stmt
+                .query_map(params![pid], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })
+                .map_err(|e| LumenError::Database(e.to_string()))?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|e| LumenError::Database(e.to_string()))?;
+            Ok(rows)
+        };
+        let first_faces = load_boxes(first_id)?;
+        let second_faces = load_boxes(second_id)?;
+
+        let mut stmt = tx
+            .prepare(
+                "SELECT asset_id, left, top, right, bottom, person_id
+                 FROM face_assertions WHERE include = 0 AND (person_id = ?1 OR person_id = ?2)",
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let mut seen: HashSet<(String, i64, u32, u32, u32, u32)> = stmt
+            .query_map(params![first_id, second_id], |r| {
+                let asset_id: i64 = r.get(0)?;
+                let l: f32 = r.get(1)?;
+                let t: f32 = r.get(2)?;
+                let ri: f32 = r.get(3)?;
+                let b: f32 = r.get(4)?;
+                let pid: String = r.get(5)?;
+                Ok((pid, asset_id, l.to_bits(), t.to_bits(), ri.to_bits(), b.to_bits()))
+            })
+            .map_err(|e| LumenError::Database(e.to_string()))?
+            .collect::<std::result::Result<HashSet<_>, _>>()
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        drop(stmt);
+
+        for (target_pid, boxes) in [(second_id, &first_faces), (first_id, &second_faces)] {
+            for &(asset_id, l, t, r, b) in boxes {
+                let k = (target_pid.to_string(), asset_id, l.to_bits(), t.to_bits(), r.to_bits(), b.to_bits());
+                if seen.insert(k) {
+                    tx.execute(
+                        "INSERT INTO face_assertions(asset_id, left, top, right, bottom, person_id, include)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)",
+                        params![asset_id, l, t, r, b, target_pid],
+                    )
+                    .map_err(|e| LumenError::Database(e.to_string()))?;
+                }
+            }
+        }
+        tx.commit().map_err(|e| LumenError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Returns visible person pairs whose L2-normalized centroids are similar (`>= min_similarity`)
+    /// and have not been rejected by `EXCLUDE` assertions.
+    pub fn list_merge_suggestions(
+        &self,
+        min_similarity: f32,
+        max_scanned: usize,
+        max_results: usize,
+    ) -> Result<Vec<StoredMergeSuggestion>> {
+        let persons: Vec<StoredPerson> = self
+            .list_persons()?
+            .into_iter()
+            .filter(|p| !p.is_hidden && p.face_count > 0)
+            .collect();
+        if persons.len() < 2 {
+            return Ok(Vec::new());
+        }
+
+        let all_faces = self.list_all_faces()?;
+        let mut faces_by_person: HashMap<String, Vec<&StoredFace>> = HashMap::new();
+        for f in &all_faces {
+            if let Some(pid) = &f.person_id {
+                faces_by_person.entry(pid.clone()).or_default().push(f);
+            }
+        }
+
+        let mut centroids: Vec<(&str, Vec<f32>)> = Vec::with_capacity(persons.len());
+        for p in &persons {
+            let Some(pfaces) = faces_by_person.get(&p.id) else {
+                continue;
+            };
+            let Some(dim) = pfaces.first().map(|f| f.embedding.len()).filter(|&d| d > 0) else {
+                continue;
+            };
+            let mut sum = vec![0.0f32; dim];
+            let mut used = 0usize;
+            for f in pfaces {
+                if f.embedding.len() == dim {
+                    for (acc, v) in sum.iter_mut().zip(&f.embedding) {
+                        *acc += *v;
+                    }
+                    used += 1;
+                }
+            }
+            if used > 0 {
+                centroids.push((p.id.as_str(), l2_normalize(&sum)));
+            }
+        }
+
+        let mut candidates: Vec<(&str, &str, f32)> = Vec::new();
+        for i in 0..centroids.len() {
+            for j in (i + 1)..centroids.len() {
+                if centroids[i].1.len() != centroids[j].1.len() {
+                    continue;
+                }
+                let sim = dot_product(&centroids[i].1, &centroids[j].1);
+                if sim >= min_similarity {
+                    candidates.push((centroids[i].0, centroids[j].0, sim));
+                }
+            }
+        }
+        candidates.sort_by(|a, b| b.2.total_cmp(&a.2));
+
+        let excludes: Vec<StoredFaceAssertion> = self
+            .list_face_assertions()?
+            .into_iter()
+            .filter(|a| !a.include)
+            .collect();
+        let mut excludes_by_person: HashMap<&str, Vec<&StoredFaceAssertion>> = HashMap::new();
+        for ex in &excludes {
+            excludes_by_person.entry(ex.person_id.as_str()).or_default().push(ex);
+        }
+
+        let is_excluded_against = |target_pid: &str, other_faces: &[&StoredFace]| {
+            excludes_by_person
+                .get(target_pid)
+                .map(|list| {
+                    list.iter().any(|ex| {
+                        other_faces.iter().any(|f| {
+                            f.asset_id == ex.asset_id
+                                && box_iou(
+                                    (f.left, f.top, f.right, f.bottom),
+                                    (ex.left, ex.top, ex.right, ex.bottom),
+                                ) >= MERGE_MATCH_IOU
+                        })
+                    })
+                })
+                .unwrap_or(false)
+        };
+
+        let mut out = Vec::new();
+        for (a_id, b_id, sim) in candidates.into_iter().take(max_scanned) {
+            let faces_a = faces_by_person.get(a_id).map(Vec::as_slice).unwrap_or(&[]);
+            let faces_b = faces_by_person.get(b_id).map(Vec::as_slice).unwrap_or(&[]);
+            if is_excluded_against(a_id, faces_b) || is_excluded_against(b_id, faces_a) {
+                continue;
+            }
+            out.push(StoredMergeSuggestion {
+                first_id: a_id.to_string(),
+                second_id: b_id.to_string(),
+                similarity: sim,
+            });
+            if out.len() >= max_results {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     /// Deletes a person and writes suppression boxes for all of its faces so they aren't re-grouped.
@@ -540,5 +846,95 @@ mod tests {
         assert_eq!(fallback.asset_sha256, "hc2");
 
         assert!(store.get_person_cover("p-missing").unwrap().is_none());
+    }
+
+    #[test]
+    fn merge_persons_retracts_pairwise_excludes_dedups_and_preserves_metadata() {
+        let store = LumenStore::open_in_memory().unwrap();
+        let make = |p: &str, h: &str| AssetUpsert {
+            path: PathBuf::from(p),
+            sha256: h.into(),
+            kind: AssetKind::Image,
+            mime_type: "image/jpeg".into(),
+            size_bytes: 100,
+            mtime_ms: 1_000_000,
+            metadata: MediaMetadata::default(),
+            is_corrupt: false,
+            last_error: None,
+        };
+        let a1 = store.upsert_asset(&make("/tmp/m1.jpg", "hm1")).unwrap();
+        let a2 = store.upsert_asset(&make("/tmp/m2.jpg", "hm2")).unwrap();
+        let a3 = store.upsert_asset(&make("/tmp/m3.jpg", "hm3")).unwrap();
+
+        store.create_person("p-dst", None).unwrap();
+        store.create_person("p-src", Some("Alice")).unwrap();
+        let f_dst = store.insert_face(a1, "face-v1", 0.1, 0.1, 0.4, 0.4, 0.9, &[1.0, 0.0]).unwrap();
+        let f_src = store.insert_face(a2, "face-v1", 0.1, 0.1, 0.4, 0.4, 0.9, &[0.9, 0.1]).unwrap();
+        store.apply_face_clusters(&[("p-dst".into(), vec![f_dst]), ("p-src".into(), vec![f_src])], &[], &[]).unwrap();
+
+        // Pairwise rejection between src and dst + shared third-party exclusion against a3.
+        store.reject_person_pair("p-dst", "p-src").unwrap();
+        store.add_face_assertion(a3, (0.2, 0.2, 0.5, 0.5), "p-dst", false).unwrap();
+        store.add_face_assertion(a3, (0.2, 0.2, 0.5, 0.5), "p-src", false).unwrap();
+
+        store.merge_persons("p-dst", "p-src").unwrap();
+
+        let persons = store.list_persons().unwrap();
+        assert_eq!(persons.len(), 1);
+        assert_eq!(persons[0].id, "p-dst");
+        assert_eq!(persons[0].display_name.as_deref(), Some("Alice"));
+        assert_eq!(persons[0].face_count, 2);
+
+        let assertions = store.list_face_assertions().unwrap();
+        // Pairwise EXCLUDEs retracted, shared third-party EXCLUDE deduplicated to 1, moved face pinned as INCLUDE.
+        assert_eq!(assertions.iter().filter(|a| !a.include && a.asset_id == a3).count(), 1);
+        assert_eq!(assertions.iter().filter(|a| !a.include && (a.asset_id == a1 || a.asset_id == a2)).count(), 0);
+        assert_eq!(assertions.iter().filter(|a| a.include && a.asset_id == a2 && a.person_id == "p-dst").count(), 1);
+    }
+
+    #[test]
+    fn list_merge_suggestions_respects_threshold_and_rejections() {
+        let store = LumenStore::open_in_memory().unwrap();
+        let make = |p: &str, h: &str| AssetUpsert {
+            path: PathBuf::from(p),
+            sha256: h.into(),
+            kind: AssetKind::Image,
+            mime_type: "image/jpeg".into(),
+            size_bytes: 100,
+            mtime_ms: 1_000_000,
+            metadata: MediaMetadata::default(),
+            is_corrupt: false,
+            last_error: None,
+        };
+        let a1 = store.upsert_asset(&make("/tmp/s1.jpg", "hs1")).unwrap();
+        let a2 = store.upsert_asset(&make("/tmp/s2.jpg", "hs2")).unwrap();
+        let a3 = store.upsert_asset(&make("/tmp/s3.jpg", "hs3")).unwrap();
+
+        store.create_person("p-a", Some("Ana")).unwrap();
+        store.create_person("p-b", None).unwrap();
+        store.create_person("p-c", None).unwrap();
+        // cos(a, b) = 0.48 (in [0.45, 0.50)), c is orthogonal to both a and b.
+        let f_a = store.insert_face(a1, "face-v1", 0.1, 0.1, 0.4, 0.4, 0.9, &[1.0, 0.0, 0.0]).unwrap();
+        let f_b = store.insert_face(a2, "face-v1", 0.1, 0.1, 0.4, 0.4, 0.9, &[0.48, 0.8772685, 0.0]).unwrap();
+        let f_c = store.insert_face(a3, "face-v1", 0.1, 0.1, 0.4, 0.4, 0.9, &[0.0, 0.0, 1.0]).unwrap();
+        store
+            .apply_face_clusters(
+                &[
+                    ("p-a".into(), vec![f_a]),
+                    ("p-b".into(), vec![f_b]),
+                    ("p-c".into(), vec![f_c]),
+                ],
+                &[],
+                &[],
+            )
+            .unwrap();
+
+        let sug = store.list_merge_suggestions(0.45, 50, 20).unwrap();
+        assert_eq!(sug.len(), 1);
+        assert_eq!(sug[0].first_id, "p-a");
+        assert_eq!(sug[0].second_id, "p-b");
+
+        store.reject_person_pair("p-a", "p-b").unwrap();
+        assert!(store.list_merge_suggestions(0.45, 50, 20).unwrap().is_empty());
     }
 }

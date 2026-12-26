@@ -10,7 +10,7 @@ import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'api.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `service_slot`, `svc`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// Initializes LumenService reusing existing XDG paths on Linux or internal app storage on Android.
 Future<FrbConfigSnapshot> initService({
@@ -101,6 +101,27 @@ Future<void> setPersonHidden({
 
 Future<void> deletePerson({required String personId}) =>
     RustLib.instance.api.crateApiDeletePerson(personId: personId);
+
+Future<List<FrbPersonMergeSuggestion>> listMergeSuggestions() =>
+    RustLib.instance.api.crateApiListMergeSuggestions();
+
+Future<void> mergePeople({
+  required String dstId,
+  required List<String> srcIds,
+  String? newName,
+}) => RustLib.instance.api.crateApiMergePeople(
+  dstId: dstId,
+  srcIds: srcIds,
+  newName: newName,
+);
+
+Future<void> rejectPersonPair({
+  required String firstId,
+  required String secondId,
+}) => RustLib.instance.api.crateApiRejectPersonPair(
+  firstId: firstId,
+  secondId: secondId,
+);
 
 Future<String> reclusterPeople() =>
     RustLib.instance.api.crateApiReclusterPeople();
@@ -827,6 +848,30 @@ class FrbPerson {
           faceCount == other.faceCount &&
           isHidden == other.isHidden &&
           coverPath == other.coverPath;
+}
+
+class FrbPersonMergeSuggestion {
+  final FrbPerson first;
+  final FrbPerson second;
+  final double similarity;
+
+  const FrbPersonMergeSuggestion({
+    required this.first,
+    required this.second,
+    required this.similarity,
+  });
+
+  @override
+  int get hashCode => first.hashCode ^ second.hashCode ^ similarity.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FrbPersonMergeSuggestion &&
+          runtimeType == other.runtimeType &&
+          first == other.first &&
+          second == other.second &&
+          similarity == other.similarity;
 }
 
 enum FrbPipelineKind { embed, face, ocr }

@@ -745,6 +745,72 @@ impl LumenService {
         Ok(())
     }
 
+    pub fn list_merge_suggestions(&self) -> Result<Vec<PersonMergeSuggestionDto>, String> {
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        let raw = store
+            .list_merge_suggestions(0.45, 50, 20)
+            .map_err(|e| e.to_string())?;
+        if raw.is_empty() {
+            return Ok(Vec::new());
+        }
+        let people: std::collections::HashMap<String, PersonSummary> = self
+            .list_people()?
+            .into_iter()
+            .map(|p| (p.id.clone(), p))
+            .collect();
+        let mut out = Vec::with_capacity(raw.len());
+        for s in raw {
+            if let (Some(first), Some(second)) = (people.get(&s.first_id), people.get(&s.second_id))
+            {
+                out.push(PersonMergeSuggestionDto {
+                    first: first.clone(),
+                    second: second.clone(),
+                    similarity: s.similarity,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn merge_people(
+        &self,
+        dst_id: &str,
+        src_ids: &[String],
+        new_name: Option<&str>,
+    ) -> Result<(), String> {
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        for src_id in src_ids {
+            if src_id != dst_id {
+                store
+                    .merge_persons(dst_id, src_id)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        if let Some(name) = new_name {
+            let trimmed = name.trim();
+            let opt = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            };
+            store
+                .rename_person(dst_id, opt)
+                .map_err(|e| e.to_string())?;
+        }
+        self.emit(LumenEvent::RefreshNeeded(RefreshScope::People));
+        self.emit_stats();
+        Ok(())
+    }
+
+    pub fn reject_person_pair(&self, first_id: &str, second_id: &str) -> Result<(), String> {
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        store
+            .reject_person_pair(first_id, second_id)
+            .map_err(|e| e.to_string())?;
+        self.emit(LumenEvent::RefreshNeeded(RefreshScope::People));
+        Ok(())
+    }
+
     pub fn recluster_people(&self) -> Result<String, String> {
         let mgr = ModelManager::new(self.models_dir.clone()).map_err(|e| e.to_string())?;
         if !mgr.is_group_ready("face-balanced") && !mgr.is_group_ready("face-accurate") {

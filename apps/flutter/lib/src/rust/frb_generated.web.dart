@@ -110,6 +110,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FrbPerson dco_decode_frb_person(dynamic raw);
 
   @protected
+  FrbPersonMergeSuggestion dco_decode_frb_person_merge_suggestion(dynamic raw);
+
+  @protected
   FrbPipelineKind dco_decode_frb_pipeline_kind(dynamic raw);
 
   @protected
@@ -162,6 +165,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FrbPerson> dco_decode_list_frb_person(dynamic raw);
+
+  @protected
+  List<FrbPersonMergeSuggestion> dco_decode_list_frb_person_merge_suggestion(
+    dynamic raw,
+  );
 
   @protected
   List<FrbSearchHit> dco_decode_list_frb_search_hit(dynamic raw);
@@ -308,6 +316,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FrbPerson sse_decode_frb_person(SseDeserializer deserializer);
 
   @protected
+  FrbPersonMergeSuggestion sse_decode_frb_person_merge_suggestion(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FrbPipelineKind sse_decode_frb_pipeline_kind(SseDeserializer deserializer);
 
   @protected
@@ -368,6 +381,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FrbPerson> sse_decode_list_frb_person(SseDeserializer deserializer);
+
+  @protected
+  List<FrbPersonMergeSuggestion> sse_decode_list_frb_person_merge_suggestion(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<FrbSearchHit> sse_decode_list_frb_search_hit(
@@ -539,6 +557,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_frb_person(FrbPerson self, SseSerializer serializer);
 
   @protected
+  void sse_encode_frb_person_merge_suggestion(
+    FrbPersonMergeSuggestion self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_frb_pipeline_kind(
     FrbPipelineKind self,
     SseSerializer serializer,
@@ -625,6 +649,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_frb_person(
     List<FrbPerson> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_frb_person_merge_suggestion(
+    List<FrbPersonMergeSuggestion> self,
     SseSerializer serializer,
   );
 
