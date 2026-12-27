@@ -68,17 +68,22 @@ impl ModelManager {
 
         let mut installed = Vec::new();
         for art in &group.artifacts {
-            let src = src_dir.join(&art.file_name);
-            if !src.exists() {
+            let direct = src_dir.join(&art.file_name);
+            let nested_onnx = src_dir.join("onnx").join(&art.file_name);
+            let src = if direct.exists() {
+                direct
+            } else if nested_onnx.exists() {
+                nested_onnx
+            } else {
                 if art.optional {
                     continue;
                 }
                 return Err(MlError::Download(format!(
-                    "missing required artifact '{}' in {}",
+                    "missing required artifact '{}' in {} (or onnx/ subdir)",
                     art.file_name,
                     src_dir.display()
                 )));
-            }
+            };
             let dst = dst_dir.join(&art.file_name);
             let tmp = dst_dir.join(format!("{}.tmp", art.file_name));
             fs::copy(&src, &tmp)?;
@@ -254,5 +259,33 @@ mod tests {
         assert!(!mgr
             .file_path("clip-vit-b32", "vision_model_quantized.onnx.tmp")
             .exists());
+    }
+
+    #[test]
+    fn import_local_group_finds_nested_onnx_subdir() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("hf-d1");
+        let onnx = src.join("onnx");
+        let models = dir.path().join("models");
+        fs::create_dir_all(&onnx).unwrap();
+
+        for name in [
+            "vision_encoder_fp16.onnx",
+            "vision_encoder_fp16.onnx_data",
+            "decoder_q4.onnx",
+            "decoder_q4.onnx_data",
+        ] {
+            fs::write(onnx.join(name), b"bogus").unwrap();
+        }
+        fs::write(src.join("tokenizer.json"), b"bogus").unwrap();
+        fs::write(src.join("calibration.json"), b"bogus").unwrap();
+
+        let mgr = ModelManager::new(models).unwrap();
+        // Should locate vision_encoder_fp16.onnx under onnx/ and fail on checksum, NOT missing file.
+        let err = mgr.import_local_group("d1-2b-verifier", &src).unwrap_err();
+        assert!(
+            matches!(err, MlError::ChecksumMismatch { ref file, .. } if file == "vision_encoder_fp16.onnx"),
+            "expected checksum mismatch for nested onnx/ file, got: {err}"
+        );
     }
 }

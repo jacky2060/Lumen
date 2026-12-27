@@ -30,4 +30,5 @@ tracing.workspace = true
 webpki-root-certs.workspace = true
 
 [dev-dependencies]
+image.workspace = true
 tempfile.workspace = true

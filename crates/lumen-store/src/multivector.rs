@@ -377,12 +377,19 @@ impl MultiVectorIndex {
 }
 
 /// Number of trailing `<|endoftext|>` padding tokens appended to ColQwen3.5 queries.
-/// Keeping them helps MaxSim retrieval quality, while excluding them from heatmaps
-/// prevents global register/padding tokens from lighting up unrelated background patches.
+/// Keeping them helps MaxSim retrieval quality, while selecting non-sink active tokens
+/// for heatmaps avoids the `tok 0` attention sink (Qwen3.5 has no BOS token, so `tok 0`
+/// peaks on row 0 in ~92% of images).
 const COLQWEN_QUERY_PAD_TOKENS: usize = 10;
 
-/// Computes a normalized `[0, 1]` per-patch heatmap (`max` over non-padding query tokens
-/// for each image patch, baseline-subtracted from the 25th percentile for clean contrast).
+/// Computes a normalized `[0, 1]` per-patch heatmap from active non-sink query tokens:
+/// - Multi-token queries (`n_real >= 2`): averages `tok 1..n_real`.
+/// - Single-token queries (`n_real == 1`, e.g. `"hammer"`): averages `tok 1..=3`
+///   (first 3 augmentation tokens immediately following the `tok 0` sink).
+/// - Short synthetic queries (`q_len <= 1`): uses `0..q_len`.
+///
+/// Applies a 3x3 Gaussian blur on `(grid_h, grid_w)` before baseline-subtracted
+/// normalization (`p25 -> max`) to suppress stray single-patch spikes.
 pub fn compute_patch_heatmap(
     entry: &MultiVectorEntry,
     query_tokens: &[f32],
@@ -396,35 +403,63 @@ pub fn compute_patch_heatmap(
         return None;
     }
     let q_len = query_tokens.len() / entry.dim;
-    let active_q_len = if q_len > COLQWEN_QUERY_PAD_TOKENS {
-        q_len - COLQWEN_QUERY_PAD_TOKENS
+    let (start_q, end_q) = if q_len > COLQWEN_QUERY_PAD_TOKENS {
+        let n_real = q_len - COLQWEN_QUERY_PAD_TOKENS;
+        if n_real >= 2 {
+            (1, n_real)
+        } else {
+            (1, q_len.min(4))
+        }
+    } else if q_len >= 2 {
+        (1, q_len)
     } else {
-        q_len
+        (0, q_len)
     };
-    let active_query = &query_tokens[..active_q_len * entry.dim];
+    let active_query = &query_tokens[start_q * entry.dim..end_q * entry.dim];
     let luts = build_query_luts(active_query, entry.dim, rot);
     let norm_lut = norm_sq_lut(entry.dim);
     let bpt = entry.dim / 4;
+    let inv_q = 1.0f32 / (luts.len().max(1) as f32);
 
-    let mut raw = vec![f32::NEG_INFINITY; entry.n_tokens];
+    let mut raw = vec![0.0f32; entry.n_tokens];
     for t in 0..entry.n_tokens {
         let tok_bytes = &entry.packed_blob[t * bpt..(t + 1) * bpt];
-        let mut best = f32::NEG_INFINITY;
+        let mut sum = 0.0f32;
         for q_lut in &luts {
             let s = lut_cos_sim(q_lut, tok_bytes, &norm_lut);
-            if s > best {
-                best = s;
+            if s.is_finite() {
+                sum += s;
             }
         }
-        raw[t] = if best.is_finite() { best } else { 0.0 };
+        raw[t] = sum * inv_q;
     }
 
-    let mut sorted = raw.clone();
+    // 3x3 Gaussian blur ([1,2,1; 2,4,2; 1,2,1] / 16) with edge clamping.
+    let gh = entry.grid_h as usize;
+    let gw = entry.grid_w as usize;
+    let mut smoothed = vec![0.0f32; entry.n_tokens];
+    for r in 0..gh {
+        for c in 0..gw {
+            let mut acc = 0.0f32;
+            for dr in -1isize..=1 {
+                let rr = (r as isize + dr).clamp(0, gh as isize - 1) as usize;
+                let wy = if dr == 0 { 2.0f32 } else { 1.0f32 };
+                for dc in -1isize..=1 {
+                    let cc = (c as isize + dc).clamp(0, gw as isize - 1) as usize;
+                    let wx = if dc == 0 { 2.0f32 } else { 1.0f32 };
+                    acc += raw[rr * gw + cc] * (wy * wx);
+                }
+            }
+            smoothed[r * gw + c] = acc / 16.0;
+        }
+    }
+
+    let mut sorted = smoothed.clone();
     sorted.sort_by(|a, b| a.total_cmp(b));
     let base_v = sorted[sorted.len() / 4];
     let max_v = *sorted.last().unwrap_or(&base_v);
     let span = (max_v - base_v).max(1e-6);
-    let values = raw
+    let values = smoothed
         .into_iter()
         .map(|v| ((v - base_v) / span).clamp(0.0, 1.0))
         .collect();
@@ -733,7 +768,34 @@ mod tests {
         let heat = compute_patch_heatmap(&idx.entries[0], &q_toks, rot).unwrap();
         assert_eq!((heat.grid_h, heat.grid_w), (4, 4));
         assert_eq!(heat.values.len(), 16);
-        assert!((heat.values[7] - 1.0).abs() < 1e-4, "injected patch 7 should peak at 1.0");
+        // Verify tok 0 sink is skipped when q_len >= 2: inject tok 1 at patch 10 and tok 0 at patch 0.
+        let mut q_sink = vec![0.0f32; 11 * dim];
+        q_sink[0..dim].copy_from_slice(&make_vec(700));
+        let target = make_vec(701);
+        q_sink[dim..2 * dim].copy_from_slice(&target);
+        q_sink[2 * dim..3 * dim].copy_from_slice(&target);
+        q_sink[3 * dim..4 * dim].copy_from_slice(&target);
+        let mut d_sink = Vec::new();
+        for i in 0..16 {
+            d_sink.extend(make_vec(800 + i));
+        }
+        d_sink[0..dim].copy_from_slice(&q_sink[0..dim]);
+        d_sink[10 * dim..11 * dim].copy_from_slice(&target);
+        let sink_entry = MultiVectorEntry {
+            asset_id: 99,
+            grid_h: 4,
+            grid_w: 4,
+            n_tokens: 16,
+            dim,
+            packed_blob: pack_rot_2bit_lloyd(&d_sink, dim, rot),
+        };
+        let sink_heat = compute_patch_heatmap(&sink_entry, &q_sink, rot).unwrap();
+        assert!(
+            sink_heat.values[10] > sink_heat.values[0] && (sink_heat.values[10] - 1.0).abs() < 1e-4,
+            "patch 10 should peak over tok 0 sink patch 0 (got p10={}, p0={})",
+            sink_heat.values[10],
+            sink_heat.values[0]
+        );
     }
 
     #[test]

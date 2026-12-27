@@ -166,7 +166,6 @@ class _SearchViewState extends State<SearchView> {
                 if (s.d1ModelInstalled) ...[
                   const SizedBox(width: 6),
                   FilterChip(
-                    avatar: const Icon(Icons.verified_outlined, size: 16),
                     label: const Text('Verify (d1)'),
                     visualDensity: VisualDensity.compact,
                     selected: s.d1VerifyEnabled,

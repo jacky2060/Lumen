@@ -2,7 +2,10 @@ use lumen_core::{Result, SearchEngineKind};
 use lumen_ml_api::{EmbeddingEngine, MlError};
 use lumen_ml_preprocess::l2_normalize;
 use lumen_store::{LumenStore, StoredCategory, VectorIndex};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::path::Path;
 
 /// Default built-in smart categories seeded into SQLite.
 pub const BUILTIN_CATEGORIES: &[(&str, &str, &str, f32)] = &[
@@ -334,25 +337,71 @@ fn builtin_calibration(kind: SearchEngineKind, cat: &StoredCategory) -> Option<B
     }
 }
 
+fn category_bank_fingerprint() -> String {
+    let mut h = Sha256::new();
+    for tmpl in CATEGORY_PROMPT_TEMPLATES {
+        h.update(tmpl.as_bytes());
+        h.update([0]);
+    }
+    h.update([1]);
+    for &(name, terms) in CATEGORY_BANK_TERMS {
+        h.update(name.as_bytes());
+        h.update([0]);
+        h.update(terms.as_bytes());
+        h.update([0]);
+    }
+    hex::encode(&h.finalize()[..8])
+}
+
 /// Shared anchor vectors for one embedding engine/revision/dimension.
-#[derive(Debug, Clone)]
+/// Persisted to disk so cold-start rescans skip ~700+ text-encoder calls.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CategoryAnchors {
     pub model_id: String,
     pub revision_tag: String,
     pub dim: usize,
-    pub bank_pooled: HashMap<&'static str, Vec<f32>>,
+    #[serde(default)]
+    pub bank_fingerprint: String,
+    pub bank_pooled: HashMap<String, Vec<f32>>,
     pub ensemble_bank: Vec<f32>,
     pub joined_bank: Option<Vec<f32>>,
+    #[serde(default)]
+    pub extra_pooled: HashMap<String, Vec<f32>>,
 }
 
 impl CategoryAnchors {
     pub fn matches(&self, model_id: &str, revision_tag: &str, dim: usize) -> bool {
-        self.model_id == model_id && self.revision_tag == revision_tag && self.dim == dim
+        self.model_id == model_id
+            && self.revision_tag == revision_tag
+            && self.dim == dim
+            && self.bank_fingerprint == category_bank_fingerprint()
     }
 
     pub fn bank_direction(&self, name: &str) -> Option<Vec<f32>> {
         let pooled = self.bank_pooled.get(name)?;
         Some(subtract_vec(pooled, &self.ensemble_bank))
+    }
+
+    pub fn load_from_file(path: &Path, model_id: &str, revision_tag: &str, dim: usize) -> Option<Self> {
+        let raw = std::fs::read_to_string(path).ok()?;
+        let parsed: Self = serde_json::from_str(&raw).ok()?;
+        if parsed.matches(model_id, revision_tag, dim) {
+            Some(parsed)
+        } else {
+            None
+        }
+    }
+
+    pub fn save_to_file(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, json)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
     }
 }
 
@@ -434,7 +483,7 @@ pub fn build_category_anchors(
     for &(name, terms) in CATEGORY_BANK_TERMS {
         let p = embed_ensemble(engine, terms, target_dim)?;
         pooled_list.push(p.clone());
-        bank_pooled.insert(name, p);
+        bank_pooled.insert(name.to_string(), p);
     }
 
     let ensemble_bank = mean_vec(&pooled_list);
@@ -452,9 +501,11 @@ pub fn build_category_anchors(
         model_id: desc.id.0.clone(),
         revision_tag: desc.revision_tag.0.clone(),
         dim: target_dim,
+        bank_fingerprint: category_bank_fingerprint(),
         bank_pooled,
         ensemble_bank,
         joined_bank,
+        extra_pooled: HashMap::new(),
     })
 }
 
@@ -470,18 +521,21 @@ pub fn ensure_builtin_categories(store: &LumenStore) -> Result<()> {
 
 /// Evaluates all stored categories using precomputed bank-subtracted `CategoryAnchors`
 /// and confuser penalties without re-running vision inference.
+/// Mutates `anchors.extra_pooled` to cache non-bank category prompt ensembles (e.g. `cat-screenshots`
+/// and user custom categories); returns `(summary, anchors_dirty)`.
 pub fn rescore_categories_with_anchors(
     store: &LumenStore,
     engine: &dyn EmbeddingEngine,
     index: &VectorIndex,
-    anchors: &CategoryAnchors,
-) -> std::result::Result<Vec<(StoredCategory, usize)>, MlError> {
+    anchors: &mut CategoryAnchors,
+) -> std::result::Result<(Vec<(StoredCategory, usize)>, bool), MlError> {
     let desc = engine.descriptor();
     let cal = engine_calibration(desc.engine_kind);
     let cats = store
         .list_categories()
         .map_err(|e| MlError::Runtime(e.to_string()))?;
 
+    let mut dirty = false;
     let mut summary = Vec::with_capacity(cats.len());
     for cat in cats {
         let (target_vec, confusers, threshold) =
@@ -490,12 +544,28 @@ pub fn rescore_categories_with_anchors(
                     match anchors.bank_direction(bank_key) {
                         Some(v) => v,
                         None => {
-                            let pooled = embed_ensemble(engine, &cat.prompt_terms, index.dim)?;
+                            let cache_key = format!("ens:{}", cat.prompt_terms.trim());
+                            let pooled = if let Some(v) = anchors.extra_pooled.get(&cache_key) {
+                                v.clone()
+                            } else {
+                                let v = embed_ensemble(engine, &cat.prompt_terms, index.dim)?;
+                                anchors.extra_pooled.insert(cache_key, v.clone());
+                                dirty = true;
+                                v
+                            };
                             subtract_vec(&pooled, &anchors.ensemble_bank)
                         }
                     }
                 } else {
-                    let pooled = embed_ensemble(engine, &cat.prompt_terms, index.dim)?;
+                    let cache_key = format!("ens:{}", cat.prompt_terms.trim());
+                    let pooled = if let Some(v) = anchors.extra_pooled.get(&cache_key) {
+                        v.clone()
+                    } else {
+                        let v = embed_ensemble(engine, &cat.prompt_terms, index.dim)?;
+                        anchors.extra_pooled.insert(cache_key, v.clone());
+                        dirty = true;
+                        v
+                    };
                     subtract_vec(&pooled, &anchors.ensemble_bank)
                 };
                 let conf_vecs: Vec<Vec<f32>> = bc
@@ -508,14 +578,38 @@ pub fn rescore_categories_with_anchors(
             } else {
                 let target = if cal.use_joined_for_user {
                     if let Some(ref jb) = anchors.joined_bank {
-                        let v = embed_fitted(engine, &cat.prompt_terms, index.dim)?;
+                        let cache_key = format!("fit:{}", cat.prompt_terms.trim());
+                        let v = if let Some(c) = anchors.extra_pooled.get(&cache_key) {
+                            c.clone()
+                        } else {
+                            let c = embed_fitted(engine, &cat.prompt_terms, index.dim)?;
+                            anchors.extra_pooled.insert(cache_key, c.clone());
+                            dirty = true;
+                            c
+                        };
                         subtract_vec(&v, jb)
                     } else {
-                        let pooled = embed_ensemble(engine, &cat.prompt_terms, index.dim)?;
+                        let cache_key = format!("ens:{}", cat.prompt_terms.trim());
+                        let pooled = if let Some(c) = anchors.extra_pooled.get(&cache_key) {
+                            c.clone()
+                        } else {
+                            let c = embed_ensemble(engine, &cat.prompt_terms, index.dim)?;
+                            anchors.extra_pooled.insert(cache_key, c.clone());
+                            dirty = true;
+                            c
+                        };
                         subtract_vec(&pooled, &anchors.ensemble_bank)
                     }
                 } else {
-                    let pooled = embed_ensemble(engine, &cat.prompt_terms, index.dim)?;
+                    let cache_key = format!("ens:{}", cat.prompt_terms.trim());
+                    let pooled = if let Some(c) = anchors.extra_pooled.get(&cache_key) {
+                        c.clone()
+                    } else {
+                        let c = embed_ensemble(engine, &cat.prompt_terms, index.dim)?;
+                        anchors.extra_pooled.insert(cache_key, c.clone());
+                        dirty = true;
+                        c
+                    };
                     subtract_vec(&pooled, &anchors.ensemble_bank)
                 };
                 let thresh = calibrated_threshold(cal.user_base_threshold, cal.user_slope, cat.sensitivity);
@@ -529,7 +623,7 @@ pub fn rescore_categories_with_anchors(
             .map_err(|e| MlError::Runtime(e.to_string()))?;
         summary.push((cat, count));
     }
-    Ok(summary)
+    Ok((summary, dirty))
 }
 
 /// Evaluates all stored categories (built-in + custom) over the in-memory `VectorIndex`,
@@ -539,8 +633,8 @@ pub fn rescore_categories(
     engine: &dyn EmbeddingEngine,
     index: &VectorIndex,
 ) -> std::result::Result<Vec<(StoredCategory, usize)>, MlError> {
-    let anchors = build_category_anchors(engine, index.dim)?;
-    rescore_categories_with_anchors(store, engine, index, &anchors)
+    let mut anchors = build_category_anchors(engine, index.dim)?;
+    Ok(rescore_categories_with_anchors(store, engine, index, &mut anchors)?.0)
 }
 
 #[cfg(test)]
@@ -716,14 +810,29 @@ mod tests {
             let idx = store
                 .load_vector_index(&desc.id.0, &desc.revision_tag.0, None)
                 .unwrap();
-            let anchors = build_category_anchors(&eng, idx.dim).unwrap();
+            let mut anchors = build_category_anchors(&eng, idx.dim).unwrap();
             assert!(anchors.matches(&desc.id.0, &desc.revision_tag.0, idx.dim));
             assert_eq!(
                 anchors.joined_bank.is_some(),
                 kind == SearchEngineKind::EmbeddingGemma2
             );
 
-            rescore_categories_with_anchors(&store, &eng, &idx, &anchors).unwrap();
+            let (_, dirty1) =
+                rescore_categories_with_anchors(&store, &eng, &idx, &mut anchors).unwrap();
+            assert!(dirty1, "expected first rescore to populate extra_pooled cache");
+            let cache_path = std::env::temp_dir().join(format!(
+                "lumen_anchors_test_{:?}_{}.json",
+                kind,
+                std::process::id()
+            ));
+            anchors.save_to_file(&cache_path).unwrap();
+            let mut reloaded =
+                CategoryAnchors::load_from_file(&cache_path, &desc.id.0, &desc.revision_tag.0, idx.dim)
+                    .expect("disk cache should reload cleanly");
+            let _ = std::fs::remove_file(&cache_path);
+            let (_, dirty2) =
+                rescore_categories_with_anchors(&store, &eng, &idx, &mut reloaded).unwrap();
+            assert!(!dirty2, "reloaded cache should hit all category prompt terms");
 
             let animals: Vec<_> = store
                 .list_category_assets("cat-animals")

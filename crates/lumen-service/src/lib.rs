@@ -1350,6 +1350,13 @@ impl LumenService {
         Ok(())
     }
 
+    fn category_anchors_path(&self, model_id: &str, rev: &str, dim: usize) -> PathBuf {
+        let safe_id = model_id.replace(['/', '\\', ' '], "_");
+        let safe_rev = rev.replace(['/', '\\', ' '], "_");
+        self.cache_dir
+            .join(format!("category_anchors_{safe_id}_{safe_rev}_{dim}.json"))
+    }
+
     pub(crate) fn rescore_categories_cached(
         &self,
         store: &LumenStore,
@@ -1357,21 +1364,36 @@ impl LumenService {
         idx: &lumen_store::VectorIndex,
     ) -> Result<Vec<(lumen_store::StoredCategory, usize)>, String> {
         let desc = eng.descriptor();
+        let disk_path = self.category_anchors_path(&desc.id.0, &desc.revision_tag.0, idx.dim);
         let cached = self
             .category_anchors_cache
             .lock()
             .as_ref()
             .filter(|a| a.matches(&desc.id.0, &desc.revision_tag.0, idx.dim))
             .cloned();
-        let anchors = match cached {
+        let mut built_fresh = false;
+        let mut anchors = match cached {
             Some(a) => a,
-            None => {
-                let built = build_category_anchors(eng, idx.dim).map_err(|e| e.to_string())?;
-                *self.category_anchors_cache.lock() = Some(built.clone());
-                built
-            }
+            None => match CategoryAnchors::load_from_file(
+                &disk_path,
+                &desc.id.0,
+                &desc.revision_tag.0,
+                idx.dim,
+            ) {
+                Some(a) => a,
+                None => {
+                    built_fresh = true;
+                    build_category_anchors(eng, idx.dim).map_err(|e| e.to_string())?
+                }
+            },
         };
-        rescore_categories_with_anchors(store, eng, idx, &anchors).map_err(|e| e.to_string())
+        let (res, dirty) = rescore_categories_with_anchors(store, eng, idx, &mut anchors)
+            .map_err(|e| e.to_string())?;
+        if built_fresh || dirty {
+            let _ = anchors.save_to_file(&disk_path);
+        }
+        *self.category_anchors_cache.lock() = Some(anchors);
+        Ok(res)
     }
 
     pub fn rescore_categories(&self) -> Result<String, String> {
