@@ -56,7 +56,7 @@ extension FrbEventPatterns on FrbEvent {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( FrbEvent_StatsChanged value)?  statsChanged,TResult Function( FrbEvent_ThumbReady value)?  thumbReady,TResult Function( FrbEvent_ScanProgress value)?  scanProgress,TResult Function( FrbEvent_DownloadProgress value)?  downloadProgress,TResult Function( FrbEvent_WatcherStatus value)?  watcherStatus,TResult Function( FrbEvent_Status value)?  status,TResult Function( FrbEvent_Toast value)?  toast,TResult Function( FrbEvent_Error value)?  error,TResult Function( FrbEvent_AutoPausedChanged value)?  autoPausedChanged,TResult Function( FrbEvent_HandoverStatus value)?  handoverStatus,TResult Function( FrbEvent_RefreshNeeded value)?  refreshNeeded,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( FrbEvent_StatsChanged value)?  statsChanged,TResult Function( FrbEvent_ThumbReady value)?  thumbReady,TResult Function( FrbEvent_ScanProgress value)?  scanProgress,TResult Function( FrbEvent_DownloadProgress value)?  downloadProgress,TResult Function( FrbEvent_WatcherStatus value)?  watcherStatus,TResult Function( FrbEvent_Status value)?  status,TResult Function( FrbEvent_Toast value)?  toast,TResult Function( FrbEvent_Error value)?  error,TResult Function( FrbEvent_AutoPausedChanged value)?  autoPausedChanged,TResult Function( FrbEvent_HandoverStatus value)?  handoverStatus,TResult Function( FrbEvent_RefreshNeeded value)?  refreshNeeded,TResult Function( FrbEvent_SearchVerifyProgress value)?  searchVerifyProgress,TResult Function( FrbEvent_SearchVerifyHit value)?  searchVerifyHit,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case FrbEvent_StatsChanged() when statsChanged != null:
@@ -70,7 +70,9 @@ return toast(_that);case FrbEvent_Error() when error != null:
 return error(_that);case FrbEvent_AutoPausedChanged() when autoPausedChanged != null:
 return autoPausedChanged(_that);case FrbEvent_HandoverStatus() when handoverStatus != null:
 return handoverStatus(_that);case FrbEvent_RefreshNeeded() when refreshNeeded != null:
-return refreshNeeded(_that);case _:
+return refreshNeeded(_that);case FrbEvent_SearchVerifyProgress() when searchVerifyProgress != null:
+return searchVerifyProgress(_that);case FrbEvent_SearchVerifyHit() when searchVerifyHit != null:
+return searchVerifyHit(_that);case _:
   return orElse();
 
 }
@@ -88,7 +90,7 @@ return refreshNeeded(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( FrbEvent_StatsChanged value)  statsChanged,required TResult Function( FrbEvent_ThumbReady value)  thumbReady,required TResult Function( FrbEvent_ScanProgress value)  scanProgress,required TResult Function( FrbEvent_DownloadProgress value)  downloadProgress,required TResult Function( FrbEvent_WatcherStatus value)  watcherStatus,required TResult Function( FrbEvent_Status value)  status,required TResult Function( FrbEvent_Toast value)  toast,required TResult Function( FrbEvent_Error value)  error,required TResult Function( FrbEvent_AutoPausedChanged value)  autoPausedChanged,required TResult Function( FrbEvent_HandoverStatus value)  handoverStatus,required TResult Function( FrbEvent_RefreshNeeded value)  refreshNeeded,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( FrbEvent_StatsChanged value)  statsChanged,required TResult Function( FrbEvent_ThumbReady value)  thumbReady,required TResult Function( FrbEvent_ScanProgress value)  scanProgress,required TResult Function( FrbEvent_DownloadProgress value)  downloadProgress,required TResult Function( FrbEvent_WatcherStatus value)  watcherStatus,required TResult Function( FrbEvent_Status value)  status,required TResult Function( FrbEvent_Toast value)  toast,required TResult Function( FrbEvent_Error value)  error,required TResult Function( FrbEvent_AutoPausedChanged value)  autoPausedChanged,required TResult Function( FrbEvent_HandoverStatus value)  handoverStatus,required TResult Function( FrbEvent_RefreshNeeded value)  refreshNeeded,required TResult Function( FrbEvent_SearchVerifyProgress value)  searchVerifyProgress,required TResult Function( FrbEvent_SearchVerifyHit value)  searchVerifyHit,}){
 final _that = this;
 switch (_that) {
 case FrbEvent_StatsChanged():
@@ -102,7 +104,9 @@ return toast(_that);case FrbEvent_Error():
 return error(_that);case FrbEvent_AutoPausedChanged():
 return autoPausedChanged(_that);case FrbEvent_HandoverStatus():
 return handoverStatus(_that);case FrbEvent_RefreshNeeded():
-return refreshNeeded(_that);}
+return refreshNeeded(_that);case FrbEvent_SearchVerifyProgress():
+return searchVerifyProgress(_that);case FrbEvent_SearchVerifyHit():
+return searchVerifyHit(_that);}
 }
 /// A variant of `map` that fallback to returning `null`.
 ///
@@ -116,7 +120,7 @@ return refreshNeeded(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( FrbEvent_StatsChanged value)?  statsChanged,TResult? Function( FrbEvent_ThumbReady value)?  thumbReady,TResult? Function( FrbEvent_ScanProgress value)?  scanProgress,TResult? Function( FrbEvent_DownloadProgress value)?  downloadProgress,TResult? Function( FrbEvent_WatcherStatus value)?  watcherStatus,TResult? Function( FrbEvent_Status value)?  status,TResult? Function( FrbEvent_Toast value)?  toast,TResult? Function( FrbEvent_Error value)?  error,TResult? Function( FrbEvent_AutoPausedChanged value)?  autoPausedChanged,TResult? Function( FrbEvent_HandoverStatus value)?  handoverStatus,TResult? Function( FrbEvent_RefreshNeeded value)?  refreshNeeded,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( FrbEvent_StatsChanged value)?  statsChanged,TResult? Function( FrbEvent_ThumbReady value)?  thumbReady,TResult? Function( FrbEvent_ScanProgress value)?  scanProgress,TResult? Function( FrbEvent_DownloadProgress value)?  downloadProgress,TResult? Function( FrbEvent_WatcherStatus value)?  watcherStatus,TResult? Function( FrbEvent_Status value)?  status,TResult? Function( FrbEvent_Toast value)?  toast,TResult? Function( FrbEvent_Error value)?  error,TResult? Function( FrbEvent_AutoPausedChanged value)?  autoPausedChanged,TResult? Function( FrbEvent_HandoverStatus value)?  handoverStatus,TResult? Function( FrbEvent_RefreshNeeded value)?  refreshNeeded,TResult? Function( FrbEvent_SearchVerifyProgress value)?  searchVerifyProgress,TResult? Function( FrbEvent_SearchVerifyHit value)?  searchVerifyHit,}){
 final _that = this;
 switch (_that) {
 case FrbEvent_StatsChanged() when statsChanged != null:
@@ -130,7 +134,9 @@ return toast(_that);case FrbEvent_Error() when error != null:
 return error(_that);case FrbEvent_AutoPausedChanged() when autoPausedChanged != null:
 return autoPausedChanged(_that);case FrbEvent_HandoverStatus() when handoverStatus != null:
 return handoverStatus(_that);case FrbEvent_RefreshNeeded() when refreshNeeded != null:
-return refreshNeeded(_that);case _:
+return refreshNeeded(_that);case FrbEvent_SearchVerifyProgress() when searchVerifyProgress != null:
+return searchVerifyProgress(_that);case FrbEvent_SearchVerifyHit() when searchVerifyHit != null:
+return searchVerifyHit(_that);case _:
   return null;
 
 }
@@ -147,7 +153,7 @@ return refreshNeeded(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( FrbLibraryStats field0)?  statsChanged,TResult Function( PlatformInt64 assetId,  String path)?  thumbReady,TResult Function( FrbScanProgress field0)?  scanProgress,TResult Function( FrbDownloadProgress field0)?  downloadProgress,TResult Function( String field0)?  watcherStatus,TResult Function( String field0)?  status,TResult Function( String field0)?  toast,TResult Function( String field0)?  error,TResult Function( String field0)?  autoPausedChanged,TResult Function( FrbHandoverResult field0)?  handoverStatus,TResult Function( FrbRefreshScope field0)?  refreshNeeded,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( FrbLibraryStats field0)?  statsChanged,TResult Function( PlatformInt64 assetId,  String path)?  thumbReady,TResult Function( FrbScanProgress field0)?  scanProgress,TResult Function( FrbDownloadProgress field0)?  downloadProgress,TResult Function( String field0)?  watcherStatus,TResult Function( String field0)?  status,TResult Function( String field0)?  toast,TResult Function( String field0)?  error,TResult Function( String field0)?  autoPausedChanged,TResult Function( FrbHandoverResult field0)?  handoverStatus,TResult Function( FrbRefreshScope field0)?  refreshNeeded,TResult Function( FrbSearchVerifyProgress field0)?  searchVerifyProgress,TResult Function( BigInt verifyGen,  FrbSearchHit hit)?  searchVerifyHit,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case FrbEvent_StatsChanged() when statsChanged != null:
 return statsChanged(_that.field0);case FrbEvent_ThumbReady() when thumbReady != null:
@@ -160,7 +166,9 @@ return toast(_that.field0);case FrbEvent_Error() when error != null:
 return error(_that.field0);case FrbEvent_AutoPausedChanged() when autoPausedChanged != null:
 return autoPausedChanged(_that.field0);case FrbEvent_HandoverStatus() when handoverStatus != null:
 return handoverStatus(_that.field0);case FrbEvent_RefreshNeeded() when refreshNeeded != null:
-return refreshNeeded(_that.field0);case _:
+return refreshNeeded(_that.field0);case FrbEvent_SearchVerifyProgress() when searchVerifyProgress != null:
+return searchVerifyProgress(_that.field0);case FrbEvent_SearchVerifyHit() when searchVerifyHit != null:
+return searchVerifyHit(_that.verifyGen,_that.hit);case _:
   return orElse();
 
 }
@@ -178,7 +186,7 @@ return refreshNeeded(_that.field0);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( FrbLibraryStats field0)  statsChanged,required TResult Function( PlatformInt64 assetId,  String path)  thumbReady,required TResult Function( FrbScanProgress field0)  scanProgress,required TResult Function( FrbDownloadProgress field0)  downloadProgress,required TResult Function( String field0)  watcherStatus,required TResult Function( String field0)  status,required TResult Function( String field0)  toast,required TResult Function( String field0)  error,required TResult Function( String field0)  autoPausedChanged,required TResult Function( FrbHandoverResult field0)  handoverStatus,required TResult Function( FrbRefreshScope field0)  refreshNeeded,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( FrbLibraryStats field0)  statsChanged,required TResult Function( PlatformInt64 assetId,  String path)  thumbReady,required TResult Function( FrbScanProgress field0)  scanProgress,required TResult Function( FrbDownloadProgress field0)  downloadProgress,required TResult Function( String field0)  watcherStatus,required TResult Function( String field0)  status,required TResult Function( String field0)  toast,required TResult Function( String field0)  error,required TResult Function( String field0)  autoPausedChanged,required TResult Function( FrbHandoverResult field0)  handoverStatus,required TResult Function( FrbRefreshScope field0)  refreshNeeded,required TResult Function( FrbSearchVerifyProgress field0)  searchVerifyProgress,required TResult Function( BigInt verifyGen,  FrbSearchHit hit)  searchVerifyHit,}) {final _that = this;
 switch (_that) {
 case FrbEvent_StatsChanged():
 return statsChanged(_that.field0);case FrbEvent_ThumbReady():
@@ -191,7 +199,9 @@ return toast(_that.field0);case FrbEvent_Error():
 return error(_that.field0);case FrbEvent_AutoPausedChanged():
 return autoPausedChanged(_that.field0);case FrbEvent_HandoverStatus():
 return handoverStatus(_that.field0);case FrbEvent_RefreshNeeded():
-return refreshNeeded(_that.field0);}
+return refreshNeeded(_that.field0);case FrbEvent_SearchVerifyProgress():
+return searchVerifyProgress(_that.field0);case FrbEvent_SearchVerifyHit():
+return searchVerifyHit(_that.verifyGen,_that.hit);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -205,7 +215,7 @@ return refreshNeeded(_that.field0);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( FrbLibraryStats field0)?  statsChanged,TResult? Function( PlatformInt64 assetId,  String path)?  thumbReady,TResult? Function( FrbScanProgress field0)?  scanProgress,TResult? Function( FrbDownloadProgress field0)?  downloadProgress,TResult? Function( String field0)?  watcherStatus,TResult? Function( String field0)?  status,TResult? Function( String field0)?  toast,TResult? Function( String field0)?  error,TResult? Function( String field0)?  autoPausedChanged,TResult? Function( FrbHandoverResult field0)?  handoverStatus,TResult? Function( FrbRefreshScope field0)?  refreshNeeded,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( FrbLibraryStats field0)?  statsChanged,TResult? Function( PlatformInt64 assetId,  String path)?  thumbReady,TResult? Function( FrbScanProgress field0)?  scanProgress,TResult? Function( FrbDownloadProgress field0)?  downloadProgress,TResult? Function( String field0)?  watcherStatus,TResult? Function( String field0)?  status,TResult? Function( String field0)?  toast,TResult? Function( String field0)?  error,TResult? Function( String field0)?  autoPausedChanged,TResult? Function( FrbHandoverResult field0)?  handoverStatus,TResult? Function( FrbRefreshScope field0)?  refreshNeeded,TResult? Function( FrbSearchVerifyProgress field0)?  searchVerifyProgress,TResult? Function( BigInt verifyGen,  FrbSearchHit hit)?  searchVerifyHit,}) {final _that = this;
 switch (_that) {
 case FrbEvent_StatsChanged() when statsChanged != null:
 return statsChanged(_that.field0);case FrbEvent_ThumbReady() when thumbReady != null:
@@ -218,7 +228,9 @@ return toast(_that.field0);case FrbEvent_Error() when error != null:
 return error(_that.field0);case FrbEvent_AutoPausedChanged() when autoPausedChanged != null:
 return autoPausedChanged(_that.field0);case FrbEvent_HandoverStatus() when handoverStatus != null:
 return handoverStatus(_that.field0);case FrbEvent_RefreshNeeded() when refreshNeeded != null:
-return refreshNeeded(_that.field0);case _:
+return refreshNeeded(_that.field0);case FrbEvent_SearchVerifyProgress() when searchVerifyProgress != null:
+return searchVerifyProgress(_that.field0);case FrbEvent_SearchVerifyHit() when searchVerifyHit != null:
+return searchVerifyHit(_that.verifyGen,_that.hit);case _:
   return null;
 
 }
@@ -970,6 +982,144 @@ class _$FrbEvent_RefreshNeededCopyWithImpl<$Res>
   return _then(FrbEvent_RefreshNeeded(
 null == field0 ? _self.field0 : field0 // ignore: cast_nullable_to_non_nullable
 as FrbRefreshScope,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class FrbEvent_SearchVerifyProgress extends FrbEvent {
+  const FrbEvent_SearchVerifyProgress(this.field0): super._();
+  
+
+ final  FrbSearchVerifyProgress field0;
+
+/// Create a copy of FrbEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$FrbEvent_SearchVerifyProgressCopyWith<FrbEvent_SearchVerifyProgress> get copyWith => _$FrbEvent_SearchVerifyProgressCopyWithImpl<FrbEvent_SearchVerifyProgress>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent_SearchVerifyProgress&&(identical(other.field0, field0) || other.field0 == field0));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,field0);
+}
+
+@override
+String toString() {
+    return 'FrbEvent.searchVerifyProgress(field0: $field0)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $FrbEvent_SearchVerifyProgressCopyWith<$Res> implements $FrbEventCopyWith<$Res> {
+  factory $FrbEvent_SearchVerifyProgressCopyWith(FrbEvent_SearchVerifyProgress value, $Res Function(FrbEvent_SearchVerifyProgress) _then) = _$FrbEvent_SearchVerifyProgressCopyWithImpl;
+@useResult
+$Res call({
+ FrbSearchVerifyProgress field0
+});
+
+
+
+
+}
+/// @nodoc
+class _$FrbEvent_SearchVerifyProgressCopyWithImpl<$Res>
+    implements $FrbEvent_SearchVerifyProgressCopyWith<$Res> {
+  _$FrbEvent_SearchVerifyProgressCopyWithImpl(this._self, this._then);
+
+  final FrbEvent_SearchVerifyProgress _self;
+  final $Res Function(FrbEvent_SearchVerifyProgress) _then;
+
+/// Create a copy of FrbEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? field0 = null,}) {
+  return _then(FrbEvent_SearchVerifyProgress(
+null == field0 ? _self.field0 : field0 // ignore: cast_nullable_to_non_nullable
+as FrbSearchVerifyProgress,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class FrbEvent_SearchVerifyHit extends FrbEvent {
+  const FrbEvent_SearchVerifyHit({required this.verifyGen, required this.hit}): super._();
+  
+
+ final  BigInt verifyGen;
+ final  FrbSearchHit hit;
+
+/// Create a copy of FrbEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$FrbEvent_SearchVerifyHitCopyWith<FrbEvent_SearchVerifyHit> get copyWith => _$FrbEvent_SearchVerifyHitCopyWithImpl<FrbEvent_SearchVerifyHit>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is FrbEvent_SearchVerifyHit&&(identical(other.verifyGen, verifyGen) || other.verifyGen == verifyGen)&&(identical(other.hit, hit) || other.hit == hit));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,verifyGen,hit);
+}
+
+@override
+String toString() {
+    return 'FrbEvent.searchVerifyHit(verifyGen: $verifyGen, hit: $hit)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $FrbEvent_SearchVerifyHitCopyWith<$Res> implements $FrbEventCopyWith<$Res> {
+  factory $FrbEvent_SearchVerifyHitCopyWith(FrbEvent_SearchVerifyHit value, $Res Function(FrbEvent_SearchVerifyHit) _then) = _$FrbEvent_SearchVerifyHitCopyWithImpl;
+@useResult
+$Res call({
+ BigInt verifyGen, FrbSearchHit hit
+});
+
+
+
+
+}
+/// @nodoc
+class _$FrbEvent_SearchVerifyHitCopyWithImpl<$Res>
+    implements $FrbEvent_SearchVerifyHitCopyWith<$Res> {
+  _$FrbEvent_SearchVerifyHitCopyWithImpl(this._self, this._then);
+
+  final FrbEvent_SearchVerifyHit _self;
+  final $Res Function(FrbEvent_SearchVerifyHit) _then;
+
+/// Create a copy of FrbEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? verifyGen = null,Object? hit = null,}) {
+  return _then(FrbEvent_SearchVerifyHit(
+verifyGen: null == verifyGen ? _self.verifyGen : verifyGen // ignore: cast_nullable_to_non_nullable
+as BigInt,hit: null == hit ? _self.hit : hit // ignore: cast_nullable_to_non_nullable
+as FrbSearchHit,
   ));
 }
 

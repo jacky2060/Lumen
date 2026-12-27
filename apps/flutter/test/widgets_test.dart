@@ -10,6 +10,7 @@ import 'package:lumen_app/state/lumen_state.dart';
 import 'package:lumen_app/views/duplicates_view.dart';
 import 'package:lumen_app/views/library_view.dart';
 import 'package:lumen_app/views/people_view.dart';
+import 'package:lumen_app/views/search_view.dart';
 import 'package:lumen_app/views/viewer_overlay.dart';
 import 'package:lumen_app/widgets/adaptive_shell.dart';
 import 'package:lumen_app/widgets/animated_gif_view.dart';
@@ -467,6 +468,77 @@ void main() {
       find.text('Generate embeddings in Settings for near-duplicate detection.'),
       findsOneWidget,
     );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('SearchView renders Verify (d1) chip and streaming progress strip', (tester) async {
+    final state = LumenState(platform: PlatformBridge())
+      ..activeTab = LumenTab.search
+      ..activeEngineInstalled = true
+      ..hasActiveEmbeddings = true
+      ..d1ModelInstalled = true
+      ..d1VerifyEnabled = true
+      ..searchQuery = 'yummy food'
+      ..searchHasRun = true
+      ..searchVerifying = true
+      ..searchVerifyDone = 7
+      ..searchVerifyTotal = 40
+      ..searchVerifyMatched = 4;
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<LumenState>.value(
+        value: state,
+        child: const MaterialApp(
+          home: Scaffold(
+            body: SearchView(isCompact: false, bottomClearance: 32),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('Verify (d1)'), findsOneWidget);
+    expect(find.text('Verifying 7/40 • 4 matched'), findsOneWidget);
+    expect(find.widgetWithText(TextButton, 'Stop'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('ViewerOverlay shows match heatmap button only for ColQwen3.5 search hits', (tester) async {
+    final item = _asset(99);
+    final state = LumenState(platform: PlatformBridge())
+      ..activeEngineIndex = 5
+      ..searchQuery = 'yummy food'
+      ..searchHits = [
+        rust.FrbSearchHit(asset: item, semanticScore: 6.5, channels: 'COL'),
+      ]
+      ..viewerOpen = true
+      ..viewerList = [item]
+      ..viewerIndex = 0;
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<LumenState>.value(
+        value: state,
+        child: const MaterialApp(home: ViewerOverlay()),
+      ),
+    );
+    await tester.pump();
+    expect(find.byIcon(Icons.gradient_rounded), findsOneWidget);
+
+    // Ensure main image always uses BoxFit.contain even when width/height are missing.
+    final imgWidget = tester.widget<Image>(find.byType(Image).first);
+    expect(imgWidget.fit, BoxFit.contain);
+
+    // Toggling heatmap on reveals the opacity slider pill.
+    await tester.tap(find.byIcon(Icons.gradient_rounded));
+    await tester.pump();
+    expect(find.byIcon(Icons.opacity_rounded), findsOneWidget);
+    expect(find.text('60%'), findsOneWidget);
+
+    // Switching to non-ColQwen engine hides the heatmap toggle and slider.
+    state.activeEngineIndex = 2;
+    state.notifyListeners();
+    await tester.pump();
+    expect(find.byIcon(Icons.gradient_rounded), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

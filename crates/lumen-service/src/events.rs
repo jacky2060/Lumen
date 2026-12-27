@@ -64,6 +64,24 @@ pub struct SearchResponseDto {
     pub hits: Vec<SearchHitDto>,
     pub search_model_missing: bool,
     pub status_message: String,
+    pub verify_active: bool,
+    pub verify_gen: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchVerifyProgressEvent {
+    pub verify_gen: u64,
+    pub done: u32,
+    pub total: u32,
+    pub matched: u32,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HeatmapDto {
+    pub grid_h: u32,
+    pub grid_w: u32,
+    pub values: Vec<f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -119,9 +137,11 @@ pub struct ModelInfo {
     pub category: String,
     pub revision_tag: String,
     pub size_label: String,
+    pub license: String,
+    pub is_desktop_heavy: bool,
     pub installed: bool,
     pub is_local_only: bool,
-    /// 2=EG2, 3=CLIP, 4=SigLIP2 INT8, -1=non-search model
+    /// 2=EG2, 3=CLIP, 4=SigLIP2 INT8, 5=ColQwen3.5, -1=non-search model
     pub engine_index: i32,
 }
 
@@ -177,6 +197,7 @@ pub struct LibraryStatsDto {
     pub active_engine_installed: bool,
     pub face_model_installed: bool,
     pub ocr_model_installed: bool,
+    pub d1_model_installed: bool,
     pub auto_paused_summary: String,
 }
 
@@ -197,6 +218,9 @@ pub struct AppConfigSnapshot {
     pub eg2_mrl_index: i32,
     pub ep_pref_index: i32,
     pub active_face_model: String,
+    pub d1_verify_enabled: bool,
+    pub d1_threshold: f32,
+    pub d1_max_candidates: u32,
     pub handover_url: String,
     pub handover_secret: String,
     pub handover_hmac: bool,
@@ -240,4 +264,6 @@ pub enum LumenEvent {
     AutoPausedChanged(String),
     HandoverStatus(HandoverResultDto),
     RefreshNeeded(RefreshScope),
+    SearchVerifyProgress(SearchVerifyProgressEvent),
+    SearchVerifyHit { verify_gen: u64, hit: SearchHitDto },
 }

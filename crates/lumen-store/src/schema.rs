@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 fn migrate_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -196,6 +196,23 @@ CREATE TABLE IF NOT EXISTS duplicate_dismissals (
     dismissed_at INTEGER NOT NULL,
     PRIMARY KEY (asset_a, asset_b, kind)
 );
+
+CREATE TABLE IF NOT EXISTS multivector_embeddings (
+    asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    model_id TEXT NOT NULL,
+    revision_tag TEXT NOT NULL,
+    quant_format TEXT NOT NULL,
+    rotation_seed INTEGER NOT NULL,
+    grid_h INTEGER NOT NULL,
+    grid_w INTEGER NOT NULL,
+    n_tokens INTEGER NOT NULL,
+    dim INTEGER NOT NULL,
+    packed_blob BLOB NOT NULL,
+    indexed_at INTEGER NOT NULL,
+    PRIMARY KEY (asset_id, model_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_mv_model_rev ON multivector_embeddings(model_id, revision_tag);
 "#;
 
 pub fn migrate(conn: &Connection) -> Result<()> {
@@ -299,9 +316,50 @@ mod tests {
                 })
                 .collect();
 
-            for h in handles {
+            let h_test = handles;
+            for h in h_test {
                 h.join().unwrap();
             }
         }
+    }
+
+    #[test]
+    fn schema_v1_to_v2_migration_preserves_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("v1.db");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(super::SCHEMA_V1).unwrap();
+            conn.execute(
+                "INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('schema_version', '1')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO assets(path, sha256, kind, mime_type, size_bytes, mtime_ms, indexed_at)
+                 VALUES ('/tmp/a.jpg', 'deadbeef', 'image', 'image/jpeg', 123, 1, 1)",
+                [],
+            )
+            .unwrap();
+        }
+        let store = LumenStore::open(&db_path).unwrap();
+        assert_eq!(store.list_albums().unwrap().len(), 0);
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let ver: i64 = conn
+            .query_row(
+                "SELECT CAST(value AS INTEGER) FROM schema_meta WHERE key = 'schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ver, super::SCHEMA_VERSION);
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM assets", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+        let mv_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM multivector_embeddings", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mv_count, 0);
     }
 }

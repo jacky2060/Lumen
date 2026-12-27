@@ -10,7 +10,7 @@ import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'api.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `service_slot`, `svc`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// Initializes LumenService reusing existing XDG paths on Linux or internal app storage on Android.
 Future<FrbConfigSnapshot> initService({
@@ -80,6 +80,27 @@ Future<FrbSearchResponse> searchHybrid({
   favoritesOnly: favoritesOnly,
   hasTextOnly: hasTextOnly,
   videosOnly: videosOnly,
+);
+
+Future<void> cancelSearchVerify() =>
+    RustLib.instance.api.crateApiCancelSearchVerify();
+
+Future<FrbHeatmap?> getSearchHeatmap({
+  required PlatformInt64 assetId,
+  required String query,
+}) => RustLib.instance.api.crateApiGetSearchHeatmap(
+  assetId: assetId,
+  query: query,
+);
+
+Future<void> setD1Config({
+  required bool enabled,
+  required double threshold,
+  required int maxCandidates,
+}) => RustLib.instance.api.crateApiSetD1Config(
+  enabled: enabled,
+  threshold: threshold,
+  maxCandidates: maxCandidates,
 );
 
 Future<List<FrbPerson>> listPeople() =>
@@ -483,6 +504,9 @@ class FrbConfigSnapshot {
   final int eg2MrlIndex;
   final int epPrefIndex;
   final String activeFaceModel;
+  final bool d1VerifyEnabled;
+  final double d1Threshold;
+  final int d1MaxCandidates;
   final String handoverUrl;
   final String handoverSecret;
   final bool handoverHmac;
@@ -498,6 +522,9 @@ class FrbConfigSnapshot {
     required this.eg2MrlIndex,
     required this.epPrefIndex,
     required this.activeFaceModel,
+    required this.d1VerifyEnabled,
+    required this.d1Threshold,
+    required this.d1MaxCandidates,
     required this.handoverUrl,
     required this.handoverSecret,
     required this.handoverHmac,
@@ -515,6 +542,9 @@ class FrbConfigSnapshot {
       eg2MrlIndex.hashCode ^
       epPrefIndex.hashCode ^
       activeFaceModel.hashCode ^
+      d1VerifyEnabled.hashCode ^
+      d1Threshold.hashCode ^
+      d1MaxCandidates.hashCode ^
       handoverUrl.hashCode ^
       handoverSecret.hashCode ^
       handoverHmac.hashCode ^
@@ -534,6 +564,9 @@ class FrbConfigSnapshot {
           eg2MrlIndex == other.eg2MrlIndex &&
           epPrefIndex == other.epPrefIndex &&
           activeFaceModel == other.activeFaceModel &&
+          d1VerifyEnabled == other.d1VerifyEnabled &&
+          d1Threshold == other.d1Threshold &&
+          d1MaxCandidates == other.d1MaxCandidates &&
           handoverUrl == other.handoverUrl &&
           handoverSecret == other.handoverSecret &&
           handoverHmac == other.handoverHmac &&
@@ -626,6 +659,12 @@ sealed class FrbEvent with _$FrbEvent {
       FrbEvent_HandoverStatus;
   const factory FrbEvent.refreshNeeded(FrbRefreshScope field0) =
       FrbEvent_RefreshNeeded;
+  const factory FrbEvent.searchVerifyProgress(FrbSearchVerifyProgress field0) =
+      FrbEvent_SearchVerifyProgress;
+  const factory FrbEvent.searchVerifyHit({
+    required BigInt verifyGen,
+    required FrbSearchHit hit,
+  }) = FrbEvent_SearchVerifyHit;
 }
 
 class FrbHandoverResult {
@@ -652,6 +691,30 @@ class FrbHandoverResult {
           kind == other.kind;
 }
 
+class FrbHeatmap {
+  final int gridH;
+  final int gridW;
+  final Float32List values;
+
+  const FrbHeatmap({
+    required this.gridH,
+    required this.gridW,
+    required this.values,
+  });
+
+  @override
+  int get hashCode => gridH.hashCode ^ gridW.hashCode ^ values.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FrbHeatmap &&
+          runtimeType == other.runtimeType &&
+          gridH == other.gridH &&
+          gridW == other.gridW &&
+          values == other.values;
+}
+
 class FrbLibraryStats {
   final BigInt totalAssets;
   final BigInt favorites;
@@ -669,6 +732,7 @@ class FrbLibraryStats {
   final bool activeEngineInstalled;
   final bool faceModelInstalled;
   final bool ocrModelInstalled;
+  final bool d1ModelInstalled;
   final String autoPausedSummary;
 
   const FrbLibraryStats({
@@ -688,6 +752,7 @@ class FrbLibraryStats {
     required this.activeEngineInstalled,
     required this.faceModelInstalled,
     required this.ocrModelInstalled,
+    required this.d1ModelInstalled,
     required this.autoPausedSummary,
   });
 
@@ -709,6 +774,7 @@ class FrbLibraryStats {
       activeEngineInstalled.hashCode ^
       faceModelInstalled.hashCode ^
       ocrModelInstalled.hashCode ^
+      d1ModelInstalled.hashCode ^
       autoPausedSummary.hashCode;
 
   @override
@@ -732,6 +798,7 @@ class FrbLibraryStats {
           activeEngineInstalled == other.activeEngineInstalled &&
           faceModelInstalled == other.faceModelInstalled &&
           ocrModelInstalled == other.ocrModelInstalled &&
+          d1ModelInstalled == other.d1ModelInstalled &&
           autoPausedSummary == other.autoPausedSummary;
 }
 
@@ -793,6 +860,8 @@ class FrbModelInfo {
   final String category;
   final String revisionTag;
   final String sizeLabel;
+  final String license;
+  final bool isDesktopHeavy;
   final bool installed;
   final bool isLocalOnly;
   final int engineIndex;
@@ -804,6 +873,8 @@ class FrbModelInfo {
     required this.category,
     required this.revisionTag,
     required this.sizeLabel,
+    required this.license,
+    required this.isDesktopHeavy,
     required this.installed,
     required this.isLocalOnly,
     required this.engineIndex,
@@ -817,6 +888,8 @@ class FrbModelInfo {
       category.hashCode ^
       revisionTag.hashCode ^
       sizeLabel.hashCode ^
+      license.hashCode ^
+      isDesktopHeavy.hashCode ^
       installed.hashCode ^
       isLocalOnly.hashCode ^
       engineIndex.hashCode;
@@ -832,6 +905,8 @@ class FrbModelInfo {
           category == other.category &&
           revisionTag == other.revisionTag &&
           sizeLabel == other.sizeLabel &&
+          license == other.license &&
+          isDesktopHeavy == other.isDesktopHeavy &&
           installed == other.installed &&
           isLocalOnly == other.isLocalOnly &&
           engineIndex == other.engineIndex;
@@ -980,16 +1055,24 @@ class FrbSearchResponse {
   final List<FrbSearchHit> hits;
   final bool searchModelMissing;
   final String statusMessage;
+  final bool verifyActive;
+  final BigInt verifyGen;
 
   const FrbSearchResponse({
     required this.hits,
     required this.searchModelMissing,
     required this.statusMessage,
+    required this.verifyActive,
+    required this.verifyGen,
   });
 
   @override
   int get hashCode =>
-      hits.hashCode ^ searchModelMissing.hashCode ^ statusMessage.hashCode;
+      hits.hashCode ^
+      searchModelMissing.hashCode ^
+      statusMessage.hashCode ^
+      verifyActive.hashCode ^
+      verifyGen.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -998,7 +1081,44 @@ class FrbSearchResponse {
           runtimeType == other.runtimeType &&
           hits == other.hits &&
           searchModelMissing == other.searchModelMissing &&
-          statusMessage == other.statusMessage;
+          statusMessage == other.statusMessage &&
+          verifyActive == other.verifyActive &&
+          verifyGen == other.verifyGen;
+}
+
+class FrbSearchVerifyProgress {
+  final BigInt verifyGen;
+  final int done;
+  final int total;
+  final int matched;
+  final bool active;
+
+  const FrbSearchVerifyProgress({
+    required this.verifyGen,
+    required this.done,
+    required this.total,
+    required this.matched,
+    required this.active,
+  });
+
+  @override
+  int get hashCode =>
+      verifyGen.hashCode ^
+      done.hashCode ^
+      total.hashCode ^
+      matched.hashCode ^
+      active.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FrbSearchVerifyProgress &&
+          runtimeType == other.runtimeType &&
+          verifyGen == other.verifyGen &&
+          done == other.done &&
+          total == other.total &&
+          matched == other.matched &&
+          active == other.active;
 }
 
 class FrbThumbRequest {

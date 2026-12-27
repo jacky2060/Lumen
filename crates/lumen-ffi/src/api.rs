@@ -2,11 +2,10 @@ use crate::frb_generated::StreamSink;
 use lumen_core::{LumenConfig, LumenPaths};
 use lumen_service::{
     AlbumSummary, AppConfigSnapshot, AssetSummary, AutoScanSettingsDto, BarcodeInfo,
-    CategorySummary, DownloadProgressEvent, DuplicateEntry, HandoverResultDto, LibraryStatsDto,
-    LumenEvent, LumenService, MediaStoreEntry, ModelInfo, PersonMergeSuggestionDto, PersonSummary,
-    PipelineKind,
-    RefreshScope, ScanProgressEvent, SearchHitDto, SearchResponseDto, ThumbRequestDto,
-    ViewerDetail,
+    CategorySummary, DownloadProgressEvent, DuplicateEntry, HandoverResultDto, HeatmapDto,
+    LibraryStatsDto, LumenEvent, LumenService, MediaStoreEntry, ModelInfo,
+    PersonMergeSuggestionDto, PersonSummary, PipelineKind, RefreshScope, ScanProgressEvent,
+    SearchHitDto, SearchResponseDto, SearchVerifyProgressEvent, ThumbRequestDto, ViewerDetail,
 };
 use parking_lot::Mutex;
 use std::path::PathBuf;
@@ -90,6 +89,24 @@ pub struct FrbSearchResponse {
     pub hits: Vec<FrbSearchHit>,
     pub search_model_missing: bool,
     pub status_message: String,
+    pub verify_active: bool,
+    pub verify_gen: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct FrbSearchVerifyProgress {
+    pub verify_gen: u64,
+    pub done: u32,
+    pub total: u32,
+    pub matched: u32,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct FrbHeatmap {
+    pub grid_h: u32,
+    pub grid_w: u32,
+    pub values: Vec<f32>,
 }
 
 #[derive(Debug, Clone)]
@@ -145,6 +162,8 @@ pub struct FrbModelInfo {
     pub category: String,
     pub revision_tag: String,
     pub size_label: String,
+    pub license: String,
+    pub is_desktop_heavy: bool,
     pub installed: bool,
     pub is_local_only: bool,
     pub engine_index: i32,
@@ -201,6 +220,7 @@ pub struct FrbLibraryStats {
     pub active_engine_installed: bool,
     pub face_model_installed: bool,
     pub ocr_model_installed: bool,
+    pub d1_model_installed: bool,
     pub auto_paused_summary: String,
 }
 
@@ -221,6 +241,9 @@ pub struct FrbConfigSnapshot {
     pub eg2_mrl_index: i32,
     pub ep_pref_index: i32,
     pub active_face_model: String,
+    pub d1_verify_enabled: bool,
+    pub d1_threshold: f32,
+    pub d1_max_candidates: u32,
     pub handover_url: String,
     pub handover_secret: String,
     pub handover_hmac: bool,
@@ -263,6 +286,8 @@ pub enum FrbEvent {
     AutoPausedChanged(String),
     HandoverStatus(FrbHandoverResult),
     RefreshNeeded(FrbRefreshScope),
+    SearchVerifyProgress(FrbSearchVerifyProgress),
+    SearchVerifyHit { verify_gen: u64, hit: FrbSearchHit },
 }
 
 // ---------- Conversions ----------
@@ -307,6 +332,30 @@ impl From<SearchResponseDto> for FrbSearchResponse {
             hits: r.hits.into_iter().map(Into::into).collect(),
             search_model_missing: r.search_model_missing,
             status_message: r.status_message,
+            verify_active: r.verify_active,
+            verify_gen: r.verify_gen,
+        }
+    }
+}
+
+impl From<SearchVerifyProgressEvent> for FrbSearchVerifyProgress {
+    fn from(e: SearchVerifyProgressEvent) -> Self {
+        Self {
+            verify_gen: e.verify_gen,
+            done: e.done,
+            total: e.total,
+            matched: e.matched,
+            active: e.active,
+        }
+    }
+}
+
+impl From<HeatmapDto> for FrbHeatmap {
+    fn from(h: HeatmapDto) -> Self {
+        Self {
+            grid_h: h.grid_h,
+            grid_w: h.grid_w,
+            values: h.values,
         }
     }
 }
@@ -380,6 +429,8 @@ impl From<ModelInfo> for FrbModelInfo {
             category: m.category,
             revision_tag: m.revision_tag,
             size_label: m.size_label,
+            license: m.license,
+            is_desktop_heavy: m.is_desktop_heavy,
             installed: m.installed,
             is_local_only: m.is_local_only,
             engine_index: m.engine_index,
@@ -451,6 +502,7 @@ impl From<LibraryStatsDto> for FrbLibraryStats {
             active_engine_installed: s.active_engine_installed,
             face_model_installed: s.face_model_installed,
             ocr_model_installed: s.ocr_model_installed,
+            d1_model_installed: s.d1_model_installed,
             auto_paused_summary: s.auto_paused_summary,
         }
     }
@@ -475,6 +527,9 @@ impl From<AppConfigSnapshot> for FrbConfigSnapshot {
             eg2_mrl_index: c.eg2_mrl_index,
             ep_pref_index: c.ep_pref_index,
             active_face_model: c.active_face_model,
+            d1_verify_enabled: c.d1_verify_enabled,
+            d1_threshold: c.d1_threshold,
+            d1_max_candidates: c.d1_max_candidates,
             handover_url: c.handover_url,
             handover_secret: c.handover_secret,
             handover_hmac: c.handover_hmac,
@@ -520,6 +575,11 @@ impl From<LumenEvent> for FrbEvent {
             LumenEvent::AutoPausedChanged(s) => Self::AutoPausedChanged(s),
             LumenEvent::HandoverStatus(h) => Self::HandoverStatus(h.into()),
             LumenEvent::RefreshNeeded(r) => Self::RefreshNeeded(r.into()),
+            LumenEvent::SearchVerifyProgress(p) => Self::SearchVerifyProgress(p.into()),
+            LumenEvent::SearchVerifyHit { verify_gen, hit } => Self::SearchVerifyHit {
+                verify_gen,
+                hit: hit.into(),
+            },
         }
     }
 }
@@ -666,6 +726,21 @@ pub fn search_hybrid(
     Ok(svc()?
         .search_hybrid(&query, favorites_only, has_text_only, videos_only)?
         .into())
+}
+
+pub fn cancel_search_verify() -> Result<(), String> {
+    svc()?.cancel_search_verify();
+    Ok(())
+}
+
+pub fn get_search_heatmap(asset_id: i64, query: String) -> Result<Option<FrbHeatmap>, String> {
+    Ok(svc()?
+        .get_search_heatmap(asset_id, &query)?
+        .map(Into::into))
+}
+
+pub fn set_d1_config(enabled: bool, threshold: f32, max_candidates: u32) -> Result<(), String> {
+    svc()?.set_d1_config(enabled, threshold, max_candidates)
 }
 
 pub fn list_people() -> Result<Vec<FrbPerson>, String> {

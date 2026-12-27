@@ -16,11 +16,15 @@ use lumen_indexer::{
     CategoryAnchors, HandoverClient, SmartScanDag,
 };
 use lumen_media::{decode_image, scan_barcodes};
+use lumen_ml_api::{MultiVectorEmbeddingEngine, RgbFrame, SearchVerifier};
 use lumen_ml_ort::{
     default_near_duplicate_threshold, engine_descriptor, engine_group_id, open_embedding_engine,
-    ModelManager,
+    ColQwen35Engine, D1Verifier, ModelManager,
 };
-use lumen_store::{AssetUpsert, LumenStore, MergeUndoSnapshot, SearchFilters};
+use lumen_store::{
+    compute_patch_heatmap, rotation_matrix_320, AssetUpsert, LumenStore, MergeUndoSnapshot,
+    SearchFilters,
+};
 use parking_lot::Mutex;
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -85,6 +89,10 @@ pub struct LumenService {
     pub scan_cancel: Mutex<Arc<AtomicBool>>,
     pub watcher_stop: Mutex<Option<Arc<AtomicBool>>>,
     pub search_gen: GenerationGate,
+    pub search_verify_gen: GenerationGate,
+    pub search_verify_cancel: Mutex<Arc<AtomicBool>>,
+    d1_verifier: Mutex<Option<Arc<D1Verifier>>>,
+    colqwen_query_engine: Mutex<Option<Arc<ColQwen35Engine>>>,
     pub thumb_loader: Arc<DiskThumbLoader>,
     pending_album_covers: Mutex<HashSet<i64>>,
     pending_category_covers: Mutex<HashSet<i64>>,
@@ -193,6 +201,10 @@ impl LumenService {
             scan_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             watcher_stop: Mutex::new(None),
             search_gen: GenerationGate::default(),
+            search_verify_gen: GenerationGate::default(),
+            search_verify_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
+            d1_verifier: Mutex::new(None),
+            colqwen_query_engine: Mutex::new(None),
             thumb_loader: loader,
             pending_album_covers: Mutex::new(HashSet::new()),
             pending_category_covers: Mutex::new(HashSet::new()),
@@ -226,6 +238,9 @@ impl LumenService {
             eg2_mrl_index: mrl_to_idx(cfg.eg2_mrl_dim),
             ep_pref_index: ep_to_idx(cfg.default_execution_provider),
             active_face_model: cfg.active_face_model.clone(),
+            d1_verify_enabled: cfg.d1_verify_enabled,
+            d1_threshold: cfg.d1_threshold,
+            d1_max_candidates: cfg.d1_max_candidates as u32,
             handover_url: cfg.handover.server_url.clone(),
             handover_secret: cfg.handover.access_secret.clone(),
             handover_hmac: cfg.handover.auth_mode == HandoverAuthMode::Hmac,
@@ -257,6 +272,19 @@ impl LumenService {
             stop.store(true, Ordering::Relaxed);
         }
         self.scan_cancel.lock().store(true, Ordering::Relaxed);
+        self.search_verify_cancel.lock().store(true, Ordering::Relaxed);
+    }
+
+    pub fn cancel_search_verify(&self) {
+        let verify_gen = self.search_verify_gen.next();
+        self.search_verify_cancel.lock().store(true, Ordering::Relaxed);
+        self.emit(LumenEvent::SearchVerifyProgress(SearchVerifyProgressEvent {
+            verify_gen,
+            done: 0,
+            total: 0,
+            matched: 0,
+            active: false,
+        }));
     }
 
     pub fn cancel_scan(&self) {
@@ -312,10 +340,17 @@ impl LumenService {
         let cfg = self.config.lock().clone();
         let active_desc = engine_descriptor(cfg.active_search_engine, "cpu");
         let active_group = engine_group_id(cfg.active_search_engine);
-        let (embedded_cnt, total_embeddable) = store
-            .embedding_coverage(&active_desc.id.0, &active_desc.revision_tag.0)
-            .unwrap_or((0, stats.total_assets));
-        let (active_installed, face_tier, ocr_installed, ocr_rev) =
+        let (embedded_cnt, total_embeddable) =
+            if cfg.active_search_engine == lumen_core::SearchEngineKind::ColQwen35 {
+                store
+                    .multivector_coverage(&active_desc.id.0, &active_desc.revision_tag.0)
+                    .unwrap_or((0, stats.total_assets))
+            } else {
+                store
+                    .embedding_coverage(&active_desc.id.0, &active_desc.revision_tag.0)
+                    .unwrap_or((0, stats.total_assets))
+            };
+        let (active_installed, face_tier, ocr_installed, ocr_rev, d1_installed) =
             ModelManager::new(self.models_dir.clone())
                 .ok()
                 .map(|mgr| {
@@ -330,9 +365,10 @@ impl LumenService {
                         scan::resolve_face_tier(&mgr, &cfg.active_face_model),
                         ocr_ready,
                         ocr_rev,
+                        mgr.is_group_ready("d1-2b-verifier"),
                     )
                 })
-                .unwrap_or((false, None, false, "ocr-core-v1".into()));
+                .unwrap_or((false, None, false, "ocr-core-v1".into(), false));
         let face_installed = face_tier.is_some();
         let (face_done, face_total) = match face_tier {
             Some(t) => store
@@ -368,6 +404,7 @@ impl LumenService {
             active_engine_installed: active_installed,
             face_model_installed: face_installed,
             ocr_model_installed: ocr_installed,
+            d1_model_installed: d1_installed,
             auto_paused_summary: format_paused_summary(&cfg.auto_scan),
         })
     }
@@ -604,12 +641,13 @@ impl LumenService {
     }
 
     pub fn search_hybrid(
-        &self,
+        self: &Arc<Self>,
         query: &str,
         favorites_only: bool,
         has_text_only: bool,
         videos_only: bool,
     ) -> Result<SearchResponseDto, String> {
+        self.cancel_search_verify();
         let token = self.search_gen.next();
         let q_str = query.trim();
         let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
@@ -644,6 +682,8 @@ impl LumenService {
                 hits,
                 search_model_missing: false,
                 status_message: format!("Found {count} result(s)"),
+                verify_active: false,
+                verify_gen: 0,
             });
         }
 
@@ -651,70 +691,259 @@ impl LumenService {
         let mgr = ModelManager::new(self.models_dir.clone()).map_err(|e| e.to_string())?;
         let active_group = engine_group_id(cfg.active_search_engine);
         let search_model_missing = !mgr.is_group_ready(active_group);
-        let eng = open_embedding_engine(
-            &mgr,
-            cfg.active_search_engine,
-            cfg.default_execution_provider,
-            &cfg.model_ep_overrides,
-            false,
-        )
-        .ok();
+        let d1_ready = mgr.is_group_ready("d1-2b-verifier");
 
-        let (idx_opt, qv_opt) = if let Some(ref e) = eng {
-            let d = e.descriptor();
-            let mrl = if d.supports_mrl {
-                Some(cfg.eg2_mrl_dim.as_usize())
+        let hits: Vec<SearchHitDto> =
+            if cfg.active_search_engine == lumen_core::SearchEngineKind::ColQwen35
+                && !search_model_missing
+            {
+                let engine = self.get_or_load_colqwen_query(&mgr)?;
+                let desc = engine.descriptor();
+                let mv_idx = store
+                    .load_multivector_index(&desc.id.0, &desc.revision_tag.0)
+                    .map_err(|e| e.to_string())?;
+                let (_, q_tokens) = engine.embed_query_tokens(q_str).map_err(|e| e.to_string())?;
+                let sem_hits = mv_idx.score_maxsim(&q_tokens, 100, rotation_matrix_320());
+                // Also fold in OCR/metadata FTS5 matches via RRF-style union
+                let fts_hits = store
+                    .hybrid_search_rrf(q_str, None, None, f32::NEG_INFINITY, &filters, 100)
+                    .unwrap_or_default();
+                let mut seen = HashSet::new();
+                let mut out = Vec::new();
+                for sh in sem_hits {
+                    if let Some(asset) = store.get_asset(sh.asset_id).ok().flatten() {
+                        if filters.favorites_only && !asset.is_favorite {
+                            continue;
+                        }
+                        if let Some(k) = filters.kind {
+                            if asset.kind != k {
+                                continue;
+                            }
+                        }
+                        let has_ocr = store.has_ocr_text(asset.id).unwrap_or(false);
+                        if filters.has_text_only && !has_ocr {
+                            continue;
+                        }
+                        seen.insert(asset.id.0);
+                        out.push(SearchHitDto {
+                            asset: self.asset_to_summary(&asset),
+                            semantic_score: Some(sh.score),
+                            channels: "COL".into(),
+                        });
+                    }
+                }
+                for fh in fts_hits {
+                    if seen.insert(fh.asset.id.0) {
+                        let mut tags = Vec::new();
+                        if fh.ocr_match {
+                            tags.push("OCR");
+                        }
+                        if fh.metadata_match {
+                            tags.push("META");
+                        }
+                        out.push(SearchHitDto {
+                            asset: self.asset_to_summary(&fh.asset),
+                            semantic_score: None,
+                            channels: tags.join(" "),
+                        });
+                    }
+                }
+                out
             } else {
-                None
+                let eng = open_embedding_engine(
+                    &mgr,
+                    cfg.active_search_engine,
+                    cfg.default_execution_provider,
+                    &cfg.model_ep_overrides,
+                    false,
+                )
+                .ok();
+
+                let (idx_opt, qv_opt) = if let Some(ref e) = eng {
+                    let d = e.descriptor();
+                    let mrl = if d.supports_mrl {
+                        Some(cfg.eg2_mrl_dim.as_usize())
+                    } else {
+                        None
+                    };
+                    let idx = store
+                        .load_vector_index(&d.id.0, &d.revision_tag.0, mrl)
+                        .map_err(|err| err.to_string())?;
+                    let qv = e.embed_text(q_str).map_err(|err| err.to_string())?;
+                    (Some(idx), Some(qv))
+                } else {
+                    (None, None)
+                };
+
+                if !self.search_gen.is_current(token) {
+                    return Ok(SearchResponseDto {
+                        hits: Vec::new(),
+                        search_model_missing,
+                        status_message: String::new(),
+                        verify_active: false,
+                        verify_gen: 0,
+                    });
+                }
+
+                let raw = store
+                    .hybrid_search_rrf(
+                        q_str,
+                        idx_opt.as_ref(),
+                        qv_opt.as_deref(),
+                        f32::NEG_INFINITY,
+                        &filters,
+                        100,
+                    )
+                    .map_err(|e| e.to_string())?;
+
+                raw.into_iter()
+                    .map(|h| {
+                        let mut tags = Vec::new();
+                        if h.semantic_score.is_some() {
+                            tags.push("SEM");
+                        }
+                        if h.ocr_match {
+                            tags.push("OCR");
+                        }
+                        if h.metadata_match {
+                            tags.push("META");
+                        }
+                        SearchHitDto {
+                            asset: self.asset_to_summary(&h.asset),
+                            semantic_score: h.semantic_score,
+                            channels: tags.join(" "),
+                        }
+                    })
+                    .collect()
             };
-            let idx = store
-                .load_vector_index(&d.id.0, &d.revision_tag.0, mrl)
-                .map_err(|err| err.to_string())?;
-            let qv = e.embed_text(q_str).map_err(|err| err.to_string())?;
-            (Some(idx), Some(qv))
-        } else {
-            (None, None)
-        };
 
         if !self.search_gen.is_current(token) {
             return Ok(SearchResponseDto {
                 hits: Vec::new(),
                 search_model_missing,
                 status_message: String::new(),
+                verify_active: false,
+                verify_gen: 0,
             });
         }
 
-        let raw = store
-            .hybrid_search_rrf(
-                q_str,
-                idx_opt.as_ref(),
-                qv_opt.as_deref(),
-                f32::NEG_INFINITY,
-                &filters,
-                100,
-            )
-            .map_err(|e| e.to_string())?;
+        // Optional Stage-2 streaming verification via LiquidAI/d1-2B-ONNX.
+        // Accepted hits stream in Stage-1 order (zero grid jumping, no re-sort).
+        if cfg.d1_verify_enabled && d1_ready && !hits.is_empty() {
+            let max_cand = cfg.d1_max_candidates.clamp(1, 200);
+            let candidates: Vec<SearchHitDto> = hits.iter().take(max_cand).cloned().collect();
+            let total = candidates.len() as u32;
+            let threshold = cfg.d1_threshold;
+            let query_owned = q_str.to_string();
+            let v_gen = self.search_verify_gen.next();
+            let cancel = Arc::new(AtomicBool::new(false));
+            *self.search_verify_cancel.lock() = cancel.clone();
 
-        let hits: Vec<SearchHitDto> = raw
-            .into_iter()
-            .map(|h| {
-                let mut tags = Vec::new();
-                if h.semantic_score.is_some() {
-                    tags.push("SEM");
-                }
-                if h.ocr_match {
-                    tags.push("OCR");
-                }
-                if h.metadata_match {
-                    tags.push("META");
-                }
-                SearchHitDto {
-                    asset: self.asset_to_summary(&h.asset),
-                    semantic_score: h.semantic_score,
-                    channels: tags.join(" "),
-                }
-            })
-            .collect();
+            self.emit(LumenEvent::SearchVerifyProgress(SearchVerifyProgressEvent {
+                verify_gen: v_gen,
+                done: 0,
+                total,
+                matched: 0,
+                active: true,
+            }));
+
+            let svc = self.clone();
+            let fallback_hits = hits;
+            thread::Builder::new()
+                .name("lumen-d1-verify".into())
+                .spawn(move || {
+                    let verifier = match svc.get_or_load_d1_verifier() {
+                        Ok(v) => v,
+                        Err(err) => {
+                            svc.emit(LumenEvent::Toast(format!(
+                                "d1 verifier unavailable ({err}); showing Stage-1 results"
+                            )));
+                            if !cancel.load(Ordering::Acquire) && svc.search_verify_gen.is_current(v_gen) {
+                                for h in fallback_hits {
+                                    svc.emit(LumenEvent::SearchVerifyHit { verify_gen: v_gen, hit: h });
+                                }
+                            }
+                            svc.emit(LumenEvent::SearchVerifyProgress(SearchVerifyProgressEvent {
+                                verify_gen: v_gen,
+                                done: 0,
+                                total,
+                                matched: 0,
+                                active: false,
+                            }));
+                            return;
+                        }
+                    };
+
+                    let mut matched = 0u32;
+                    let mut done = 0u32;
+                    for mut hit in candidates {
+                        if cancel.load(Ordering::Acquire) || !svc.search_verify_gen.is_current(v_gen)
+                        {
+                            break;
+                        }
+                        let rgb_opt = load_rgb_for_d1(&hit.asset);
+                        if let Some(rgb) = rgb_opt {
+                            match verifier.verify_candidate(
+                                &rgb,
+                                &query_owned,
+                                Some((hit.asset.id, hit.asset.mtime_ms)),
+                            ) {
+                                Ok(vs) => {
+                                    if vs.score >= threshold
+                                        && !cancel.load(Ordering::Acquire)
+                                        && svc.search_verify_gen.is_current(v_gen)
+                                    {
+                                        matched += 1;
+                                        hit.semantic_score = Some(vs.score);
+                                        hit.channels = if hit.channels.is_empty() {
+                                            "D1".into()
+                                        } else {
+                                            format!("{} D1", hit.channels)
+                                        };
+                                        svc.emit(LumenEvent::SearchVerifyHit {
+                                            verify_gen: v_gen,
+                                            hit,
+                                        });
+                                    }
+                                }
+                                Err(err) => {
+                                    tracing::warn!(asset = hit.asset.id, error = %err, "d1 verify candidate failed");
+                                }
+                            }
+                        }
+                        done += 1;
+                        if svc.search_verify_gen.is_current(v_gen) {
+                            svc.emit(LumenEvent::SearchVerifyProgress(SearchVerifyProgressEvent {
+                                verify_gen: v_gen,
+                                done,
+                                total,
+                                matched,
+                                active: true,
+                            }));
+                        }
+                    }
+
+                    if svc.search_verify_gen.is_current(v_gen) {
+                        svc.emit(LumenEvent::SearchVerifyProgress(SearchVerifyProgressEvent {
+                            verify_gen: v_gen,
+                            done,
+                            total,
+                            matched,
+                            active: false,
+                        }));
+                    }
+                })
+                .ok();
+
+            return Ok(SearchResponseDto {
+                hits: Vec::new(),
+                search_model_missing,
+                status_message: format!("Verifying top {total} results with d1…"),
+                verify_active: true,
+                verify_gen: v_gen,
+            });
+        }
+
         let count = hits.len();
         let msg = if search_model_missing {
             format!("Found {count} filename/OCR result(s) — download a Smart Search model for semantic search")
@@ -725,7 +954,73 @@ impl LumenService {
             hits,
             search_model_missing,
             status_message: msg,
+            verify_active: false,
+            verify_gen: 0,
         })
+    }
+
+    fn get_or_load_d1_verifier(&self) -> Result<Arc<D1Verifier>, String> {
+        {
+            if let Some(v) = self.d1_verifier.lock().as_ref() {
+                return Ok(v.clone());
+            }
+        }
+        let cfg = self.config.lock().clone();
+        let mgr = ModelManager::new(self.models_dir.clone()).map_err(|e| e.to_string())?;
+        let ep = lumen_ml_api::resolve_ep(
+            "d1-2b-verifier",
+            cfg.default_execution_provider,
+            &cfg.model_ep_overrides,
+        );
+        let v = Arc::new(D1Verifier::load_from_models(&mgr, ep).map_err(|e| e.to_string())?);
+        *self.d1_verifier.lock() = Some(v.clone());
+        Ok(v)
+    }
+
+    fn get_or_load_colqwen_query(&self, mgr: &ModelManager) -> Result<Arc<ColQwen35Engine>, String> {
+        {
+            if let Some(e) = self.colqwen_query_engine.lock().as_ref() {
+                return Ok(e.clone());
+            }
+        }
+        let e = Arc::new(
+            ColQwen35Engine::load_from_models(
+                mgr,
+                lumen_core::ExecutionPreference::CpuOnly,
+                false,
+            )
+            .map_err(|err| err.to_string())?,
+        );
+        *self.colqwen_query_engine.lock() = Some(e.clone());
+        Ok(e)
+    }
+
+    pub fn get_search_heatmap(&self, asset_id: i64, query: &str) -> Result<Option<HeatmapDto>, String> {
+        let q_str = query.trim();
+        if q_str.is_empty() {
+            return Ok(None);
+        }
+        let mgr = ModelManager::new(self.models_dir.clone()).map_err(|e| e.to_string())?;
+        if !mgr.is_group_ready("colqwen3.5-4.5b-v3") {
+            return Ok(None);
+        }
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        let desc = engine_descriptor(lumen_core::SearchEngineKind::ColQwen35, "cpu");
+        let Some(entry) = store
+            .load_multivector_entry(asset_id, &desc.id.0, &desc.revision_tag.0)
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(None);
+        };
+        let engine = self.get_or_load_colqwen_query(&mgr)?;
+        let (_, q_tokens) = engine.embed_query_tokens(q_str).map_err(|e| e.to_string())?;
+        Ok(
+            compute_patch_heatmap(&entry, &q_tokens, rotation_matrix_320()).map(|h| HeatmapDto {
+                grid_h: h.grid_h,
+                grid_w: h.grid_w,
+                values: h.values,
+            }),
+        )
     }
 
     pub fn list_people(&self) -> Result<Vec<PersonSummary>, String> {
@@ -1288,8 +1583,13 @@ impl LumenService {
                     "embeddinggemma-2" => 2,
                     "clip-vit-b32" => 3,
                     "siglip2-naflex-base-int8" => 4,
+                    "colqwen3.5-4.5b-v3" => 5,
                     _ => -1,
                 };
+                let is_desktop_heavy = matches!(
+                    g.id.as_str(),
+                    "colqwen3.5-4.5b-v3" | "d1-2b-verifier"
+                );
                 let total_bytes: u64 = g.artifacts.iter().filter_map(|a| a.size_bytes).sum();
                 let size_label = if total_bytes > 0 {
                     format_bytes(total_bytes)
@@ -1303,6 +1603,8 @@ impl LumenService {
                     category: g.category.clone(),
                     revision_tag: g.revision_tag.clone(),
                     size_label,
+                    license: g.license.clone(),
+                    is_desktop_heavy,
                     installed: mgr.is_group_ready(&g.id),
                     is_local_only: g.artifacts.iter().all(|a| a.url.is_none()),
                     engine_index,
@@ -1414,6 +1716,13 @@ impl LumenService {
         if self.download_running.load(Ordering::Acquire) || self.scan_running.load(Ordering::Acquire)
         {
             return Err("Wait for active download or scan to finish before removing a model.".into());
+        }
+        if group_id == "d1-2b-verifier" {
+            self.cancel_search_verify();
+            *self.d1_verifier.lock() = None;
+        }
+        if group_id == "colqwen3.5-4.5b-v3" {
+            *self.colqwen_query_engine.lock() = None;
         }
         let mgr = ModelManager::new(self.models_dir.clone()).map_err(|e| e.to_string())?;
         mgr.remove_group(group_id).map_err(|e| e.to_string())?;
@@ -1532,6 +1841,25 @@ impl LumenService {
         Ok(())
     }
 
+    pub fn set_d1_config(
+        &self,
+        enabled: bool,
+        threshold: f32,
+        max_candidates: u32,
+    ) -> Result<(), String> {
+        let mut cfg = self.config.lock();
+        cfg.d1_verify_enabled = enabled;
+        cfg.d1_threshold = threshold.clamp(0.05, 0.95);
+        cfg.d1_max_candidates = max_candidates.clamp(5, 200) as usize;
+        cfg.save(&self.config_path).map_err(|e| e.to_string())?;
+        drop(cfg);
+        if !enabled {
+            self.cancel_search_verify();
+        }
+        self.emit_stats();
+        Ok(())
+    }
+
     pub fn set_face_model(&self, model_id: &str) -> Result<(), String> {
         let id = model_id.trim();
         if id.is_empty() {
@@ -1619,6 +1947,30 @@ impl LumenService {
             svc.emit(LumenEvent::HandoverStatus(dto));
         });
     }
+}
+
+fn load_rgb_for_d1(asset: &AssetSummary) -> Option<RgbFrame> {
+    // Prefer cached thumbnail (~512px max edge, already EXIF-oriented, works for videos too).
+    if !asset.thumb_path.is_empty() {
+        let tp = Path::new(&asset.thumb_path);
+        if tp.is_file() {
+            if let Ok(img) = image::open(tp) {
+                let rgb = img.to_rgb8();
+                let (w, h) = rgb.dimensions();
+                if let Ok(f) = RgbFrame::new(w, h, rgb.into_raw()) {
+                    return Some(f);
+                }
+            }
+        }
+    }
+    if asset.kind_is_video {
+        return None;
+    }
+    let dec = decode_image(Path::new(&asset.path), asset.orientation).ok()?;
+    let resized = dec.into_thumbnail(512);
+    let rgb = resized.to_rgb8();
+    let (w, h) = rgb.dimensions();
+    RgbFrame::new(w, h, rgb.into_raw()).ok()
 }
 
 #[cfg(test)]

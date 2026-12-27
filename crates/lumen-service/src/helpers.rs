@@ -305,6 +305,7 @@ pub fn engine_to_idx(k: SearchEngineKind) -> i32 {
         SearchEngineKind::EmbeddingGemma2 => 2,
         SearchEngineKind::ClipVitB32 => 3,
         SearchEngineKind::Siglip2NaflexBaseInt8 => 4,
+        SearchEngineKind::ColQwen35 => 5,
     }
 }
 
@@ -312,6 +313,7 @@ pub fn idx_to_engine(i: i32) -> SearchEngineKind {
     match i {
         3 => SearchEngineKind::ClipVitB32,
         4 => SearchEngineKind::Siglip2NaflexBaseInt8,
+        5 => SearchEngineKind::ColQwen35,
         _ => SearchEngineKind::EmbeddingGemma2,
     }
 }

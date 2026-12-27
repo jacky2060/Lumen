@@ -51,10 +51,13 @@ class LumenState extends ChangeNotifier {
 
   // Config & Stats
   int themeMode = 0; // 0=System, 1=Dark, 2=Light, 3=AMOLED
-  int activeEngineIndex = 2; // 2=EG2, 3=CLIP, 4=SigLIP2 INT8
+  int activeEngineIndex = 2; // 2=EG2, 3=CLIP, 4=SigLIP2 INT8, 5=ColQwen3.5
   int eg2MrlIndex = 0;
   int epPrefIndex = 0;
   String activeFaceModel = 'face-balanced';
+  bool d1VerifyEnabled = false;
+  double d1Threshold = 0.30;
+  int d1MaxCandidates = 40;
   List<String> watchedDirs = [];
   String handoverUrl = '';
   String handoverSecret = '';
@@ -85,6 +88,7 @@ class LumenState extends ChangeNotifier {
   bool activeEngineInstalled = false;
   bool faceModelInstalled = false;
   bool ocrModelInstalled = false;
+  bool d1ModelInstalled = false;
 
   // Progress & banners
   bool scanActive = false;
@@ -127,7 +131,18 @@ class LumenState extends ChangeNotifier {
   bool searchLoading = false;
   bool searchHasRun = false;
   bool searchModelMissing = false;
+  bool searchVerifying = false;
+  int searchVerifyDone = 0;
+  int searchVerifyTotal = 0;
+  int searchVerifyMatched = 0;
+  BigInt _activeVerifyGen = BigInt.zero;
   List<rust.FrbSearchHit> searchHits = [];
+
+  bool isColQwenSearchHit(int assetId) {
+    return activeEngineIndex == 5 &&
+        searchQuery.isNotEmpty &&
+        searchHits.any((h) => h.asset.id == assetId);
+  }
 
   // People / Categories / Albums / Duplicates / Models
   List<rust.FrbPerson> people = [];
@@ -226,6 +241,9 @@ class LumenState extends ChangeNotifier {
     eg2MrlIndex = s.eg2MrlIndex;
     epPrefIndex = s.epPrefIndex;
     activeFaceModel = s.activeFaceModel;
+    d1VerifyEnabled = s.d1VerifyEnabled;
+    d1Threshold = s.d1Threshold;
+    d1MaxCandidates = s.d1MaxCandidates;
     handoverUrl = s.handoverUrl;
     handoverSecret = s.handoverSecret;
     handoverHmac = s.handoverHmac;
@@ -282,6 +300,22 @@ class LumenState extends ChangeNotifier {
         notifyListeners();
       case rust.FrbEvent_RefreshNeeded(:final field0):
         unawaited(_refreshScope(field0));
+      case rust.FrbEvent_SearchVerifyProgress(:final field0):
+        if (field0.verifyGen == _activeVerifyGen) {
+          searchVerifying = field0.active;
+          searchVerifyDone = field0.done;
+          searchVerifyTotal = field0.total;
+          searchVerifyMatched = field0.matched;
+          if (!field0.active) {
+            statusText = 'Verified ${field0.done}/${field0.total} • ${field0.matched} match(es)';
+          }
+          notifyListeners();
+        }
+      case rust.FrbEvent_SearchVerifyHit(:final verifyGen, :final hit):
+        if (verifyGen == _activeVerifyGen) {
+          searchHits = [...searchHits, hit];
+          notifyListeners();
+        }
     }
   }
 
@@ -302,6 +336,7 @@ class LumenState extends ChangeNotifier {
     activeEngineInstalled = s.activeEngineInstalled;
     faceModelInstalled = s.faceModelInstalled;
     ocrModelInstalled = s.ocrModelInstalled;
+    d1ModelInstalled = s.d1ModelInstalled;
     autoPausedSummary = s.autoPausedSummary;
   }
 
@@ -1240,6 +1275,11 @@ class LumenState extends ChangeNotifier {
     searchQuery = query.trim();
     searchLoading = true;
     searchHasRun = true;
+    searchVerifying = false;
+    searchVerifyDone = 0;
+    searchVerifyTotal = 0;
+    searchVerifyMatched = 0;
+    _activeVerifyGen = BigInt.zero;
     notifyListeners();
     try {
       final resp = await rust.searchHybrid(
@@ -1249,9 +1289,13 @@ class LumenState extends ChangeNotifier {
         videosOnly: searchVideosOnly,
       );
       if (gen != _searchGen) return;
-      searchHits = resp.hits;
+      searchHits = List.of(resp.hits);
       searchModelMissing = resp.searchModelMissing;
       statusText = resp.statusMessage;
+      if (resp.verifyActive) {
+        _activeVerifyGen = resp.verifyGen;
+        searchVerifying = true;
+      }
     } catch (e) {
       if (gen != _searchGen) return;
       errorBanner = 'Search error: $e';
@@ -1263,9 +1307,50 @@ class LumenState extends ChangeNotifier {
     }
   }
 
+  void cancelSearchVerify() {
+    _activeVerifyGen = BigInt.zero;
+    searchVerifying = false;
+    statusText = 'Verification stopped (${searchHits.length} matched)';
+    notifyListeners();
+    unawaited(rust.cancelSearchVerify());
+  }
+
+  Future<rust.FrbHeatmap?> fetchSearchHeatmap(int assetId) async {
+    if (searchQuery.trim().isEmpty) return null;
+    try {
+      return await rust.getSearchHeatmap(assetId: assetId, query: searchQuery);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> setD1Config({
+    required bool enabled,
+    required double threshold,
+    required int maxCandidates,
+  }) async {
+    d1VerifyEnabled = enabled;
+    d1Threshold = threshold;
+    d1MaxCandidates = maxCandidates;
+    notifyListeners();
+    await rust.setD1Config(
+      enabled: enabled,
+      threshold: threshold,
+      maxCandidates: maxCandidates,
+    );
+  }
+
   void clearSearch() {
     clearSelection(notify: false);
+    if (searchVerifying) {
+      unawaited(rust.cancelSearchVerify());
+    }
     ++_searchGen;
+    _activeVerifyGen = BigInt.zero;
+    searchVerifying = false;
+    searchVerifyDone = 0;
+    searchVerifyTotal = 0;
+    searchVerifyMatched = 0;
     searchQuery = '';
     searchHits = [];
     searchHasRun = false;

@@ -83,6 +83,44 @@ pub trait EmbeddingEngine: Send + Sync {
     fn embed_text(&self, query: &str) -> Result<Vec<f32>, MlError>;
 }
 
+/// Multi-vector output for a single image (image patch tokens only, row-major `[grid_h * grid_w, dim]`).
+#[derive(Debug, Clone)]
+pub struct MultiVectorImageOutput {
+    pub grid_h: u32,
+    pub grid_w: u32,
+    pub dim: usize,
+    pub tokens: Vec<f32>,
+}
+
+/// Pure trait implemented by late-interaction multi-vector engines such as `ColQwen3.5`.
+pub trait MultiVectorEmbeddingEngine: Send + Sync {
+    fn descriptor(&self) -> &ModelDescriptor;
+    fn embed_image_tokens(&self, rgb: &RgbFrame) -> Result<MultiVectorImageOutput, MlError>;
+    fn embed_query_tokens(&self, query: &str) -> Result<(usize, Vec<f32>), MlError>;
+}
+
+/// Score returned by a Stage-2 search verifier such as `LiquidAI/d1-2B-ONNX`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct VerifyScore {
+    pub p_yes: f32,
+    pub u_wt: f32,
+    /// Composite score used for filtering (`sqrt(p_yes * u_wt)` for `d1-2B` 2Q packed).
+    pub score: f32,
+}
+
+/// Pure trait implemented by Stage-2 visual search verifiers.
+pub trait SearchVerifier: Send + Sync {
+    fn active_ep(&self) -> &str;
+    /// Verifies whether `rgb` matches `query`. When `cache_key` (`(asset_id, mtime_ms)`) is
+    /// provided, implementations may reuse cached vision encoder features across queries.
+    fn verify_candidate(
+        &self,
+        rgb: &RgbFrame,
+        query: &str,
+        cache_key: Option<(i64, i64)>,
+    ) -> Result<VerifyScore, MlError>;
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DetectedFace {
     /// Normalized bounding box `[0.0, 1.0]`.

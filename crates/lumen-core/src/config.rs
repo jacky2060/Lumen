@@ -31,6 +31,8 @@ pub enum SearchEngineKind {
     EmbeddingGemma2,
     Siglip2NaflexBaseInt8,
     ClipVitB32,
+    #[serde(rename = "colqwen35")]
+    ColQwen35,
 }
 
 /// EmbeddingGemma 2 Matryoshka (MRL) dimension used in RAM for search.
@@ -158,10 +160,24 @@ pub struct LumenConfig {
     pub model_ep_overrides: BTreeMap<String, ExecutionPreference>,
     #[serde(default)]
     pub near_duplicate_threshold_override: Option<f32>,
+    #[serde(default)]
+    pub d1_verify_enabled: bool,
+    #[serde(default = "default_d1_threshold")]
+    pub d1_threshold: f32,
+    #[serde(default = "default_d1_max_candidates")]
+    pub d1_max_candidates: usize,
     pub theme_mode: ThemeMode,
     pub active_face_model: String,
     pub auto_scan: AutoScanConfig,
     pub handover: HandoverConfig,
+}
+
+fn default_d1_threshold() -> f32 {
+    0.30
+}
+
+fn default_d1_max_candidates() -> usize {
+    40
 }
 
 impl Default for LumenConfig {
@@ -183,6 +199,9 @@ impl Default for LumenConfig {
             },
             model_ep_overrides: BTreeMap::new(),
             near_duplicate_threshold_override: None,
+            d1_verify_enabled: false,
+            d1_threshold: default_d1_threshold(),
+            d1_max_candidates: default_d1_max_candidates(),
             theme_mode: ThemeMode::System,
             active_face_model: "face-balanced".to_string(),
             auto_scan: AutoScanConfig::default(),

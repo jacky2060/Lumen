@@ -9,13 +9,13 @@ use lumen_indexer::{ensure_builtin_categories, SmartScanDag};
 use lumen_media::{decode_image, extract_video_frames};
 #[cfg(not(target_os = "android"))]
 use lumen_media::{MediaWatchEvent, MediaWatcher, ThumbnailCache};
-use lumen_ml_api::{FaceDetector, FaceEmbedder, OcrEngine, RgbFrame};
+use lumen_ml_api::{FaceDetector, FaceEmbedder, MultiVectorEmbeddingEngine, OcrEngine, RgbFrame};
 use lumen_ml_ort::{
-    engine_descriptor, engine_group_id, open_embedding_engine, FaceTier, ModelManager,
-    PpOcrEngine, SFaceEmbedder, YuNetFaceDetector,
+    engine_descriptor, engine_group_id, open_embedding_engine, ColQwen35Engine, FaceTier,
+    ModelManager, PpOcrEngine, SFaceEmbedder, YuNetFaceDetector,
 };
 use lumen_ml_preprocess::{align_face_arcface, YUNET_DEFAULT_SCORE_THRESHOLD};
-use lumen_store::{AssetUpsert, LumenStore};
+use lumen_store::{pack_rot_2bit_lloyd, rotation_matrix_320, AssetUpsert, LumenStore};
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -134,10 +134,24 @@ pub fn start_scan_all(svc: Arc<LumenService>, is_startup: bool) {
                         let emb_group = engine_group_id(cfg.active_search_engine);
                         let emb_installed = mgr.is_group_ready(emb_group);
                         let emb_pending = if emb_installed {
-                            store
-                                .assets_needing_embedding(&emb_desc.id.0, &emb_desc.revision_tag.0)
-                                .map(|v| v.len())
-                                .unwrap_or(0)
+                            if cfg.active_search_engine == lumen_core::SearchEngineKind::ColQwen35 {
+                                store
+                                    .assets_needing_multivector(
+                                        &emb_desc.id.0,
+                                        &emb_desc.revision_tag.0,
+                                        100_000,
+                                    )
+                                    .map(|v| v.len())
+                                    .unwrap_or(0)
+                            } else {
+                                store
+                                    .assets_needing_embedding(
+                                        &emb_desc.id.0,
+                                        &emb_desc.revision_tag.0,
+                                    )
+                                    .map(|v| v.len())
+                                    .unwrap_or(0)
+                            }
                         } else {
                             0
                         };
@@ -539,10 +553,128 @@ pub fn spawn_sha256_backfill(svc: Arc<LumenService>) {
         });
 }
 
+fn run_colqwen_embed_phase(
+    svc: &Arc<LumenService>,
+    cancel: &Arc<AtomicBool>,
+    cfg: &lumen_core::LumenConfig,
+    mgr: &ModelManager,
+) -> Result<(String, bool), String> {
+    let ep = lumen_ml_api::resolve_ep(
+        "colqwen3.5-4.5b-v3",
+        cfg.default_execution_provider,
+        &cfg.model_ep_overrides,
+    );
+    let engine = ColQwen35Engine::load_from_models(mgr, ep, true).map_err(|e| e.to_string())?;
+    let desc = engine.descriptor().clone();
+    let store = LumenStore::open(&svc.db_path).map_err(|e| e.to_string())?;
+    let pending = store
+        .assets_needing_multivector(&desc.id.0, &desc.revision_tag.0, 100_000)
+        .map_err(|e| e.to_string())?;
+    let total = pending.len();
+    if total == 0 {
+        return Ok((format!("All images already embedded ({})", desc.id.0), false));
+    }
+
+    let rot = rotation_matrix_320();
+    let mut indexed = 0usize;
+    let mut failed = 0usize;
+    let mut cancelled_early = false;
+    let mut consecutive_failures = 0usize;
+    let mut first_error: Option<String> = None;
+
+    for (i, (asset_id, path_str, _kind)) in pending.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            cancelled_early = true;
+            break;
+        }
+        let path = Path::new(path_str);
+        let fname = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        emit_scan_progress(svc, true, "Indexing", i + 1, total, &fname);
+
+        let orientation = store
+            .get_asset(lumen_core::AssetId(*asset_id))
+            .ok()
+            .flatten()
+            .and_then(|a| a.orientation);
+
+        let res = decode_image(path, orientation)
+            .map_err(|e| e.to_string())
+            .and_then(|dec| {
+                let rgb = dec.image.to_rgb8();
+                let (w, h) = rgb.dimensions();
+                RgbFrame::new(w, h, rgb.into_raw())
+                    .map_err(|e| e.to_string())
+                    .and_then(|f| engine.embed_image_tokens(&f).map_err(|e| e.to_string()))
+            });
+
+        let step_err = match res {
+            Ok(out) => {
+                let n_tokens = (out.grid_h * out.grid_w) as usize;
+                let packed = pack_rot_2bit_lloyd(&out.tokens, out.dim, rot);
+                match store.upsert_multivector(
+                    *asset_id,
+                    &desc.id.0,
+                    &desc.revision_tag.0,
+                    out.grid_h,
+                    out.grid_w,
+                    n_tokens,
+                    out.dim,
+                    &packed,
+                ) {
+                    Ok(()) => {
+                        indexed += 1;
+                        consecutive_failures = 0;
+                        None
+                    }
+                    Err(e) => Some(format!("DB write failed: {e}")),
+                }
+            }
+            Err(e) => Some(e),
+        };
+
+        if let Some(err) = step_err {
+            tracing::warn!(path = %path.display(), error = %err, "colqwen embedding failed");
+            failed += 1;
+            consecutive_failures += 1;
+            if first_error.is_none() {
+                first_error = Some(err.clone());
+            }
+            if should_abort_after_error(&err, consecutive_failures) {
+                return Err(format!(
+                    "ColQwen3.5 indexing stopped on '{fname}' ({indexed} saved, {failed} failed): {err}"
+                ));
+            }
+        }
+        if (i + 1) % 5 == 0 {
+            svc.emit_stats();
+        }
+    }
+
+    let msg = if cancelled_early {
+        format!("ColQwen3.5 indexing stopped ({indexed} embedded, {failed} failed) — progress saved")
+    } else if failed > 0 {
+        format!(
+            "Embedded {indexed}/{total} images with {} ({}) • failed={failed} (first: {})",
+            desc.id.0,
+            desc.active_ep,
+            first_error.as_deref().unwrap_or("unknown")
+        )
+    } else {
+        format!("Embedded {indexed}/{total} images with {} ({})", desc.id.0, desc.active_ep)
+    };
+    Ok((msg, cancelled_early))
+}
+
 fn run_embed_phase(svc: &Arc<LumenService>, cancel: &Arc<AtomicBool>) -> Result<(String, bool), String> {
     emit_scan_progress(svc, true, "Indexing", 0, 0, "Loading model...");
     let cfg = svc.config.lock().clone();
     let mgr = ModelManager::new(svc.models_dir.clone()).map_err(|e| e.to_string())?;
+    if cfg.active_search_engine == lumen_core::SearchEngineKind::ColQwen35 {
+        return run_colqwen_embed_phase(svc, cancel, &cfg, &mgr);
+    }
     let engine = open_embedding_engine(
         &mgr,
         cfg.active_search_engine,

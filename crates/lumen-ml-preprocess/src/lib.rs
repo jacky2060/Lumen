@@ -1,4 +1,6 @@
 pub mod clip;
+pub mod colqwen35;
+pub mod d1;
 pub mod eg2;
 pub mod face;
 pub mod image_ops;
@@ -10,6 +12,16 @@ pub mod siglip2;
 pub use clip::{
     preprocess_clip_image, ClipEncodedText, ClipTokenizer, CLIP_BOS_ID, CLIP_EOS_ID,
     CLIP_INPUT_SIZE, CLIP_MAX_LEN,
+};
+pub use colqwen35::{
+    build_image_mrope, build_query_mrope, build_vision_meta, preprocess_colqwen_image,
+    smart_resize_qwen2vl, ColQwenImagePreprocessed, ColQwenTokenizer, COLQWEN35_EMBED_DIM,
+    COLQWEN35_HIDDEN_SIZE, COLQWEN35_IMAGE_TOKEN_ID, COLQWEN35_MAX_PIXELS, COLQWEN35_MERGE_SIZE,
+    COLQWEN35_MIN_PIXELS, COLQWEN35_NUM_GRID_PER_SIDE, COLQWEN35_PATCH_DIM, COLQWEN35_PATCH_SIZE,
+};
+pub use d1::{
+    preprocess_d1_image, D1Calibration, D1ImagePreprocessed, D1PackedPrompt, D1Tokenizer,
+    D1VerifyScore, D1_DEFAULT_TEMPERATURE, D1_IMAGE_HIDDEN_DIM, D1_MAX_PIXELS, D1_MIN_PIXELS,
 };
 pub use eg2::{
     media_token_ids, patchify_eg2, target_size_eg2, video_token_ids, Eg2Patchified,

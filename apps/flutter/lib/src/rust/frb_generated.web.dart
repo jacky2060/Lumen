@@ -50,10 +50,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FrbHandoverResult dco_decode_box_autoadd_frb_handover_result(dynamic raw);
 
   @protected
+  FrbHeatmap dco_decode_box_autoadd_frb_heatmap(dynamic raw);
+
+  @protected
   FrbLibraryStats dco_decode_box_autoadd_frb_library_stats(dynamic raw);
 
   @protected
   FrbScanProgress dco_decode_box_autoadd_frb_scan_progress(dynamic raw);
+
+  @protected
+  FrbSearchHit dco_decode_box_autoadd_frb_search_hit(dynamic raw);
+
+  @protected
+  FrbSearchVerifyProgress dco_decode_box_autoadd_frb_search_verify_progress(
+    dynamic raw,
+  );
 
   @protected
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
@@ -98,6 +109,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FrbHandoverResult dco_decode_frb_handover_result(dynamic raw);
 
   @protected
+  FrbHeatmap dco_decode_frb_heatmap(dynamic raw);
+
+  @protected
   FrbLibraryStats dco_decode_frb_library_stats(dynamic raw);
 
   @protected
@@ -126,6 +140,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FrbSearchResponse dco_decode_frb_search_response(dynamic raw);
+
+  @protected
+  FrbSearchVerifyProgress dco_decode_frb_search_verify_progress(dynamic raw);
 
   @protected
   FrbThumbRequest dco_decode_frb_thumb_request(dynamic raw);
@@ -178,6 +195,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<FrbThumbRequest> dco_decode_list_frb_thumb_request(dynamic raw);
 
   @protected
+  Float32List dco_decode_list_prim_f_32_strict(dynamic raw);
+
+  @protected
   Int64List dco_decode_list_prim_i_64_strict(dynamic raw);
 
   @protected
@@ -188,6 +208,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   double? dco_decode_opt_box_autoadd_f_32(dynamic raw);
+
+  @protected
+  FrbHeatmap? dco_decode_opt_box_autoadd_frb_heatmap(dynamic raw);
 
   @protected
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
@@ -243,12 +266,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FrbHeatmap sse_decode_box_autoadd_frb_heatmap(SseDeserializer deserializer);
+
+  @protected
   FrbLibraryStats sse_decode_box_autoadd_frb_library_stats(
     SseDeserializer deserializer,
   );
 
   @protected
   FrbScanProgress sse_decode_box_autoadd_frb_scan_progress(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FrbSearchHit sse_decode_box_autoadd_frb_search_hit(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FrbSearchVerifyProgress sse_decode_box_autoadd_frb_search_verify_progress(
     SseDeserializer deserializer,
   );
 
@@ -305,6 +341,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FrbHeatmap sse_decode_frb_heatmap(SseDeserializer deserializer);
+
+  @protected
   FrbLibraryStats sse_decode_frb_library_stats(SseDeserializer deserializer);
 
   @protected
@@ -337,6 +376,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FrbSearchResponse sse_decode_frb_search_response(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FrbSearchVerifyProgress sse_decode_frb_search_verify_progress(
     SseDeserializer deserializer,
   );
 
@@ -401,6 +445,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  Float32List sse_decode_list_prim_f_32_strict(SseDeserializer deserializer);
+
+  @protected
   Int64List sse_decode_list_prim_i_64_strict(SseDeserializer deserializer);
 
   @protected
@@ -411,6 +458,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   double? sse_decode_opt_box_autoadd_f_32(SseDeserializer deserializer);
+
+  @protected
+  FrbHeatmap? sse_decode_opt_box_autoadd_frb_heatmap(
+    SseDeserializer deserializer,
+  );
 
   @protected
   PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
@@ -473,6 +525,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_frb_heatmap(
+    FrbHeatmap self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_frb_library_stats(
     FrbLibraryStats self,
     SseSerializer serializer,
@@ -481,6 +539,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_frb_scan_progress(
     FrbScanProgress self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_frb_search_hit(
+    FrbSearchHit self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_frb_search_verify_progress(
+    FrbSearchVerifyProgress self,
     SseSerializer serializer,
   );
 
@@ -545,6 +615,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_frb_heatmap(FrbHeatmap self, SseSerializer serializer);
+
+  @protected
   void sse_encode_frb_library_stats(
     FrbLibraryStats self,
     SseSerializer serializer,
@@ -592,6 +665,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_frb_search_response(
     FrbSearchResponse self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_frb_search_verify_progress(
+    FrbSearchVerifyProgress self,
     SseSerializer serializer,
   );
 
@@ -677,6 +756,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_prim_f_32_strict(
+    Float32List self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_prim_i_64_strict(
     Int64List self,
     SseSerializer serializer,
@@ -693,6 +778,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_f_32(double? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_frb_heatmap(
+    FrbHeatmap? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_box_autoadd_i_64(

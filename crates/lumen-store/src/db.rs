@@ -44,7 +44,7 @@ pub struct LibraryStats {
 }
 
 pub struct LumenStore {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 impl LumenStore {

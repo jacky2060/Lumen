@@ -50,7 +50,12 @@ class _SettingsViewState extends State<SettingsView> {
       _loadedControllers = true;
     }
 
-    final searchModels = s.models.where((m) => m.category == 'search').toList();
+    final searchModels = s.models
+        .where((m) => m.category == 'search' && (!s.isAndroid || !m.isDesktopHeavy || m.installed))
+        .toList();
+    final verifierModels = s.models
+        .where((m) => m.category == 'verifier' && (!s.isAndroid || !m.isDesktopHeavy || m.installed))
+        .toList();
     final faceModels = s.models.where((m) => m.category == 'face').toList();
     final ocrModels = s.models.where((m) => m.category == 'ocr').toList();
     final cutoutModels = s.models.where((m) => m.category == 'cutout').toList();
@@ -351,6 +356,65 @@ class _SettingsViewState extends State<SettingsView> {
         ),
         const SizedBox(height: 12),
 
+        if (verifierModels.isNotEmpty) ...[
+          _buildModelGroup(
+            context,
+            s,
+            title: 'Search Verifier (Desktop / High-RAM)',
+            models: verifierModels,
+            extra: Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: const Text('Verify search results with d1-2B'),
+                    subtitle: Text(
+                      'Checks top ${s.d1MaxCandidates} hits one by one and streams matches in place',
+                    ),
+                    value: s.d1VerifyEnabled && s.d1ModelInstalled,
+                    onChanged: s.d1ModelInstalled
+                        ? (v) => s.setD1Config(
+                              enabled: v,
+                              threshold: s.d1Threshold,
+                              maxCandidates: s.d1MaxCandidates,
+                            )
+                        : null,
+                  ),
+                  Row(
+                    children: [
+                      const Text('Strictness:', style: TextStyle(fontSize: 12)),
+                      Expanded(
+                        child: Slider(
+                          value: s.d1Threshold.clamp(0.10, 0.70),
+                          min: 0.10,
+                          max: 0.70,
+                          divisions: 12,
+                          label: s.d1Threshold.toStringAsFixed(2),
+                          onChanged: s.d1ModelInstalled
+                              ? (v) => s.setD1Config(
+                                    enabled: s.d1VerifyEnabled,
+                                    threshold: v,
+                                    maxCandidates: s.d1MaxCandidates,
+                                  )
+                              : null,
+                        ),
+                      ),
+                      Text(
+                        s.d1Threshold.toStringAsFixed(2),
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
+
         _buildModelGroup(
           context,
           s,
@@ -554,6 +618,18 @@ class _SettingsViewState extends State<SettingsView> {
                                             color: scheme.onSurfaceVariant,
                                           ),
                                     ),
+                                  if (m.isDesktopHeavy)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: scheme.tertiaryContainer,
+                                        borderRadius: BorderRadius.circular(999),
+                                      ),
+                                      child: Text(
+                                        'Desktop / High-RAM',
+                                        style: TextStyle(fontSize: 10, color: scheme.onTertiaryContainer),
+                                      ),
+                                    ),
                                   if (m.installed)
                                     Container(
                                       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -574,6 +650,16 @@ class _SettingsViewState extends State<SettingsView> {
                                       color: scheme.onSurfaceVariant,
                                     ),
                               ),
+                              if (m.license.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 2),
+                                  child: Text(
+                                    'License: ${m.license}',
+                                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                          color: scheme.outline,
+                                        ),
+                                  ),
+                                ),
                             ],
                           ),
                         ),

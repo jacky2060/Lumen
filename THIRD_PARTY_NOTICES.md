@@ -50,3 +50,5 @@ ML model weights are **never bundled** in Lumen binaries or this repository. Use
 - **YuNet / SFace:** `MIT` / `Apache-2.0`
 - **PP-OCRv6:** `Apache-2.0`
 - **MobileSAM:** `Apache-2.0`
+- **ColQwen3.5-4.5B-v3-ONNX (Desktop / High-RAM):** `Apache-2.0` (derived from `athrael-soju/colqwen3.5-4.5B-v3` and `Qwen/Qwen3.5-4B`)
+- **LiquidAI/d1-2B-ONNX (Desktop / High-RAM):** `LFM Open License v1.0` (royalty-free under $10M USD annual commercial revenue; non-profits exempt for non-commercial/research use)

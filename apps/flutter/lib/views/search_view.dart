@@ -163,9 +163,58 @@ class _SearchViewState extends State<SearchView> {
                     s.runSearch(_ctrl.text);
                   },
                 ),
+                if (s.d1ModelInstalled) ...[
+                  const SizedBox(width: 6),
+                  FilterChip(
+                    avatar: const Icon(Icons.verified_outlined, size: 16),
+                    label: const Text('Verify (d1)'),
+                    visualDensity: VisualDensity.compact,
+                    selected: s.d1VerifyEnabled,
+                    onSelected: (v) async {
+                      await s.setD1Config(
+                        enabled: v,
+                        threshold: s.d1Threshold,
+                        maxCandidates: s.d1MaxCandidates,
+                      );
+                      if (_ctrl.text.trim().isNotEmpty) {
+                        await s.runSearch(_ctrl.text);
+                      }
+                    },
+                  ),
+                ],
               ],
             ),
           ),
+          if (s.searchVerifying) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHigh,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                children: [
+                  const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Verifying ${s.searchVerifyDone}/${s.searchVerifyTotal} • ${s.searchVerifyMatched} matched',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: s.cancelSearchVerify,
+                    child: const Text('Stop'),
+                  ),
+                ],
+              ),
+            ),
+          ],
           if (!s.activeEngineInstalled || !s.hasActiveEmbeddings) ...[
             const SizedBox(height: 8),
             Card(
@@ -207,7 +256,9 @@ class _SearchViewState extends State<SearchView> {
                     : s.searchHits.isEmpty
                         ? Center(
                             child: Text(
-                              'No matching items found.',
+                              s.searchVerifying
+                                  ? 'Checking candidates with d1…'
+                                  : 'No matching items found.',
                               style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
                             ),
                           )

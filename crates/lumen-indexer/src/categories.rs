@@ -155,6 +155,12 @@ fn engine_calibration(kind: SearchEngineKind) -> EngineCalibration {
             user_slope: 0.045,
             use_joined_for_user: false,
         },
+        SearchEngineKind::ColQwen35 => EngineCalibration {
+            default_slope: 0.035,
+            user_base_threshold: 0.035,
+            user_slope: 0.045,
+            use_joined_for_user: false,
+        },
     }
 }
 
@@ -559,6 +565,7 @@ mod tests {
                         SearchEngineKind::ClipVitB32 => "clip-test".into(),
                         SearchEngineKind::EmbeddingGemma2 => "eg2-test".into(),
                         SearchEngineKind::Siglip2NaflexBaseInt8 => "siglip2-test".into(),
+                        SearchEngineKind::ColQwen35 => "colqwen35-test".into(),
                     }),
                     revision_tag: RevisionTag("v1".into()),
                     engine_kind: kind,

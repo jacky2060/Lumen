@@ -1,0 +1,779 @@
+use crate::db::LumenStore;
+use crate::vector::VectorSearchHit;
+use lumen_core::{LumenError, Result};
+use rayon::prelude::*;
+use rusqlite::params;
+use std::sync::OnceLock;
+
+pub const MULTIVECTOR_QUANT_FORMAT: &str = "rot_2bit_lloyd_v1";
+pub const MULTIVECTOR_ROTATION_SEED: u64 = 20261228;
+pub const COLQWEN35_DIM: usize = 320;
+
+/// Optimal 4-level Lloyd-Max centroids (in units of `sigma = 1/sqrt(dim)`) for `N(0, sigma^2)`.
+const LLOYD_C0: f32 = 0.4528;
+const LLOYD_C1: f32 = 1.5104;
+/// Decision boundary between inner (`+-c0`) and outer (`+-c1`) levels (in units of `sigma`).
+const LLOYD_BOUNDARY: f32 = 0.9816;
+
+/// Returns the deterministic Haar-orthogonal `320x320` row-major rotation matrix
+/// generated lazily from `MULTIVECTOR_ROTATION_SEED`.
+pub fn rotation_matrix_320() -> &'static [f32] {
+    static R: OnceLock<Vec<f32>> = OnceLock::new();
+    R.get_or_init(|| make_ortho_matrix(COLQWEN35_DIM, MULTIVECTOR_ROTATION_SEED))
+        .as_slice()
+}
+
+/// Generates a deterministic Haar-distributed orthogonal `dim x dim` matrix (row-major `f32`)
+/// using SplitMix64 + Box-Muller normals + Householder QR with positive diagonal enforcement.
+pub fn make_ortho_matrix(dim: usize, seed: u64) -> Vec<f32> {
+    let mut state = seed;
+    let mut next_u64 = || -> u64 {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    let mut next_uniform = || -> f64 {
+        // Uniform in (0, 1)
+        let v = (next_u64() >> 11) as f64 / ((1u64 << 53) as f64);
+        v.max(1e-15).min(1.0 - 1e-15)
+    };
+
+    // Fill column-major matrix A[col * dim + row] with i.i.d. N(0, 1)
+    let mut a = vec![0.0f64; dim * dim];
+    let mut i = 0;
+    while i < dim * dim {
+        let u1 = next_uniform();
+        let u2 = next_uniform();
+        let r = (-2.0 * u1.ln()).sqrt();
+        let theta = 2.0 * std::f64::consts::PI * u2;
+        a[i] = r * theta.cos();
+        if i + 1 < dim * dim {
+            a[i + 1] = r * theta.sin();
+        }
+        i += 2;
+    }
+
+    // Store Householder vectors & diagonal signs to form Q explicitly
+    let mut betas = vec![0.0f64; dim];
+    let mut vs = vec![0.0f64; dim * dim];
+    let mut diag_signs = vec![1.0f64; dim];
+
+    for k in 0..dim {
+        let mut norm_sq = 0.0f64;
+        for row in k..dim {
+            let val = a[k * dim + row];
+            norm_sq += val * val;
+        }
+        let norm_x = norm_sq.sqrt();
+        let x0 = a[k * dim + k];
+        let sign = if x0 >= 0.0 { 1.0 } else { -1.0 };
+        let alpha = -sign * norm_x;
+        diag_signs[k] = if alpha >= 0.0 { 1.0 } else { -1.0 };
+
+        let v0 = x0 - alpha;
+        let mut v_norm_sq = v0 * v0;
+        vs[k * dim + k] = v0;
+        for row in (k + 1)..dim {
+            let vr = a[k * dim + row];
+            vs[k * dim + row] = vr;
+            v_norm_sq += vr * vr;
+        }
+        if v_norm_sq > 1e-30 {
+            let beta = 2.0 / v_norm_sq;
+            betas[k] = beta;
+            // Apply reflector H_k to remaining columns k..dim
+            for col in k..dim {
+                let mut dot = 0.0f64;
+                for row in k..dim {
+                    dot += vs[k * dim + row] * a[col * dim + row];
+                }
+                let scale = beta * dot;
+                for row in k..dim {
+                    a[col * dim + row] -= scale * vs[k * dim + row];
+                }
+            }
+        }
+    }
+
+    // Accumulate Q = H_0 * H_1 * ... * H_{dim-1} starting from I (column-major)
+    let mut q = vec![0.0f64; dim * dim];
+    for k in 0..dim {
+        q[k * dim + k] = 1.0;
+    }
+    for k in (0..dim).rev() {
+        let beta = betas[k];
+        if beta == 0.0 {
+            continue;
+        }
+        for col in k..dim {
+            let mut dot = 0.0f64;
+            for row in k..dim {
+                dot += vs[k * dim + row] * q[col * dim + row];
+            }
+            let scale = beta * dot;
+            for row in k..dim {
+                q[col * dim + row] -= scale * vs[k * dim + row];
+            }
+        }
+    }
+
+    // Enforce Haar uniformity by multiplying column col by sign(R[col, col]), then store row-major f32
+    let mut out = vec![0.0f32; dim * dim];
+    for row in 0..dim {
+        for col in 0..dim {
+            out[row * dim + col] = (q[col * dim + row] * diag_signs[col]) as f32;
+        }
+    }
+    out
+}
+
+/// Returns the 4 Lloyd-Max reconstruction levels (in `sigma` units: code 0..=3).
+#[inline]
+fn lloyd_levels(sigma: f32) -> [f32; 4] {
+    [
+        -LLOYD_C1 * sigma,
+        -LLOYD_C0 * sigma,
+        LLOYD_C0 * sigma,
+        LLOYD_C1 * sigma,
+    ]
+}
+
+/// Precomputed squared-norm contribution for each packed byte (4 coordinates of 2 bits each).
+fn norm_sq_lut(dim: usize) -> [f32; 256] {
+    let sigma = 1.0f32 / (dim as f32).sqrt();
+    let lv = lloyd_levels(sigma);
+    let sq = [
+        lv[0] * lv[0],
+        lv[1] * lv[1],
+        lv[2] * lv[2],
+        lv[3] * lv[3],
+    ];
+    let mut lut = [0.0f32; 256];
+    for byte in 0..256usize {
+        let s0 = sq[byte & 0x03];
+        let s1 = sq[(byte >> 2) & 0x03];
+        let s2 = sq[(byte >> 4) & 0x03];
+        let s3 = sq[(byte >> 6) & 0x03];
+        lut[byte] = s0 + s1 + s2 + s3;
+    }
+    lut
+}
+
+/// Rotates `tokens` (`[n_tokens, dim]`, row-major `f32`) by `rot` (`[dim, dim]`, row-major `f32`)
+/// and packs each coordinate into 2-bit Lloyd-Max code (`4` coords per byte).
+/// Output length is `n_tokens * (dim / 4)` bytes (`80` B/tok for `dim = 320`).
+pub fn pack_rot_2bit_lloyd(tokens: &[f32], dim: usize, rot: &[f32]) -> Vec<u8> {
+    assert_eq!(dim % 4, 0, "dim must be divisible by 4");
+    assert_eq!(rot.len(), dim * dim, "rotation matrix shape mismatch");
+    let n_tokens = tokens.len() / dim;
+    let bytes_per_tok = dim / 4;
+    let sigma = 1.0f32 / (dim as f32).sqrt();
+    let b = LLOYD_BOUNDARY * sigma;
+
+    let mut out = vec![0u8; n_tokens * bytes_per_tok];
+    let mut rotated = vec![0.0f32; dim];
+
+    for t in 0..n_tokens {
+        let src = &tokens[t * dim..(t + 1) * dim];
+        // Compute rotated = src @ R (where R is row-major [dim, dim])
+        rotated.fill(0.0);
+        for k in 0..dim {
+            let xk = src[k];
+            let r_row = &rot[k * dim..(k + 1) * dim];
+            for j in 0..dim {
+                rotated[j] += xk * r_row[j];
+            }
+        }
+        let dst = &mut out[t * bytes_per_tok..(t + 1) * bytes_per_tok];
+        for g in 0..bytes_per_tok {
+            let mut byte = 0u8;
+            for lane in 0..4 {
+                let v = rotated[g * 4 + lane];
+                let code: u8 = if v < -b {
+                    0
+                } else if v < 0.0 {
+                    1
+                } else if v < b {
+                    2
+                } else {
+                    3
+                };
+                byte |= code << (lane * 2);
+            }
+            dst[g] = byte;
+        }
+    }
+    out
+}
+
+/// Unpacks a `rot_2bit_lloyd_v1` blob back into L2-normalized rotated vectors `[n_tokens, dim]`
+/// (useful for unit tests and parity checks).
+pub fn unpack_rot_2bit_lloyd_rotated(packed: &[u8], n_tokens: usize, dim: usize) -> Vec<f32> {
+    let bytes_per_tok = dim / 4;
+    assert_eq!(packed.len(), n_tokens * bytes_per_tok);
+    let sigma = 1.0f32 / (dim as f32).sqrt();
+    let lv = lloyd_levels(sigma);
+    let mut out = vec![0.0f32; n_tokens * dim];
+
+    for t in 0..n_tokens {
+        let src = &packed[t * bytes_per_tok..(t + 1) * bytes_per_tok];
+        let dst = &mut out[t * dim..(t + 1) * dim];
+        let mut norm_sq = 0.0f32;
+        for g in 0..bytes_per_tok {
+            let b = src[g] as usize;
+            let v0 = lv[b & 0x03];
+            let v1 = lv[(b >> 2) & 0x03];
+            let v2 = lv[(b >> 4) & 0x03];
+            let v3 = lv[(b >> 6) & 0x03];
+            dst[g * 4] = v0;
+            dst[g * 4 + 1] = v1;
+            dst[g * 4 + 2] = v2;
+            dst[g * 4 + 3] = v3;
+            norm_sq += v0 * v0 + v1 * v1 + v2 * v2 + v3 * v3;
+        }
+        let inv = 1.0 / norm_sq.sqrt().max(1e-12);
+        for v in dst.iter_mut() {
+            *v *= inv;
+        }
+    }
+    out
+}
+
+/// Rotates query tokens `[q_len, dim]` and builds 256-entry 4-dim LUTs for every query token.
+/// Layout: `luts[qi][group * 256 + byte]`.
+fn build_query_luts(query_tokens: &[f32], dim: usize, rot: &[f32]) -> Vec<Vec<f32>> {
+    let q_len = query_tokens.len() / dim;
+    let groups = dim / 4;
+    let sigma = 1.0f32 / (dim as f32).sqrt();
+    let lv = lloyd_levels(sigma);
+
+    let mut luts = Vec::with_capacity(q_len);
+    let mut qr = vec![0.0f32; dim];
+
+    for qi in 0..q_len {
+        let src = &query_tokens[qi * dim..(qi + 1) * dim];
+        qr.fill(0.0);
+        for k in 0..dim {
+            let xk = src[k];
+            let r_row = &rot[k * dim..(k + 1) * dim];
+            for j in 0..dim {
+                qr[j] += xk * r_row[j];
+            }
+        }
+        let mut q_lut = vec![0.0f32; groups * 256];
+        for g in 0..groups {
+            let a0 = qr[g * 4];
+            let a1 = qr[g * 4 + 1];
+            let a2 = qr[g * 4 + 2];
+            let a3 = qr[g * 4 + 3];
+            let dst = &mut q_lut[g * 256..(g + 1) * 256];
+            for byte in 0..256usize {
+                dst[byte] = a0 * lv[byte & 0x03]
+                    + a1 * lv[(byte >> 2) & 0x03]
+                    + a2 * lv[(byte >> 4) & 0x03]
+                    + a3 * lv[(byte >> 6) & 0x03];
+            }
+        }
+        luts.push(q_lut);
+    }
+    luts
+}
+
+/// Computes `dot_unnorm / sqrt(norm_sq)` between one query LUT and one packed image token.
+#[inline]
+fn lut_cos_sim(q_lut: &[f32], tok_bytes: &[u8], norm_lut: &[f32; 256]) -> f32 {
+    let mut dot = 0.0f32;
+    let mut nsq = 0.0f32;
+    for (g, &b) in tok_bytes.iter().enumerate() {
+        let idx = b as usize;
+        dot += q_lut[g * 256 + idx];
+        nsq += norm_lut[idx];
+    }
+    dot / nsq.sqrt().max(1e-12)
+}
+
+#[derive(Debug, Clone)]
+pub struct MultiVectorEntry {
+    pub asset_id: i64,
+    pub grid_h: u32,
+    pub grid_w: u32,
+    pub n_tokens: usize,
+    pub dim: usize,
+    pub packed_blob: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HeatmapData {
+    pub grid_h: u32,
+    pub grid_w: u32,
+    /// Row-major `[grid_h * grid_w]` values normalized to `[0.0, 1.0]`.
+    pub values: Vec<f32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MultiVectorIndex {
+    pub model_id: String,
+    pub revision_tag: String,
+    pub dim: usize,
+    pub entries: Vec<MultiVectorEntry>,
+}
+
+impl MultiVectorIndex {
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Parallel LUT-accelerated MaxSim retrieval over all indexed images.
+    pub fn score_maxsim(
+        &self,
+        query_tokens: &[f32],
+        top_k: usize,
+        rot: &[f32],
+    ) -> Vec<VectorSearchHit> {
+        if self.entries.is_empty() || query_tokens.is_empty() || self.dim == 0 {
+            return Vec::new();
+        }
+        let luts = build_query_luts(query_tokens, self.dim, rot);
+        let norm_lut = norm_sq_lut(self.dim);
+        let bpt = self.dim / 4;
+
+        let mut hits: Vec<VectorSearchHit> = self
+            .entries
+            .par_iter()
+            .map(|entry| {
+                let mut total = 0.0f32;
+                for q_lut in &luts {
+                    let mut best = f32::NEG_INFINITY;
+                    for t in 0..entry.n_tokens {
+                        let tok_bytes = &entry.packed_blob[t * bpt..(t + 1) * bpt];
+                        let s = lut_cos_sim(q_lut, tok_bytes, &norm_lut);
+                        if s > best {
+                            best = s;
+                        }
+                    }
+                    if best.is_finite() {
+                        total += best;
+                    }
+                }
+                VectorSearchHit {
+                    asset_id: lumen_core::AssetId(entry.asset_id),
+                    score: total,
+                }
+            })
+            .collect();
+
+        hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+        if top_k > 0 && hits.len() > top_k {
+            hits.truncate(top_k);
+        }
+        hits
+    }
+}
+
+/// Number of trailing `<|endoftext|>` padding tokens appended to ColQwen3.5 queries.
+/// Keeping them helps MaxSim retrieval quality, while excluding them from heatmaps
+/// prevents global register/padding tokens from lighting up unrelated background patches.
+const COLQWEN_QUERY_PAD_TOKENS: usize = 10;
+
+/// Computes a normalized `[0, 1]` per-patch heatmap (`max` over non-padding query tokens
+/// for each image patch, baseline-subtracted from the 25th percentile for clean contrast).
+pub fn compute_patch_heatmap(
+    entry: &MultiVectorEntry,
+    query_tokens: &[f32],
+    rot: &[f32],
+) -> Option<HeatmapData> {
+    if entry.n_tokens == 0 || query_tokens.is_empty() || entry.dim == 0 {
+        return None;
+    }
+    let expected = entry.grid_h as usize * entry.grid_w as usize;
+    if expected != entry.n_tokens {
+        return None;
+    }
+    let q_len = query_tokens.len() / entry.dim;
+    let active_q_len = if q_len > COLQWEN_QUERY_PAD_TOKENS {
+        q_len - COLQWEN_QUERY_PAD_TOKENS
+    } else {
+        q_len
+    };
+    let active_query = &query_tokens[..active_q_len * entry.dim];
+    let luts = build_query_luts(active_query, entry.dim, rot);
+    let norm_lut = norm_sq_lut(entry.dim);
+    let bpt = entry.dim / 4;
+
+    let mut raw = vec![f32::NEG_INFINITY; entry.n_tokens];
+    for t in 0..entry.n_tokens {
+        let tok_bytes = &entry.packed_blob[t * bpt..(t + 1) * bpt];
+        let mut best = f32::NEG_INFINITY;
+        for q_lut in &luts {
+            let s = lut_cos_sim(q_lut, tok_bytes, &norm_lut);
+            if s > best {
+                best = s;
+            }
+        }
+        raw[t] = if best.is_finite() { best } else { 0.0 };
+    }
+
+    let mut sorted = raw.clone();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let base_v = sorted[sorted.len() / 4];
+    let max_v = *sorted.last().unwrap_or(&base_v);
+    let span = (max_v - base_v).max(1e-6);
+    let values = raw
+        .into_iter()
+        .map(|v| ((v - base_v) / span).clamp(0.0, 1.0))
+        .collect();
+
+    Some(HeatmapData {
+        grid_h: entry.grid_h,
+        grid_w: entry.grid_w,
+        values,
+    })
+}
+
+impl LumenStore {
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_multivector(
+        &self,
+        asset_id: i64,
+        model_id: &str,
+        revision_tag: &str,
+        grid_h: u32,
+        grid_w: u32,
+        n_tokens: usize,
+        dim: usize,
+        packed_blob: &[u8],
+    ) -> Result<()> {
+        let now = chrono::Utc::now().timestamp_millis();
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO multivector_embeddings
+                 (asset_id, model_id, revision_tag, quant_format, rotation_seed, grid_h, grid_w, n_tokens, dim, packed_blob, indexed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    asset_id,
+                    model_id,
+                    revision_tag,
+                    MULTIVECTOR_QUANT_FORMAT,
+                    MULTIVECTOR_ROTATION_SEED as i64,
+                    grid_h as i64,
+                    grid_w as i64,
+                    n_tokens as i64,
+                    dim as i64,
+                    packed_blob,
+                    now,
+                ],
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Lists image asset IDs that do not yet have a `multivector_embeddings` row for `(model_id, revision_tag)`.
+    pub fn assets_needing_multivector(
+        &self,
+        model_id: &str,
+        revision_tag: &str,
+        limit: usize,
+    ) -> Result<Vec<(i64, String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT a.id, a.path, a.kind FROM assets a
+                 LEFT JOIN multivector_embeddings m
+                   ON m.asset_id = a.id
+                  AND m.model_id = ?1
+                  AND m.revision_tag = ?2
+                  AND m.quant_format = ?3
+                  AND m.rotation_seed = ?4
+                 WHERE a.is_corrupt = 0 AND a.kind = 'image' AND m.asset_id IS NULL
+                 ORDER BY a.id ASC
+                 LIMIT ?5",
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map(
+                params![
+                    model_id,
+                    revision_tag,
+                    MULTIVECTOR_QUANT_FORMAT,
+                    MULTIVECTOR_ROTATION_SEED as i64,
+                    limit as i64
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| LumenError::Database(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    /// Returns `(indexed_count, total_image_assets)` for a multi-vector model.
+    pub fn multivector_coverage(&self, model_id: &str, revision_tag: &str) -> Result<(usize, usize)> {
+        let indexed: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM multivector_embeddings m
+                 JOIN assets a ON a.id = m.asset_id
+                 WHERE a.is_corrupt = 0 AND m.model_id = ?1 AND m.revision_tag = ?2
+                   AND m.quant_format = ?3 AND m.rotation_seed = ?4",
+                params![
+                    model_id,
+                    revision_tag,
+                    MULTIVECTOR_QUANT_FORMAT,
+                    MULTIVECTOR_ROTATION_SEED as i64
+                ],
+                |r| r.get(0),
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let total: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM assets WHERE is_corrupt = 0 AND kind = 'image'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        Ok((indexed as usize, total as usize))
+    }
+
+    /// Loads all packed `rot_2bit_lloyd_v1` entries for `(model_id, revision_tag)` into RAM.
+    pub fn load_multivector_index(
+        &self,
+        model_id: &str,
+        revision_tag: &str,
+    ) -> Result<MultiVectorIndex> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT m.asset_id, m.grid_h, m.grid_w, m.n_tokens, m.dim, m.packed_blob
+                 FROM multivector_embeddings m
+                 JOIN assets a ON a.id = m.asset_id
+                 WHERE a.is_corrupt = 0 AND m.model_id = ?1 AND m.revision_tag = ?2
+                   AND m.quant_format = ?3 AND m.rotation_seed = ?4
+                 ORDER BY m.asset_id ASC",
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map(
+                params![
+                    model_id,
+                    revision_tag,
+                    MULTIVECTOR_QUANT_FORMAT,
+                    MULTIVECTOR_ROTATION_SEED as i64
+                ],
+                |r| {
+                    Ok(MultiVectorEntry {
+                        asset_id: r.get(0)?,
+                        grid_h: r.get::<_, i64>(1)? as u32,
+                        grid_w: r.get::<_, i64>(2)? as u32,
+                        n_tokens: r.get::<_, i64>(3)? as usize,
+                        dim: r.get::<_, i64>(4)? as usize,
+                        packed_blob: r.get(5)?,
+                    })
+                },
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let mut entries = Vec::new();
+        let mut dim = COLQWEN35_DIM;
+        for row in rows {
+            let e = row.map_err(|e| LumenError::Database(e.to_string()))?;
+            if e.packed_blob.len() == e.n_tokens * (e.dim / 4) && e.dim % 4 == 0 {
+                dim = e.dim;
+                entries.push(e);
+            }
+        }
+        Ok(MultiVectorIndex {
+            model_id: model_id.to_string(),
+            revision_tag: revision_tag.to_string(),
+            dim,
+            entries,
+        })
+    }
+
+    pub fn load_multivector_entry(
+        &self,
+        asset_id: i64,
+        model_id: &str,
+        revision_tag: &str,
+    ) -> Result<Option<MultiVectorEntry>> {
+        let res = self.conn.query_row(
+            "SELECT asset_id, grid_h, grid_w, n_tokens, dim, packed_blob
+             FROM multivector_embeddings
+             WHERE asset_id = ?1 AND model_id = ?2 AND revision_tag = ?3
+               AND quant_format = ?4 AND rotation_seed = ?5",
+            params![
+                asset_id,
+                model_id,
+                revision_tag,
+                MULTIVECTOR_QUANT_FORMAT,
+                MULTIVECTOR_ROTATION_SEED as i64
+            ],
+            |r| {
+                Ok(MultiVectorEntry {
+                    asset_id: r.get(0)?,
+                    grid_h: r.get::<_, i64>(1)? as u32,
+                    grid_w: r.get::<_, i64>(2)? as u32,
+                    n_tokens: r.get::<_, i64>(3)? as usize,
+                    dim: r.get::<_, i64>(4)? as usize,
+                    packed_blob: r.get(5)?,
+                })
+            },
+        );
+        match res {
+            Ok(e) => Ok(Some(e)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(LumenError::Database(e.to_string())),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lumen_ml_preprocess::l2_normalize_in_place;
+
+    #[test]
+    fn haar_rotation_matrix_is_orthogonal() {
+        let d = 32;
+        let r = make_ortho_matrix(d, MULTIVECTOR_ROTATION_SEED);
+        assert_eq!(r.len(), d * d);
+        let mut max_err = 0.0f32;
+        for i in 0..d {
+            for j in 0..d {
+                let mut dot = 0.0f32;
+                for k in 0..d {
+                    dot += r[k * d + i] * r[k * d + j];
+                }
+                let expected = if i == j { 1.0 } else { 0.0 };
+                max_err = max_err.max((dot - expected).abs());
+            }
+        }
+        assert!(max_err < 1e-4, "R^T R max error too large: {max_err}");
+    }
+
+    #[test]
+    fn rot_2bit_lloyd_lut_maxsim_matches_unpacked_exact() {
+        let dim = COLQWEN35_DIM;
+        let rot = rotation_matrix_320();
+        let make_vec = |seed: u64| -> Vec<f32> {
+            let mut s = seed;
+            let mut v = vec![0.0f32; dim];
+            for x in v.iter_mut() {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                *x = ((s >> 33) as f32 / (u32::MAX as f32)) * 2.0 - 1.0;
+            }
+            l2_normalize_in_place(&mut v);
+            v
+        };
+
+        let mut d_toks = Vec::new();
+        for i in 0..16 {
+            d_toks.extend(make_vec(100 + i));
+        }
+        let mut q_toks = Vec::new();
+        for i in 0..3 {
+            q_toks.extend(make_vec(500 + i));
+        }
+        // Inject one strong match on patch 7
+        d_toks[7 * dim..8 * dim].copy_from_slice(&q_toks[0..dim]);
+
+        let packed = pack_rot_2bit_lloyd(&d_toks, dim, rot);
+        assert_eq!(packed.len(), 16 * 80);
+
+        // Compare LUT MaxSim vs explicit unpacked rotated dot product
+        let unpacked_rot = unpack_rot_2bit_lloyd_rotated(&packed, 16, dim);
+        let mut exact_maxsim = 0.0f32;
+        for qi in 0..3 {
+            let q = &q_toks[qi * dim..(qi + 1) * dim];
+            let mut qr = vec![0.0f32; dim];
+            for k in 0..dim {
+                for j in 0..dim {
+                    qr[j] += q[k] * rot[k * dim + j];
+                }
+            }
+            let mut best = f32::NEG_INFINITY;
+            for ti in 0..16 {
+                let d = &unpacked_rot[ti * dim..(ti + 1) * dim];
+                let dot: f32 = qr.iter().zip(d.iter()).map(|(a, b)| a * b).sum();
+                best = best.max(dot);
+            }
+            exact_maxsim += best;
+        }
+
+        let idx = MultiVectorIndex {
+            model_id: "colqwen3.5-4.5b-v3".into(),
+            revision_tag: "v1".into(),
+            dim,
+            entries: vec![MultiVectorEntry {
+                asset_id: 42,
+                grid_h: 4,
+                grid_w: 4,
+                n_tokens: 16,
+                dim,
+                packed_blob: packed,
+            }],
+        };
+        let hits = idx.score_maxsim(&q_toks, 10, rot);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].asset_id, lumen_core::AssetId(42));
+        assert!(
+            (hits[0].score - exact_maxsim).abs() < 1e-4,
+            "LUT {} != exact {}",
+            hits[0].score,
+            exact_maxsim
+        );
+
+        let heat = compute_patch_heatmap(&idx.entries[0], &q_toks, rot).unwrap();
+        assert_eq!((heat.grid_h, heat.grid_w), (4, 4));
+        assert_eq!(heat.values.len(), 16);
+        assert!((heat.values[7] - 1.0).abs() < 1e-4, "injected patch 7 should peak at 1.0");
+    }
+
+    #[test]
+    fn store_multivector_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LumenStore::open(&dir.path().join("mv.db")).unwrap();
+        let asset_id = store
+            .upsert_asset(&crate::AssetUpsert {
+                path: "/tmp/img.jpg".into(),
+                sha256: "abc".into(),
+                kind: lumen_core::AssetKind::Image,
+                mime_type: "image/jpeg".into(),
+                size_bytes: 100,
+                mtime_ms: 1,
+                metadata: lumen_core::MediaMetadata {
+                    width: Some(640),
+                    height: Some(480),
+                    ..Default::default()
+                },
+                is_corrupt: false,
+                last_error: None,
+            })
+            .unwrap();
+        assert_eq!(store.multivector_coverage("colqwen3.5-4.5b-v3", "v1").unwrap(), (0, 1));
+        assert_eq!(
+            store.assets_needing_multivector("colqwen3.5-4.5b-v3", "v1", 10).unwrap().len(),
+            1
+        );
+
+        let blob = vec![0x55u8; 4 * 80];
+        store
+            .upsert_multivector(asset_id.0, "colqwen3.5-4.5b-v3", "v1", 2, 2, 4, 320, &blob)
+            .unwrap();
+        assert_eq!(store.multivector_coverage("colqwen3.5-4.5b-v3", "v1").unwrap(), (1, 1));
+        assert!(store
+            .assets_needing_multivector("colqwen3.5-4.5b-v3", "v1", 10)
+            .unwrap()
+            .is_empty());
+        let idx = store.load_multivector_index("colqwen3.5-4.5b-v3", "v1").unwrap();
+        assert_eq!(idx.len(), 1);
+        assert_eq!(idx.entries[0].packed_blob, blob);
+    }
+}

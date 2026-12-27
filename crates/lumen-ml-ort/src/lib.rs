@@ -1,3 +1,5 @@
+pub mod colqwen35;
+pub mod d1;
 pub mod engines;
 pub mod face;
 pub mod model_manager;
@@ -5,6 +7,8 @@ pub mod ocr;
 pub mod sam;
 pub mod session;
 
+pub use colqwen35::ColQwen35Engine;
+pub use d1::D1Verifier;
 pub use engines::{
     default_near_duplicate_threshold, engine_descriptor, engine_group_id, open_embedding_engine,
     ClipEngine, EmbeddingGemma2Engine, Siglip2NaflexEngine,

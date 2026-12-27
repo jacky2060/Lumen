@@ -13,11 +13,13 @@ cpu-only = []
 load-dynamic = ["ort/load-dynamic"]
 
 [dependencies]
+half.workspace = true
 hex.workspace = true
+lru.workspace = true
 lumen-core.workspace = true
 lumen-ml-api.workspace = true
 lumen-ml-preprocess.workspace = true
-ort.workspace = true
+ort = { workspace = true, features = ["half"] }
 parking_lot.workspace = true
 reqwest.workspace = true
 rustls.workspace = true

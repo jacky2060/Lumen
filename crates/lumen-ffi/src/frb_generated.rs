@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1812814132;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 579265194;
 
 // Section: executor
 
@@ -107,6 +107,38 @@ fn wire__crate__api__cancel_scan_impl(
             move |context| {
                 transform_result_sse::<_, String>((move || {
                     let output_ok = crate::api::cancel_scan()?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__cancel_search_verify_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "cancel_search_verify",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::cancel_search_verify()?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -570,6 +602,40 @@ fn wire__crate__api__get_library_stats_impl(
             move |context| {
                 transform_result_sse::<_, String>((move || {
                     let output_ok = crate::api::get_library_stats()?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__get_search_heatmap_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "get_search_heatmap",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_asset_id = <i64>::sse_decode(&mut deserializer);
+            let api_query = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::get_search_heatmap(api_asset_id, api_query)?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -1601,6 +1667,42 @@ fn wire__crate__api__set_auto_scan_config_impl(
         },
     )
 }
+fn wire__crate__api__set_d1_config_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "set_d1_config",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_enabled = <bool>::sse_decode(&mut deserializer);
+            let api_threshold = <f32>::sse_decode(&mut deserializer);
+            let api_max_candidates = <u32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok =
+                        crate::api::set_d1_config(api_enabled, api_threshold, api_max_candidates)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__set_engine_config_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -2095,6 +2197,9 @@ impl SseDecode for crate::api::FrbConfigSnapshot {
         let mut var_eg2MrlIndex = <i32>::sse_decode(deserializer);
         let mut var_epPrefIndex = <i32>::sse_decode(deserializer);
         let mut var_activeFaceModel = <String>::sse_decode(deserializer);
+        let mut var_d1VerifyEnabled = <bool>::sse_decode(deserializer);
+        let mut var_d1Threshold = <f32>::sse_decode(deserializer);
+        let mut var_d1MaxCandidates = <u32>::sse_decode(deserializer);
         let mut var_handoverUrl = <String>::sse_decode(deserializer);
         let mut var_handoverSecret = <String>::sse_decode(deserializer);
         let mut var_handoverHmac = <bool>::sse_decode(deserializer);
@@ -2109,6 +2214,9 @@ impl SseDecode for crate::api::FrbConfigSnapshot {
             eg2_mrl_index: var_eg2MrlIndex,
             ep_pref_index: var_epPrefIndex,
             active_face_model: var_activeFaceModel,
+            d1_verify_enabled: var_d1VerifyEnabled,
+            d1_threshold: var_d1Threshold,
+            d1_max_candidates: var_d1MaxCandidates,
             handover_url: var_handoverUrl,
             handover_secret: var_handoverSecret,
             handover_hmac: var_handoverHmac,
@@ -2205,6 +2313,19 @@ impl SseDecode for crate::api::FrbEvent {
                 let mut var_field0 = <crate::api::FrbRefreshScope>::sse_decode(deserializer);
                 return crate::api::FrbEvent::RefreshNeeded(var_field0);
             }
+            11 => {
+                let mut var_field0 =
+                    <crate::api::FrbSearchVerifyProgress>::sse_decode(deserializer);
+                return crate::api::FrbEvent::SearchVerifyProgress(var_field0);
+            }
+            12 => {
+                let mut var_verifyGen = <u64>::sse_decode(deserializer);
+                let mut var_hit = <crate::api::FrbSearchHit>::sse_decode(deserializer);
+                return crate::api::FrbEvent::SearchVerifyHit {
+                    verify_gen: var_verifyGen,
+                    hit: var_hit,
+                };
+            }
             _ => {
                 unimplemented!("");
             }
@@ -2222,6 +2343,20 @@ impl SseDecode for crate::api::FrbHandoverResult {
             ok: var_ok,
             message: var_message,
             kind: var_kind,
+        };
+    }
+}
+
+impl SseDecode for crate::api::FrbHeatmap {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_gridH = <u32>::sse_decode(deserializer);
+        let mut var_gridW = <u32>::sse_decode(deserializer);
+        let mut var_values = <Vec<f32>>::sse_decode(deserializer);
+        return crate::api::FrbHeatmap {
+            grid_h: var_gridH,
+            grid_w: var_gridW,
+            values: var_values,
         };
     }
 }
@@ -2245,6 +2380,7 @@ impl SseDecode for crate::api::FrbLibraryStats {
         let mut var_activeEngineInstalled = <bool>::sse_decode(deserializer);
         let mut var_faceModelInstalled = <bool>::sse_decode(deserializer);
         let mut var_ocrModelInstalled = <bool>::sse_decode(deserializer);
+        let mut var_d1ModelInstalled = <bool>::sse_decode(deserializer);
         let mut var_autoPausedSummary = <String>::sse_decode(deserializer);
         return crate::api::FrbLibraryStats {
             total_assets: var_totalAssets,
@@ -2263,6 +2399,7 @@ impl SseDecode for crate::api::FrbLibraryStats {
             active_engine_installed: var_activeEngineInstalled,
             face_model_installed: var_faceModelInstalled,
             ocr_model_installed: var_ocrModelInstalled,
+            d1_model_installed: var_d1ModelInstalled,
             auto_paused_summary: var_autoPausedSummary,
         };
     }
@@ -2303,6 +2440,8 @@ impl SseDecode for crate::api::FrbModelInfo {
         let mut var_category = <String>::sse_decode(deserializer);
         let mut var_revisionTag = <String>::sse_decode(deserializer);
         let mut var_sizeLabel = <String>::sse_decode(deserializer);
+        let mut var_license = <String>::sse_decode(deserializer);
+        let mut var_isDesktopHeavy = <bool>::sse_decode(deserializer);
         let mut var_installed = <bool>::sse_decode(deserializer);
         let mut var_isLocalOnly = <bool>::sse_decode(deserializer);
         let mut var_engineIndex = <i32>::sse_decode(deserializer);
@@ -2313,6 +2452,8 @@ impl SseDecode for crate::api::FrbModelInfo {
             category: var_category,
             revision_tag: var_revisionTag,
             size_label: var_sizeLabel,
+            license: var_license,
+            is_desktop_heavy: var_isDesktopHeavy,
             installed: var_installed,
             is_local_only: var_isLocalOnly,
             engine_index: var_engineIndex,
@@ -2424,10 +2565,32 @@ impl SseDecode for crate::api::FrbSearchResponse {
         let mut var_hits = <Vec<crate::api::FrbSearchHit>>::sse_decode(deserializer);
         let mut var_searchModelMissing = <bool>::sse_decode(deserializer);
         let mut var_statusMessage = <String>::sse_decode(deserializer);
+        let mut var_verifyActive = <bool>::sse_decode(deserializer);
+        let mut var_verifyGen = <u64>::sse_decode(deserializer);
         return crate::api::FrbSearchResponse {
             hits: var_hits,
             search_model_missing: var_searchModelMissing,
             status_message: var_statusMessage,
+            verify_active: var_verifyActive,
+            verify_gen: var_verifyGen,
+        };
+    }
+}
+
+impl SseDecode for crate::api::FrbSearchVerifyProgress {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_verifyGen = <u64>::sse_decode(deserializer);
+        let mut var_done = <u32>::sse_decode(deserializer);
+        let mut var_total = <u32>::sse_decode(deserializer);
+        let mut var_matched = <u32>::sse_decode(deserializer);
+        let mut var_active = <bool>::sse_decode(deserializer);
+        return crate::api::FrbSearchVerifyProgress {
+            verify_gen: var_verifyGen,
+            done: var_done,
+            total: var_total,
+            matched: var_matched,
+            active: var_active,
         };
     }
 }
@@ -2636,6 +2799,18 @@ impl SseDecode for Vec<crate::api::FrbThumbRequest> {
     }
 }
 
+impl SseDecode for Vec<f32> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<f32>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<i64> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2676,6 +2851,17 @@ impl SseDecode for Option<f32> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<f32>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::api::FrbHeatmap> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::FrbHeatmap>::sse_decode(deserializer));
         } else {
             return None;
         }
@@ -2752,60 +2938,63 @@ fn pde_ffi_dispatcher_primary_impl(
     match func_id {
         1 => wire__crate__api__add_watched_dirs_impl(port, ptr, rust_vec_len, data_len),
         2 => wire__crate__api__cancel_scan_impl(port, ptr, rust_vec_len, data_len),
-        3 => wire__crate__api__delete_category_impl(port, ptr, rust_vec_len, data_len),
-        4 => wire__crate__api__delete_person_impl(port, ptr, rust_vec_len, data_len),
-        5 => wire__crate__api__desktop_copy_image_impl(port, ptr, rust_vec_len, data_len),
-        6 => wire__crate__api__desktop_open_external_impl(port, ptr, rust_vec_len, data_len),
-        7 => wire__crate__api__desktop_pick_folder_impl(port, ptr, rust_vec_len, data_len),
-        8 => wire__crate__api__desktop_share_file_impl(port, ptr, rust_vec_len, data_len),
-        9 => wire__crate__api__desktop_share_files_impl(port, ptr, rust_vec_len, data_len),
-        10 => wire__crate__api__desktop_trash_file_impl(port, ptr, rust_vec_len, data_len),
-        11 => wire__crate__api__desktop_trash_files_impl(port, ptr, rust_vec_len, data_len),
-        12 => wire__crate__api__download_model_impl(port, ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__exclude_assets_from_person_impl(port, ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__exclude_from_category_impl(port, ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__get_config_snapshot_impl(port, ptr, rust_vec_len, data_len),
-        16 => wire__crate__api__get_library_stats_impl(port, ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__get_viewer_detail_impl(port, ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__import_model_impl(port, ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__ingest_mediastore_entries_impl(port, ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__init_service_impl(port, ptr, rust_vec_len, data_len),
-        21 => wire__crate__api__list_albums_impl(port, ptr, rust_vec_len, data_len),
-        22 => wire__crate__api__list_categories_impl(port, ptr, rust_vec_len, data_len),
-        23 => wire__crate__api__list_collection_assets_impl(port, ptr, rust_vec_len, data_len),
-        24 => wire__crate__api__list_duplicates_impl(port, ptr, rust_vec_len, data_len),
-        25 => wire__crate__api__list_merge_suggestions_impl(port, ptr, rust_vec_len, data_len),
-        26 => wire__crate__api__list_models_impl(port, ptr, rust_vec_len, data_len),
-        27 => wire__crate__api__list_people_impl(port, ptr, rust_vec_len, data_len),
-        28 => wire__crate__api__list_person_assets_impl(port, ptr, rust_vec_len, data_len),
-        29 => wire__crate__api__list_timeline_impl(port, ptr, rust_vec_len, data_len),
-        30 => wire__crate__api__merge_people_impl(port, ptr, rust_vec_len, data_len),
-        31 => wire__crate__api__recluster_people_impl(port, ptr, rust_vec_len, data_len),
-        32 => wire__crate__api__reject_person_pair_impl(port, ptr, rust_vec_len, data_len),
-        33 => wire__crate__api__remove_asset_record_impl(port, ptr, rust_vec_len, data_len),
-        34 => wire__crate__api__remove_asset_records_impl(port, ptr, rust_vec_len, data_len),
-        35 => wire__crate__api__remove_model_impl(port, ptr, rust_vec_len, data_len),
-        36 => wire__crate__api__remove_watched_dir_impl(port, ptr, rust_vec_len, data_len),
-        37 => wire__crate__api__rename_person_impl(port, ptr, rust_vec_len, data_len),
-        38 => wire__crate__api__request_visible_thumbs_impl(port, ptr, rust_vec_len, data_len),
-        39 => wire__crate__api__rescore_categories_impl(port, ptr, rust_vec_len, data_len),
-        40 => wire__crate__api__run_pipeline_impl(port, ptr, rust_vec_len, data_len),
-        41 => wire__crate__api__run_scan_all_impl(port, ptr, rust_vec_len, data_len),
-        42 => wire__crate__api__run_scan_now_impl(port, ptr, rust_vec_len, data_len),
-        43 => wire__crate__api__save_custom_category_impl(port, ptr, rust_vec_len, data_len),
-        44 => wire__crate__api__save_handover_config_impl(port, ptr, rust_vec_len, data_len),
-        45 => wire__crate__api__search_hybrid_impl(port, ptr, rust_vec_len, data_len),
-        46 => wire__crate__api__set_auto_scan_config_impl(port, ptr, rust_vec_len, data_len),
-        47 => wire__crate__api__set_engine_config_impl(port, ptr, rust_vec_len, data_len),
-        48 => wire__crate__api__set_face_model_impl(port, ptr, rust_vec_len, data_len),
-        49 => wire__crate__api__set_person_hidden_impl(port, ptr, rust_vec_len, data_len),
-        50 => wire__crate__api__set_theme_mode_impl(port, ptr, rust_vec_len, data_len),
-        51 => wire__crate__api__shutdown_service_impl(port, ptr, rust_vec_len, data_len),
-        52 => wire__crate__api__start_background_services_impl(port, ptr, rust_vec_len, data_len),
-        53 => wire__crate__api__subscribe_events_impl(port, ptr, rust_vec_len, data_len),
-        54 => wire__crate__api__test_handover_impl(port, ptr, rust_vec_len, data_len),
-        55 => wire__crate__api__toggle_favorite_impl(port, ptr, rust_vec_len, data_len),
-        56 => wire__crate__api__undo_last_merge_impl(port, ptr, rust_vec_len, data_len),
+        3 => wire__crate__api__cancel_search_verify_impl(port, ptr, rust_vec_len, data_len),
+        4 => wire__crate__api__delete_category_impl(port, ptr, rust_vec_len, data_len),
+        5 => wire__crate__api__delete_person_impl(port, ptr, rust_vec_len, data_len),
+        6 => wire__crate__api__desktop_copy_image_impl(port, ptr, rust_vec_len, data_len),
+        7 => wire__crate__api__desktop_open_external_impl(port, ptr, rust_vec_len, data_len),
+        8 => wire__crate__api__desktop_pick_folder_impl(port, ptr, rust_vec_len, data_len),
+        9 => wire__crate__api__desktop_share_file_impl(port, ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__desktop_share_files_impl(port, ptr, rust_vec_len, data_len),
+        11 => wire__crate__api__desktop_trash_file_impl(port, ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__desktop_trash_files_impl(port, ptr, rust_vec_len, data_len),
+        13 => wire__crate__api__download_model_impl(port, ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__exclude_assets_from_person_impl(port, ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__exclude_from_category_impl(port, ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__get_config_snapshot_impl(port, ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__get_library_stats_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__get_search_heatmap_impl(port, ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__get_viewer_detail_impl(port, ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__import_model_impl(port, ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__ingest_mediastore_entries_impl(port, ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__init_service_impl(port, ptr, rust_vec_len, data_len),
+        23 => wire__crate__api__list_albums_impl(port, ptr, rust_vec_len, data_len),
+        24 => wire__crate__api__list_categories_impl(port, ptr, rust_vec_len, data_len),
+        25 => wire__crate__api__list_collection_assets_impl(port, ptr, rust_vec_len, data_len),
+        26 => wire__crate__api__list_duplicates_impl(port, ptr, rust_vec_len, data_len),
+        27 => wire__crate__api__list_merge_suggestions_impl(port, ptr, rust_vec_len, data_len),
+        28 => wire__crate__api__list_models_impl(port, ptr, rust_vec_len, data_len),
+        29 => wire__crate__api__list_people_impl(port, ptr, rust_vec_len, data_len),
+        30 => wire__crate__api__list_person_assets_impl(port, ptr, rust_vec_len, data_len),
+        31 => wire__crate__api__list_timeline_impl(port, ptr, rust_vec_len, data_len),
+        32 => wire__crate__api__merge_people_impl(port, ptr, rust_vec_len, data_len),
+        33 => wire__crate__api__recluster_people_impl(port, ptr, rust_vec_len, data_len),
+        34 => wire__crate__api__reject_person_pair_impl(port, ptr, rust_vec_len, data_len),
+        35 => wire__crate__api__remove_asset_record_impl(port, ptr, rust_vec_len, data_len),
+        36 => wire__crate__api__remove_asset_records_impl(port, ptr, rust_vec_len, data_len),
+        37 => wire__crate__api__remove_model_impl(port, ptr, rust_vec_len, data_len),
+        38 => wire__crate__api__remove_watched_dir_impl(port, ptr, rust_vec_len, data_len),
+        39 => wire__crate__api__rename_person_impl(port, ptr, rust_vec_len, data_len),
+        40 => wire__crate__api__request_visible_thumbs_impl(port, ptr, rust_vec_len, data_len),
+        41 => wire__crate__api__rescore_categories_impl(port, ptr, rust_vec_len, data_len),
+        42 => wire__crate__api__run_pipeline_impl(port, ptr, rust_vec_len, data_len),
+        43 => wire__crate__api__run_scan_all_impl(port, ptr, rust_vec_len, data_len),
+        44 => wire__crate__api__run_scan_now_impl(port, ptr, rust_vec_len, data_len),
+        45 => wire__crate__api__save_custom_category_impl(port, ptr, rust_vec_len, data_len),
+        46 => wire__crate__api__save_handover_config_impl(port, ptr, rust_vec_len, data_len),
+        47 => wire__crate__api__search_hybrid_impl(port, ptr, rust_vec_len, data_len),
+        48 => wire__crate__api__set_auto_scan_config_impl(port, ptr, rust_vec_len, data_len),
+        49 => wire__crate__api__set_d1_config_impl(port, ptr, rust_vec_len, data_len),
+        50 => wire__crate__api__set_engine_config_impl(port, ptr, rust_vec_len, data_len),
+        51 => wire__crate__api__set_face_model_impl(port, ptr, rust_vec_len, data_len),
+        52 => wire__crate__api__set_person_hidden_impl(port, ptr, rust_vec_len, data_len),
+        53 => wire__crate__api__set_theme_mode_impl(port, ptr, rust_vec_len, data_len),
+        54 => wire__crate__api__shutdown_service_impl(port, ptr, rust_vec_len, data_len),
+        55 => wire__crate__api__start_background_services_impl(port, ptr, rust_vec_len, data_len),
+        56 => wire__crate__api__subscribe_events_impl(port, ptr, rust_vec_len, data_len),
+        57 => wire__crate__api__test_handover_impl(port, ptr, rust_vec_len, data_len),
+        58 => wire__crate__api__toggle_favorite_impl(port, ptr, rust_vec_len, data_len),
+        59 => wire__crate__api__undo_last_merge_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -2944,6 +3133,9 @@ impl flutter_rust_bridge::IntoDart for crate::api::FrbConfigSnapshot {
             self.eg2_mrl_index.into_into_dart().into_dart(),
             self.ep_pref_index.into_into_dart().into_dart(),
             self.active_face_model.into_into_dart().into_dart(),
+            self.d1_verify_enabled.into_into_dart().into_dart(),
+            self.d1_threshold.into_into_dart().into_dart(),
+            self.d1_max_candidates.into_into_dart().into_dart(),
             self.handover_url.into_into_dart().into_dart(),
             self.handover_secret.into_into_dart().into_dart(),
             self.handover_hmac.into_into_dart().into_dart(),
@@ -3046,6 +3238,15 @@ impl flutter_rust_bridge::IntoDart for crate::api::FrbEvent {
             crate::api::FrbEvent::RefreshNeeded(field0) => {
                 [10.into_dart(), field0.into_into_dart().into_dart()].into_dart()
             }
+            crate::api::FrbEvent::SearchVerifyProgress(field0) => {
+                [11.into_dart(), field0.into_into_dart().into_dart()].into_dart()
+            }
+            crate::api::FrbEvent::SearchVerifyHit { verify_gen, hit } => [
+                12.into_dart(),
+                verify_gen.into_into_dart().into_dart(),
+                hit.into_into_dart().into_dart(),
+            ]
+            .into_dart(),
             _ => {
                 unimplemented!("");
             }
@@ -3078,6 +3279,23 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::FrbHandoverResult>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FrbHeatmap {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.grid_h.into_into_dart().into_dart(),
+            self.grid_w.into_into_dart().into_dart(),
+            self.values.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::FrbHeatmap {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FrbHeatmap> for crate::api::FrbHeatmap {
+    fn into_into_dart(self) -> crate::api::FrbHeatmap {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::FrbLibraryStats {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -3097,6 +3315,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::FrbLibraryStats {
             self.active_engine_installed.into_into_dart().into_dart(),
             self.face_model_installed.into_into_dart().into_dart(),
             self.ocr_model_installed.into_into_dart().into_dart(),
+            self.d1_model_installed.into_into_dart().into_dart(),
             self.auto_paused_summary.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -3148,6 +3367,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::FrbModelInfo {
             self.category.into_into_dart().into_dart(),
             self.revision_tag.into_into_dart().into_dart(),
             self.size_label.into_into_dart().into_dart(),
+            self.license.into_into_dart().into_dart(),
+            self.is_desktop_heavy.into_into_dart().into_dart(),
             self.installed.into_into_dart().into_dart(),
             self.is_local_only.into_into_dart().into_dart(),
             self.engine_index.into_into_dart().into_dart(),
@@ -3291,6 +3512,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::FrbSearchResponse {
             self.hits.into_into_dart().into_dart(),
             self.search_model_missing.into_into_dart().into_dart(),
             self.status_message.into_into_dart().into_dart(),
+            self.verify_active.into_into_dart().into_dart(),
+            self.verify_gen.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -3300,6 +3523,30 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::FrbSearchResponse>
     for crate::api::FrbSearchResponse
 {
     fn into_into_dart(self) -> crate::api::FrbSearchResponse {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FrbSearchVerifyProgress {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.verify_gen.into_into_dart().into_dart(),
+            self.done.into_into_dart().into_dart(),
+            self.total.into_into_dart().into_dart(),
+            self.matched.into_into_dart().into_dart(),
+            self.active.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::FrbSearchVerifyProgress
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FrbSearchVerifyProgress>
+    for crate::api::FrbSearchVerifyProgress
+{
+    fn into_into_dart(self) -> crate::api::FrbSearchVerifyProgress {
         self
     }
 }
@@ -3459,6 +3706,9 @@ impl SseEncode for crate::api::FrbConfigSnapshot {
         <i32>::sse_encode(self.eg2_mrl_index, serializer);
         <i32>::sse_encode(self.ep_pref_index, serializer);
         <String>::sse_encode(self.active_face_model, serializer);
+        <bool>::sse_encode(self.d1_verify_enabled, serializer);
+        <f32>::sse_encode(self.d1_threshold, serializer);
+        <u32>::sse_encode(self.d1_max_candidates, serializer);
         <String>::sse_encode(self.handover_url, serializer);
         <String>::sse_encode(self.handover_secret, serializer);
         <bool>::sse_encode(self.handover_hmac, serializer);
@@ -3538,6 +3788,15 @@ impl SseEncode for crate::api::FrbEvent {
                 <i32>::sse_encode(10, serializer);
                 <crate::api::FrbRefreshScope>::sse_encode(field0, serializer);
             }
+            crate::api::FrbEvent::SearchVerifyProgress(field0) => {
+                <i32>::sse_encode(11, serializer);
+                <crate::api::FrbSearchVerifyProgress>::sse_encode(field0, serializer);
+            }
+            crate::api::FrbEvent::SearchVerifyHit { verify_gen, hit } => {
+                <i32>::sse_encode(12, serializer);
+                <u64>::sse_encode(verify_gen, serializer);
+                <crate::api::FrbSearchHit>::sse_encode(hit, serializer);
+            }
             _ => {
                 unimplemented!("");
             }
@@ -3551,6 +3810,15 @@ impl SseEncode for crate::api::FrbHandoverResult {
         <bool>::sse_encode(self.ok, serializer);
         <String>::sse_encode(self.message, serializer);
         <i32>::sse_encode(self.kind, serializer);
+    }
+}
+
+impl SseEncode for crate::api::FrbHeatmap {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u32>::sse_encode(self.grid_h, serializer);
+        <u32>::sse_encode(self.grid_w, serializer);
+        <Vec<f32>>::sse_encode(self.values, serializer);
     }
 }
 
@@ -3573,6 +3841,7 @@ impl SseEncode for crate::api::FrbLibraryStats {
         <bool>::sse_encode(self.active_engine_installed, serializer);
         <bool>::sse_encode(self.face_model_installed, serializer);
         <bool>::sse_encode(self.ocr_model_installed, serializer);
+        <bool>::sse_encode(self.d1_model_installed, serializer);
         <String>::sse_encode(self.auto_paused_summary, serializer);
     }
 }
@@ -3601,6 +3870,8 @@ impl SseEncode for crate::api::FrbModelInfo {
         <String>::sse_encode(self.category, serializer);
         <String>::sse_encode(self.revision_tag, serializer);
         <String>::sse_encode(self.size_label, serializer);
+        <String>::sse_encode(self.license, serializer);
+        <bool>::sse_encode(self.is_desktop_heavy, serializer);
         <bool>::sse_encode(self.installed, serializer);
         <bool>::sse_encode(self.is_local_only, serializer);
         <i32>::sse_encode(self.engine_index, serializer);
@@ -3693,6 +3964,19 @@ impl SseEncode for crate::api::FrbSearchResponse {
         <Vec<crate::api::FrbSearchHit>>::sse_encode(self.hits, serializer);
         <bool>::sse_encode(self.search_model_missing, serializer);
         <String>::sse_encode(self.status_message, serializer);
+        <bool>::sse_encode(self.verify_active, serializer);
+        <u64>::sse_encode(self.verify_gen, serializer);
+    }
+}
+
+impl SseEncode for crate::api::FrbSearchVerifyProgress {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u64>::sse_encode(self.verify_gen, serializer);
+        <u32>::sse_encode(self.done, serializer);
+        <u32>::sse_encode(self.total, serializer);
+        <u32>::sse_encode(self.matched, serializer);
+        <bool>::sse_encode(self.active, serializer);
     }
 }
 
@@ -3856,6 +4140,16 @@ impl SseEncode for Vec<crate::api::FrbThumbRequest> {
     }
 }
 
+impl SseEncode for Vec<f32> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <f32>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<i64> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -3892,6 +4186,16 @@ impl SseEncode for Option<f32> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <f32>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::FrbHeatmap> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::FrbHeatmap>::sse_encode(value, serializer);
         }
     }
 }

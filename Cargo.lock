@@ -2295,7 +2295,9 @@ dependencies = [
 name = "lumen-ml-ort"
 version = "0.2.6"
 dependencies = [
+ "half",
  "hex",
+ "lru",
  "lumen-core",
  "lumen-ml-api",
  "lumen-ml-preprocess",
@@ -2827,6 +2829,7 @@ version = "2.0.0-rc.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37c87aa7a90b7ff3e0fe36cccd475df8d67f15f07f4d6c370c4b38464232813c"
 dependencies = [
+ "half",
  "libloading",
  "ndarray",
  "ort-sys",

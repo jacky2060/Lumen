@@ -72,6 +72,8 @@ Lumen works as a fast offline gallery with **no models installed**. Download, im
 | **Faces — High Accuracy** | Face Grouping | `37.0 MB` | MIT / Apache-2.0 | Better at tricky angles and lighting |
 | **Text Recognition (OCR)** | Text Search | `16.0 MB` | Apache-2.0 | Reads text in photos and screenshots |
 | **Subject Cutout** | Background Isolation | `42.4 MB` | Apache-2.0 | Coming soon |
+| **ColQwen3.5 4.5B** | Smart Search + Heatmaps (Desktop) | `3.15 GB` | Apache-2.0 | Opt-in high-RAM multilingual late-interaction image & text retrieval |
+| **d1-2B Search Verifier** | Search Verification (Desktop) | `2.00 GB` | LFM Open License v1.0 | Opt-in Stage-2 verifier streaming out false positives; royalty-free under $10M commercial revenue |
 
 ## Local Data Paths
 

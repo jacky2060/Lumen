@@ -10,6 +10,7 @@ import '../src/rust/api.dart' as rust;
 import '../state/lumen_state.dart';
 import '../widgets/animated_gif_view.dart';
 import '../widgets/asset_grid.dart';
+import '../widgets/heatmap_overlay.dart';
 import '../widgets/video_player_surface.dart';
 import 'viewer_gestures.dart';
 
@@ -31,6 +32,10 @@ class _ViewerOverlayState extends State<ViewerOverlay>
   Animation<Matrix4>? _zoomAnim;
 
   bool _showInfo = false;
+  bool _showHeatmap = false;
+  double _heatmapOpacity = 0.60;
+  final Map<String, rust.FrbHeatmap?> _heatmapCache = {};
+  String? _heatmapLoadingKey;
   bool _chromeVisible = true;
   double _quarterTurns = 0;
   double? _displayAngleRad;
@@ -206,6 +211,24 @@ class _ViewerOverlayState extends State<ViewerOverlay>
       _dismissOffsetY = 0.0;
       _txCtrl.value = Matrix4.identity();
     });
+  }
+
+  void _ensureHeatmapLoaded(LumenState s, rust.FrbAsset asset) {
+    if (!_showHeatmap || asset.isVideo || !s.isColQwenSearchHit(asset.id)) return;
+    final key = '${asset.id}:${s.searchQuery}';
+    if (_heatmapCache.containsKey(key) || _heatmapLoadingKey == key) return;
+    setState(() => _heatmapLoadingKey = key);
+    unawaited(
+      s.fetchSearchHeatmap(asset.id).then((hm) {
+        if (!mounted) return;
+        setState(() {
+          _heatmapCache[key] = hm;
+          if (_heatmapLoadingKey == key) {
+            _heatmapLoadingKey = null;
+          }
+        });
+      }),
+    );
   }
 
   void _toggleChrome() {
@@ -422,6 +445,9 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                           onPageChanged: (idx) {
                             _resetTransform();
                             s.stepViewerTo(idx);
+                            if (idx >= 0 && idx < s.viewerList.length) {
+                              _ensureHeatmapLoaded(s, s.viewerList[idx]);
+                            }
                           },
                           itemBuilder: (context, idx) {
                             final item = s.viewerList[idx];
@@ -469,12 +495,16 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                                 : imgPath;
 
                             final angleRad = isCurrent ? _currentAngleRad : 0.0;
-                            final rawW = (item.width ?? 0).toDouble();
-                            final rawH = (item.height ?? 0).toDouble();
-                            final swap = item.orientation == 5 ||
-                                item.orientation == 6 ||
-                                item.orientation == 7 ||
-                                item.orientation == 8;
+                            final metaAsset =
+                                (isCurrent && detail != null && detail.asset.id == item.id)
+                                    ? detail.asset
+                                    : item;
+                            final rawW = (metaAsset.width ?? 0).toDouble();
+                            final rawH = (metaAsset.height ?? 0).toDouble();
+                            final swap = metaAsset.orientation == 5 ||
+                                metaAsset.orientation == 6 ||
+                                metaAsset.orientation == 7 ||
+                                metaAsset.orientation == 8;
                             final imgW = swap ? rawH : rawW;
                             final imgH = swap ? rawW : rawH;
                             return LayoutBuilder(
@@ -534,30 +564,62 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                                         child: SizedBox(
                                           width: box.maxWidth,
                                           height: box.maxHeight,
-                                          child: (isCurrent && isGifAsset(item))
-                                              ? AnimatedGifView(
-                                                  key: ValueKey('gif_${item.id}'),
-                                                  path: displayPath,
-                                                  fallbackThumbPath: item.thumbPath,
-                                                  fit: BoxFit.contain,
-                                                  errorBuilder: (_, _) => _FallbackMedia(
-                                                    thumbPath: item.thumbPath,
-                                                    isVideo: false,
-                                                    isCorrupt: true,
-                                                    onOpenExternal: () => s.openExternal(item.path),
-                                                  ),
-                                                )
-                                              : Image.file(
-                                                  File(displayPath),
-                                                  fit: BoxFit.contain,
-                                                  gaplessPlayback: true,
-                                                  errorBuilder: (_, _, _) => _FallbackMedia(
-                                                    thumbPath: item.thumbPath,
-                                                    isVideo: false,
-                                                    isCorrupt: true,
-                                                    onOpenExternal: () => s.openExternal(item.path),
-                                                  ),
+                                          child: Stack(
+                                            fit: StackFit.expand,
+                                            children: [
+                                              (isCurrent && isGifAsset(item))
+                                                  ? AnimatedGifView(
+                                                      key: ValueKey('gif_${item.id}'),
+                                                      path: displayPath,
+                                                      fallbackThumbPath: item.thumbPath,
+                                                      fit: BoxFit.contain,
+                                                      errorBuilder: (_, _) => _FallbackMedia(
+                                                        thumbPath: item.thumbPath,
+                                                        isVideo: false,
+                                                        isCorrupt: true,
+                                                        onOpenExternal: () => s.openExternal(item.path),
+                                                      ),
+                                                    )
+                                                  : Image.file(
+                                                      File(displayPath),
+                                                      fit: BoxFit.contain,
+                                                      gaplessPlayback: true,
+                                                      errorBuilder: (_, _, _) => _FallbackMedia(
+                                                        thumbPath: item.thumbPath,
+                                                        isVideo: false,
+                                                        isCorrupt: true,
+                                                        onOpenExternal: () => s.openExternal(item.path),
+                                                      ),
+                                                    ),
+                                              if (isCurrent &&
+                                                  _showHeatmap &&
+                                                  s.isColQwenSearchHit(item.id))
+                                                Builder(
+                                                  builder: (context) {
+                                                    final key = '${item.id}:${s.searchQuery}';
+                                                    final hm = _heatmapCache[key];
+                                                    if (hm == null) {
+                                                      return const SizedBox.shrink();
+                                                    }
+                                                    final ovW = imgW > 0 ? imgW : hm.gridW.toDouble();
+                                                    final ovH = imgH > 0 ? imgH : hm.gridH.toDouble();
+                                                    return FittedBox(
+                                                      fit: BoxFit.contain,
+                                                      child: SizedBox(
+                                                        width: ovW,
+                                                        height: ovH,
+                                                        child: HeatmapOverlay(
+                                                          gridW: hm.gridW,
+                                                          gridH: hm.gridH,
+                                                          values: hm.values,
+                                                          opacity: _heatmapOpacity,
+                                                        ),
+                                                      ),
+                                                    );
+                                                  },
                                                 ),
+                                            ],
+                                          ),
                                         ),
                                       ),
                                     ),
@@ -745,6 +807,33 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                             child: const Text('Exclude'),
                           ),
                         if (!asset.isVideo) ...[
+                          if (s.isColQwenSearchHit(asset.id))
+                            Builder(
+                              builder: (context) {
+                                final hmKey = '${asset.id}:${s.searchQuery}';
+                                final loading = _heatmapLoadingKey == hmKey;
+                                return IconButton(
+                                  tooltip: _showHeatmap
+                                      ? 'Hide match heatmap'
+                                      : 'Show match heatmap',
+                                  icon: Icon(
+                                    loading
+                                        ? Icons.hourglass_top_rounded
+                                        : Icons.gradient_rounded,
+                                    color: _showHeatmap
+                                        ? Theme.of(context).colorScheme.primary
+                                        : const Color(0xFFF0F1F6),
+                                  ),
+                                  onPressed: () {
+                                    final next = !_showHeatmap;
+                                    setState(() => _showHeatmap = next);
+                                    if (next) {
+                                      _ensureHeatmapLoaded(s, asset);
+                                    }
+                                  },
+                                );
+                              },
+                            ),
                           IconButton(
                             tooltip: 'Rotate 90° (R)',
                             icon: const Icon(Icons.rotate_right_rounded, color: Color(0xFFF0F1F6)),
@@ -831,6 +920,49 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                                 asset.path,
                                 textAlign: TextAlign.center,
                                 style: const TextStyle(color: Colors.white70, fontSize: 11),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      if (_showHeatmap &&
+                          !asset.isVideo &&
+                          s.isColQwenSearchHit(asset.id)) ...[
+                        const SizedBox(height: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+                          constraints: const BoxConstraints(maxWidth: 320),
+                          decoration: BoxDecoration(
+                            color: const Color(0xD91B1D24),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: Colors.white12),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.opacity_rounded,
+                                size: 16,
+                                color: Color(0xFFF0F1F6),
+                              ),
+                              Expanded(
+                                child: Slider(
+                                  value: _heatmapOpacity,
+                                  min: 0.15,
+                                  max: 1.0,
+                                  onChanged: (v) => setState(() => _heatmapOpacity = v),
+                                ),
+                              ),
+                              SizedBox(
+                                width: 34,
+                                child: Text(
+                                  '${(_heatmapOpacity * 100).round()}%',
+                                  textAlign: TextAlign.right,
+                                  style: const TextStyle(
+                                    color: Color(0xFFF0F1F6),
+                                    fontSize: 11,
+                                  ),
+                                ),
                               ),
                             ],
                           ),
