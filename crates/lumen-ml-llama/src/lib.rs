@@ -11,7 +11,7 @@ pub use ffi::has_gpu_backend;
 pub const COLQWEN35_GGUF_GROUP_ID: &str = "colqwen3.5-4.5b-v3-gguf";
 pub const COLQWEN35_GGUF_REVISION_TAG: &str = "colqwen35-gguf-v1";
 pub const EG2_GGUF_GROUP_ID: &str = "embeddinggemma-2-gguf";
-pub const EG2_GGUF_REVISION_TAG: &str = "eg2-gguf-v1";
+pub const EG2_GGUF_REVISION_TAG: &str = "eg2-gguf-v2";
 pub const D1_OMNI_GGUF_GROUP_ID: &str = "d1-omni-2b-gguf";
 pub const D1_OMNI_GGUF_REVISION_TAG: &str = "d1-omni-2b-gguf-v1";
 

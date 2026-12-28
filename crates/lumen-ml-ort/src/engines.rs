@@ -61,7 +61,7 @@ pub fn engine_descriptor(kind: SearchEngineKind, active_ep: &str) -> ModelDescri
         },
         SearchEngineKind::EmbeddingGemma2Gguf => ModelDescriptor {
             id: ModelId("embeddinggemma-2-gguf".into()),
-            revision_tag: RevisionTag("eg2-gguf-v1".into()),
+            revision_tag: RevisionTag("eg2-gguf-v2".into()),
             engine_kind: kind,
             stored_dim: 768,
             supports_video: true,

@@ -384,15 +384,15 @@
       "display_name": "EmbeddingGemma 2 (GGUF / Vulkan)",
       "category": "search",
       "backend": "llama",
-      "revision_tag": "eg2-gguf-v1",
+      "revision_tag": "eg2-gguf-v2",
       "license": "Apache-2.0",
-      "description": "Fast llama.cpp Vulkan/CPU build of EmbeddingGemma 2 (Q8_0 + vision mmproj Q8_0; unused audio encoder stripped on install).",
+      "description": "Fast llama.cpp Vulkan/CPU build of EmbeddingGemma 2 (UD-Q5_K_XL + vision mmproj Q8_0; unused audio encoder stripped on install).",
       "artifacts": [
         {
-          "file_name": "embeddinggemma-2-Q8_0.gguf",
-          "url": "https://huggingface.co/unsloth/embeddinggemma-2-GGUF/resolve/031f0d4b35536f69ab3509d4893c923264fcf253/embeddinggemma-2-Q8_0.gguf",
-          "sha256": "6f1bd4ac6c5df7444f9cca7ca36cafe6cfa34cd6f49fefb1e0b4be8143aed8bc",
-          "size_bytes": 309855520
+          "file_name": "embeddinggemma-2-UD-Q5_K_XL.gguf",
+          "url": "https://huggingface.co/unsloth/embeddinggemma-2-GGUF/resolve/031f0d4b35536f69ab3509d4893c923264fcf253/embeddinggemma-2-UD-Q5_K_XL.gguf",
+          "sha256": "a9d7a3b7eb421113f05e964e10882676f10fff83811b7876d5bb983db7c7ac41",
+          "size_bytes": 210055680
         },
         {
           "file_name": "mmproj-Q8_0.gguf",

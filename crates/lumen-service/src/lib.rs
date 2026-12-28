@@ -1159,7 +1159,7 @@ impl LumenService {
                 &cfg.model_ep_overrides,
             );
             let eng = lumen_ml_llama::LlamaEmbeddingGemma2Engine::load_from_paths(
-                &dir.join("embeddinggemma-2-Q8_0.gguf"),
+                &dir.join("embeddinggemma-2-UD-Q5_K_XL.gguf"),
                 &dir.join("mmproj-Q8_0.gguf"),
                 ep,
             )
