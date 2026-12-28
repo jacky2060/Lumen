@@ -359,7 +359,9 @@ class _SettingsViewState extends State<SettingsView> {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     const Text('Processor:', style: TextStyle(fontSize: 12)),
-                    for (final (idx, lbl) in s.isAndroid
+                    for (final (idx, lbl) in (s.isAndroid &&
+                            s.activeEngineIndex != kEngineEmbeddingGemma2Gguf &&
+                            s.activeEngineIndex != kEngineColQwen35Gguf)
                         ? [
                             (kEpAutoOrGpu, 'Auto'),
                             (kEpCpuOnly, 'CPU Only'),
@@ -372,7 +374,10 @@ class _SettingsViewState extends State<SettingsView> {
                       ChoiceChip(
                         label: Text(lbl),
                         visualDensity: VisualDensity.compact,
-                        selected: s.epPrefIndex == idx,
+                        selected: (idx == kEpAutoOrGpu && s.epPrefIndex == kEpAndroidWebGpu &&
+                                (s.activeEngineIndex == kEngineEmbeddingGemma2Gguf ||
+                                    s.activeEngineIndex == kEngineColQwen35Gguf)) ||
+                            s.epPrefIndex == idx,
                         onSelected: (_) => s.setEngineConfig(s.activeEngineIndex, s.eg2MrlIndex, idx),
                       ),
                   ],

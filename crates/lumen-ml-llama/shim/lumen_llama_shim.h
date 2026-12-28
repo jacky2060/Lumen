@@ -55,6 +55,7 @@ void lumen_llama_free(lumen_llama_engine * eng);
 
 int32_t lumen_llama_embd_out(const lumen_llama_engine * eng);
 int32_t lumen_llama_pooling_type(const lumen_llama_engine * eng);
+int32_t lumen_llama_used_gpu(const lumen_llama_engine * eng);
 
 /* Embeds text (returns 0 on success, non-zero on error). */
 int32_t lumen_llama_embed_text(

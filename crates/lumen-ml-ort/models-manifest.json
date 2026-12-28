@@ -411,12 +411,12 @@
       "license": "Apache-2.0",
       "is_desktop_heavy": true,
       "image_max_tokens": 384,
-      "description": "High-accuracy multilingual late-interaction search via llama.cpp with Flash Attention and dynamic image token budget (~3.1 GB).",
+      "description": "High-accuracy multilingual late-interaction search via llama.cpp with Flash Attention and dynamic image token budget.",
       "artifacts": [
         {
           "file_name": "colqwen3.5-4.5B-v3-q4_k_m-headbf16.gguf",
           "url": "https://huggingface.co/jacky2060/colqwen3.5-4.5B-v3-GGUF/resolve/cda8b2a1bb5f8d327d4cbac401d83dcb567665ca/colqwen3.5-4.5B-v3-q4_k_m-headbf16.gguf",
-          "sha256": "5f63df067639fc247949e6318c87862dd3f8a9a6c0155175c44f8ec81f22a972",
+          "sha256": "5f63df067639fc247949e6318c87862dd7f8a9a6c0155175c44f8ec81f22a972",
           "size_bytes": 2742891744
         },
         {

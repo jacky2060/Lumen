@@ -4,6 +4,9 @@
 #endif
 #include <dlfcn.h>
 #endif
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
 
 #include "lumen_llama_shim.h"
 
@@ -89,9 +92,32 @@ std::vector<llama_token> collect_single_tokens(
     return out;
 }
 
+thread_local std::string g_last_error;
+
+void clear_last_error() {
+    g_last_error.clear();
+}
+
 void quiet_log_cb(enum ggml_log_level level, const char * text, void *) {
-    if (level >= GGML_LOG_LEVEL_ERROR) {
+    if (!text) return;
+#if defined(__ANDROID__)
+    if (level == GGML_LOG_LEVEL_ERROR) {
+        __android_log_write(ANDROID_LOG_ERROR, "LumenLlama", text);
+    } else if (level == GGML_LOG_LEVEL_WARN) {
+        __android_log_write(ANDROID_LOG_WARN, "LumenLlama", text);
+    }
+#endif
+    if (level == GGML_LOG_LEVEL_ERROR) {
         std::fputs(text, stderr);
+        if (g_last_error.size() < 384) {
+            if (!g_last_error.empty() && g_last_error.back() != ' ' && g_last_error.back() != '\n') {
+                g_last_error.push_back(' ');
+            }
+            g_last_error.append(text);
+            while (!g_last_error.empty() && (g_last_error.back() == '\n' || g_last_error.back() == '\r')) {
+                g_last_error.pop_back();
+            }
+        }
     }
 }
 
@@ -127,6 +153,7 @@ struct lumen_llama_engine {
     int32_t pooling = 0;
     bool embeddings = false;
     bool use_mrope = false;
+    bool used_gpu = false;
     float d1_temp_noul = 3.3829832077026367f;
     std::vector<llama_token> d1_yes_tokens;
     std::vector<llama_token> d1_no_tokens;
@@ -321,11 +348,12 @@ void lumen_llama_backend_init(void) {
         mtmd_log_set(quiet_log_cb, nullptr);
 #if defined(__linux__) || defined(__ANDROID__) || defined(__APPLE__)
         Dl_info dl_info{};
+        std::string resolved_fname;
         if (dladdr(reinterpret_cast<const void *>(&lumen_llama_backend_init), &dl_info) && dl_info.dli_fname) {
-            std::string dir(dl_info.dli_fname);
-            const auto slash = dir.rfind('/');
+            resolved_fname = dl_info.dli_fname;
+            const auto slash = resolved_fname.rfind('/');
             if (slash != std::string::npos) {
-                dir = dir.substr(0, slash);
+                std::string dir = resolved_fname.substr(0, slash);
                 for (int depth = 0; depth < 6 && ggml_backend_dev_count() == 0; ++depth) {
                     ggml_backend_load_all_from_path(dir.c_str());
                     if (ggml_backend_dev_count() == 0) {
@@ -341,6 +369,16 @@ void lumen_llama_backend_init(void) {
         if (ggml_backend_dev_count() == 0) {
             ggml_backend_load_all();
         }
+#if defined(__ANDROID__)
+        // Fallback when APK native libs are unextracted or dladdr returns a non-filesystem path.
+        if (ggml_backend_dev_count() == 0) {
+            ggml_backend_load("libggml-vulkan.so");
+            ggml_backend_load("libggml-cpu-android_armv8.0_1.so");
+        }
+        __android_log_print(ANDROID_LOG_INFO, "LumenLlama",
+            "backend_init done: dli_fname=%s n_devs=%zu",
+            resolved_fname.c_str(), ggml_backend_dev_count());
+#endif
 #else
         ggml_backend_load_all();
 #endif
@@ -372,14 +410,51 @@ lumen_llama_engine * lumen_llama_load(
     }
 
     try {
+        clear_last_error();
         lumen_llama_backend_init();
 
-        auto mparams = llama_model_default_params();
-        mparams.n_gpu_layers = params->n_gpu_layers;
+        const size_t n_devs = ggml_backend_dev_count();
+        std::vector<ggml_backend_dev_t> cpu_devs;
+        for (size_t i = 0; i < n_devs; ++i) {
+            ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+            if (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) {
+                cpu_devs.push_back(dev);
+            }
+        }
+        cpu_devs.push_back(nullptr);
 
-        llama_model * model = llama_model_load_from_file(params->model_path, mparams);
+        bool actual_use_gpu = (params->n_gpu_layers != 0);
+        llama_model * model = nullptr;
+
+        auto try_load_model = [&](bool use_gpu) -> llama_model * {
+            clear_last_error();
+            auto mparams = llama_model_default_params();
+            mparams.n_gpu_layers = use_gpu ? params->n_gpu_layers : 0;
+            // Pin CPU-only loads to CPU devices so broken/unsupported Vulkan GPUs
+            // (e.g. Adreno 610 lacking VK_KHR_16bit_storage) are never probed.
+            if (!use_gpu && cpu_devs.size() > 1) {
+                mparams.devices = cpu_devs.data();
+            }
+            return llama_model_load_from_file(params->model_path, mparams);
+        };
+
+        model = try_load_model(actual_use_gpu);
+        if (!model && actual_use_gpu) {
+#if defined(__ANDROID__)
+            __android_log_print(ANDROID_LOG_WARN, "LumenLlama",
+                "GPU model load failed (%s); falling back to CPU", g_last_error.c_str());
+#endif
+            actual_use_gpu = false;
+            model = try_load_model(false);
+        }
         if (!model) {
-            set_err(err, err_len, "failed to load GGUF model: %s", params->model_path);
+            if (!g_last_error.empty()) {
+                set_err(err, err_len, "failed to load GGUF model (devs=%zu): %s [%s]",
+                    n_devs, params->model_path, g_last_error.c_str());
+            } else {
+                set_err(err, err_len, "failed to load GGUF model (devs=%zu): %s",
+                    n_devs, params->model_path);
+            }
             return nullptr;
         }
 
@@ -404,29 +479,52 @@ lumen_llama_engine * lumen_llama_load(
         llama_context * ctx = llama_init_from_model(model, cparams);
         if (!ctx) {
             llama_model_free(model);
-            set_err(err, err_len, "failed to create llama_context for %s", params->model_path);
+            if (!g_last_error.empty()) {
+                set_err(err, err_len, "failed to create llama_context for %s [%s]",
+                    params->model_path, g_last_error.c_str());
+            } else {
+                set_err(err, err_len, "failed to create llama_context for %s", params->model_path);
+            }
             return nullptr;
         }
 
         mtmd_context * mtmd = nullptr;
         if (params->mmproj_path && params->mmproj_path[0] != '\0') {
-            auto mp = mtmd_context_params_default();
-            mp.use_gpu = (params->mmproj_use_gpu != 0);
-            mp.n_threads = n_threads;
-            mp.media_marker = LUMEN_MEDIA_MARKER;
-            mp.print_timings = false;
-            mp.flash_attn_type = cparams.flash_attn_type;
-            if (params->image_max_tokens > 0) {
-                mp.image_max_tokens = params->image_max_tokens;
+            bool actual_mmproj_gpu = actual_use_gpu && (params->mmproj_use_gpu != 0);
+            auto try_load_mtmd = [&](bool use_gpu) -> mtmd_context * {
+                clear_last_error();
+                auto mp = mtmd_context_params_default();
+                mp.use_gpu = use_gpu;
+                mp.n_threads = n_threads;
+                mp.media_marker = LUMEN_MEDIA_MARKER;
+                mp.print_timings = false;
+                mp.flash_attn_type = cparams.flash_attn_type;
+                if (params->image_max_tokens > 0) {
+                    mp.image_max_tokens = params->image_max_tokens;
+                }
+                if (params->image_min_tokens > 0) {
+                    mp.image_min_tokens = params->image_min_tokens;
+                }
+                return mtmd_init_from_file(params->mmproj_path, model, mp);
+            };
+            mtmd = try_load_mtmd(actual_mmproj_gpu);
+            if (!mtmd && actual_mmproj_gpu) {
+#if defined(__ANDROID__)
+                __android_log_print(ANDROID_LOG_WARN, "LumenLlama",
+                    "GPU mmproj load failed (%s); falling back to CPU", g_last_error.c_str());
+#endif
+                actual_mmproj_gpu = false;
+                mtmd = try_load_mtmd(false);
             }
-            if (params->image_min_tokens > 0) {
-                mp.image_min_tokens = params->image_min_tokens;
-            }
-            mtmd = mtmd_init_from_file(params->mmproj_path, model, mp);
             if (!mtmd) {
                 llama_free(ctx);
                 llama_model_free(model);
-                set_err(err, err_len, "failed to load mmproj: %s", params->mmproj_path);
+                if (!g_last_error.empty()) {
+                    set_err(err, err_len, "failed to load mmproj: %s [%s]",
+                        params->mmproj_path, g_last_error.c_str());
+                } else {
+                    set_err(err, err_len, "failed to load mmproj: %s", params->mmproj_path);
+                }
                 return nullptr;
             }
         }
@@ -441,6 +539,7 @@ lumen_llama_engine * lumen_llama_load(
         eng->pooling = static_cast<int32_t>(llama_pooling_type(ctx));
         eng->embeddings = (params->embeddings != 0);
         eng->use_mrope = mtmd ? mtmd_decode_use_mrope(mtmd) : false;
+        eng->used_gpu = actual_use_gpu;
 
         // Read optional lfm3-d1-omni decision temperature metadata & label tokens.
         const std::string arch = meta_str(model, "general.architecture");
@@ -484,6 +583,10 @@ int32_t lumen_llama_embd_out(const lumen_llama_engine * eng) {
 
 int32_t lumen_llama_pooling_type(const lumen_llama_engine * eng) {
     return eng ? eng->pooling : -1;
+}
+
+int32_t lumen_llama_used_gpu(const lumen_llama_engine * eng) {
+    return eng && eng->used_gpu ? 1 : 0;
 }
 
 int32_t lumen_llama_embed_text(

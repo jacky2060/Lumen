@@ -106,6 +106,7 @@ impl ModelManager {
             }
             installed.push(dst);
         }
+        prune_stale_group_files(&dst_dir, group);
         Ok(installed)
     }
 
@@ -299,6 +300,7 @@ impl ModelManager {
             }
             installed.push(dst);
         }
+        prune_stale_group_files(&dst_dir, group);
         Ok(installed)
     }
 
@@ -312,6 +314,33 @@ impl ModelManager {
 fn is_mmproj_gguf(file_name: &str) -> bool {
     let lower = file_name.to_ascii_lowercase();
     lower.starts_with("mmproj") && lower.ends_with(".gguf")
+}
+
+/// Removes regular files in `group_dir` that are no longer part of the group's manifest
+/// (e.g., an older quant left behind after a manifest default upgrade).
+fn prune_stale_group_files(group_dir: &Path, group: &ModelGroupSpec) {
+    let Ok(entries) = fs::read_dir(group_dir) else {
+        return;
+    };
+    let expected: std::collections::HashSet<&str> = group
+        .artifacts
+        .iter()
+        .map(|a| a.file_name.as_str())
+        .collect();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !expected.contains(name) && !name.ends_with(".tmp") {
+            if fs::remove_file(&path).is_ok() {
+                tracing::info!(file = %path.display(), "removed stale model artifact");
+            }
+        }
+    }
 }
 
 pub fn sha256_file(path: &Path) -> Result<String, MlError> {

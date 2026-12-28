@@ -57,6 +57,7 @@ unsafe extern "C" {
     ) -> *mut LumenLlamaEngineRaw;
     fn lumen_llama_free(eng: *mut LumenLlamaEngineRaw);
     fn lumen_llama_embd_out(eng: *const LumenLlamaEngineRaw) -> i32;
+    fn lumen_llama_used_gpu(eng: *const LumenLlamaEngineRaw) -> i32;
     fn lumen_llama_embed_text(
         eng: *mut LumenLlamaEngineRaw,
         text: *const c_char,
@@ -184,7 +185,8 @@ impl LlamaEngine {
         let nn = NonNull::new(raw)
             .ok_or_else(|| MlError::Runtime(format!("llama load failed: {}", err_buf_to_string(&err))))?;
         let n_embd_out = unsafe { lumen_llama_embd_out(nn.as_ptr()) }.max(0) as usize;
-        let active_ep = if cfg.use_gpu {
+        let used_gpu = unsafe { lumen_llama_used_gpu(nn.as_ptr()) } != 0;
+        let active_ep = if used_gpu {
             if cfg!(target_os = "macos") {
                 "metal"
             } else {
