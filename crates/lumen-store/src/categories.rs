@@ -194,6 +194,25 @@ impl LumenStore {
         Ok(inserted)
     }
 
+    /// Removes automatic category scores produced by `model_id`, preserving manual assignments
+    /// and user exclusions.
+    pub fn clear_auto_category_scores_for_model(&self, model_id: &str) -> Result<usize> {
+        self.conn_ref()
+            .execute(
+                "DELETE FROM asset_categories WHERE model_id = ?1 AND is_manual = 0",
+                params![model_id],
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))
+    }
+
+    /// Removes all automatic category scores across all models, preserving manual assignments
+    /// and user exclusions.
+    pub fn clear_all_auto_category_scores(&self) -> Result<usize> {
+        self.conn_ref()
+            .execute("DELETE FROM asset_categories WHERE is_manual = 0", [])
+            .map_err(|e| LumenError::Database(e.to_string()))
+    }
+
     pub fn list_category_assets(&self, id_or_name: &str) -> Result<Vec<(AssetId, f32)>> {
         let mut stmt = self
             .conn_ref()
@@ -352,5 +371,80 @@ mod tests {
             .map(|a| a.id)
             .collect();
         assert_eq!(by_date, vec![newest_low, mid_mtime, older_best]);
+    }
+
+    #[test]
+    fn clear_auto_category_scores_preserves_manual_and_exclusions() {
+        let store = LumenStore::open_in_memory().unwrap();
+        let mk = |p: &str, h: &str| AssetUpsert {
+            path: PathBuf::from(p),
+            sha256: h.into(),
+            kind: AssetKind::Image,
+            mime_type: "image/jpeg".into(),
+            size_bytes: 100,
+            mtime_ms: 1_000,
+            metadata: MediaMetadata::default(),
+            is_corrupt: false,
+            last_error: None,
+        };
+        let a_m1 = store.upsert_asset(&mk("/c/m1.jpg", "cm1")).unwrap();
+        let a_m2 = store.upsert_asset(&mk("/c/m2.jpg", "cm2")).unwrap();
+        let a_man = store.upsert_asset(&mk("/c/man.jpg", "cman")).unwrap();
+        let cat = store
+            .upsert_category(None, "ClearCat", "clear", 0.5, true)
+            .unwrap();
+        store
+            .replace_category_scores(&cat.id, "m1", &[(a_m1, 0.9)])
+            .unwrap();
+        store
+            .conn_ref()
+            .execute(
+                "INSERT INTO asset_categories(asset_id, category_id, model_id, score, is_manual)
+                 VALUES (?1, ?2, 'm2', 0.8, 0)",
+                params![a_m2.0, cat.id],
+            )
+            .unwrap();
+        store
+            .conn_ref()
+            .execute(
+                "INSERT INTO asset_categories(asset_id, category_id, model_id, score, is_manual)
+                 VALUES (?1, ?2, 'manual', 1.0, 1)",
+                params![a_man.0, cat.id],
+            )
+            .unwrap();
+        store.exclude_asset_from_category(&cat.id, a_m1).unwrap();
+
+        assert_eq!(store.clear_auto_category_scores_for_model("m1").unwrap(), 0); // already excluded
+        let by_model = store.clear_auto_category_scores_for_model("m2").unwrap();
+        assert_eq!(by_model, 1);
+        assert_eq!(
+            store
+                .list_category_assets(&cat.id)
+                .unwrap()
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>(),
+            vec![a_man]
+        );
+        assert!(store.category_exclusions(&cat.id).unwrap().contains(&a_m1));
+
+        store
+            .conn_ref()
+            .execute(
+                "INSERT INTO asset_categories(asset_id, category_id, model_id, score, is_manual)
+                 VALUES (?1, ?2, 'm3', 0.7, 0)",
+                params![a_m2.0, cat.id],
+            )
+            .unwrap();
+        assert_eq!(store.clear_all_auto_category_scores().unwrap(), 1);
+        assert_eq!(
+            store
+                .list_category_assets(&cat.id)
+                .unwrap()
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>(),
+            vec![a_man]
+        );
     }
 }

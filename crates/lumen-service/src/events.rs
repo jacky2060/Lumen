@@ -143,6 +143,7 @@ pub struct ModelInfo {
     pub size_label: String,
     pub license: String,
     pub is_desktop_heavy: bool,
+    pub deprecated: bool,
     pub installed: bool,
     pub is_local_only: bool,
     /// 2=EG2, 3=CLIP, 4=SigLIP2 INT8, 5=ColQwen3.5, 6=EG2 GGUF, 7=ColQwen3.5 GGUF, -1=non-search

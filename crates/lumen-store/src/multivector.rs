@@ -704,6 +704,23 @@ impl LumenStore {
         })
     }
 
+    /// Deletes all stored multi-vector embeddings for `model_id` and returns the number of removed rows.
+    pub fn delete_multivector_for_model(&self, model_id: &str) -> Result<usize> {
+        self.conn_ref()
+            .execute(
+                "DELETE FROM multivector_embeddings WHERE model_id = ?1",
+                params![model_id],
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))
+    }
+
+    /// Deletes all stored multi-vector embeddings across all models and returns the number of removed rows.
+    pub fn delete_all_multivector(&self) -> Result<usize> {
+        self.conn_ref()
+            .execute("DELETE FROM multivector_embeddings", [])
+            .map_err(|e| LumenError::Database(e.to_string()))
+    }
+
     pub fn load_multivector_entry(
         &self,
         asset_id: i64,

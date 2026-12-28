@@ -114,6 +114,9 @@ Future<void> setD1Config({
 Future<void> setColqwenMaxTokens({required int tokens}) =>
     RustLib.instance.api.crateApiSetColqwenMaxTokens(tokens: tokens);
 
+Future<BigInt> clearEmbeddings({required bool allModels}) =>
+    RustLib.instance.api.crateApiClearEmbeddings(allModels: allModels);
+
 Future<void> setVerifierModel({required String modelId}) =>
     RustLib.instance.api.crateApiSetVerifierModel(modelId: modelId);
 
@@ -887,6 +890,7 @@ class FrbModelInfo {
   final String sizeLabel;
   final String license;
   final bool isDesktopHeavy;
+  final bool deprecated;
   final bool installed;
   final bool isLocalOnly;
   final int engineIndex;
@@ -900,6 +904,7 @@ class FrbModelInfo {
     required this.sizeLabel,
     required this.license,
     required this.isDesktopHeavy,
+    required this.deprecated,
     required this.installed,
     required this.isLocalOnly,
     required this.engineIndex,
@@ -915,6 +920,7 @@ class FrbModelInfo {
       sizeLabel.hashCode ^
       license.hashCode ^
       isDesktopHeavy.hashCode ^
+      deprecated.hashCode ^
       installed.hashCode ^
       isLocalOnly.hashCode ^
       engineIndex.hashCode;
@@ -932,6 +938,7 @@ class FrbModelInfo {
           sizeLabel == other.sizeLabel &&
           license == other.license &&
           isDesktopHeavy == other.isDesktopHeavy &&
+          deprecated == other.deprecated &&
           installed == other.installed &&
           isLocalOnly == other.isLocalOnly &&
           engineIndex == other.engineIndex;

@@ -224,6 +224,8 @@ pub struct ModelGroupSpec {
     pub description: String,
     #[serde(default)]
     pub is_desktop_heavy: bool,
+    #[serde(default)]
+    pub deprecated: bool,
     #[serde(default = "default_model_backend")]
     pub backend: String,
     #[serde(default)]

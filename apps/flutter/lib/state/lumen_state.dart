@@ -1702,6 +1702,23 @@ class LumenState extends ChangeNotifier {
   Future<void> runScanAll() => rust.runScanAll(isStartup: false);
   Future<void> runScanNow() => rust.runScanNow();
   Future<void> runPipeline(rust.FrbPipelineKind kind) => rust.runPipeline(kind: kind);
+  Future<void> clearEmbeddings({required bool allModels}) async {
+    try {
+      final removed = (await rust.clearEmbeddings(allModels: allModels)).toInt();
+      if (searchQuery.isNotEmpty) {
+        searchHits = [];
+        searchHasMore = false;
+        searchRemainingCount = 0;
+      }
+      await refreshAll();
+      toastText = allModels
+          ? 'Cleared $removed stored embedding(s) across all models'
+          : 'Cleared $removed stored embedding(s) for the current model';
+    } catch (e) {
+      errorBanner = 'Clear embeddings failed: $e';
+    }
+    notifyListeners();
+  }
   Future<void> cancelScan() => rust.cancelScan();
   Future<void> completeOnboarding({List<String> modelGroupIds = const []}) async {
     onboardingCompleted = true;

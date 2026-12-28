@@ -419,4 +419,24 @@ mod tests {
             "expected checksum mismatch for nested onnx/ file, got: {err}"
         );
     }
+
+    #[test]
+    fn desktop_onnx_models_are_soft_deprecated() {
+        let manifest = default_manifest().unwrap();
+        assert!(manifest.find_group("colqwen3.5-4.5b-v3").unwrap().deprecated);
+        assert!(manifest.find_group("d1-2b-verifier").unwrap().deprecated);
+        for kept in [
+            "embeddinggemma-2",
+            "embeddinggemma-2-gguf",
+            "siglip2-naflex-base-int8",
+            "clip-vit-b32",
+            "colqwen3.5-4.5b-v3-gguf",
+            "d1-omni-2b-gguf",
+        ] {
+            assert!(
+                !manifest.find_group(kept).unwrap().deprecated,
+                "{kept} should remain non-deprecated"
+            );
+        }
+    }
 }

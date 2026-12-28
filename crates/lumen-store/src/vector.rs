@@ -354,6 +354,20 @@ impl LumenStore {
         Ok((indexed as usize, total as usize))
     }
 
+    /// Deletes all stored dense embeddings for `model_id` and returns the number of removed rows.
+    pub fn delete_embeddings_for_model(&self, model_id: &str) -> Result<usize> {
+        self.conn_ref()
+            .execute("DELETE FROM embeddings WHERE model_id = ?1", params![model_id])
+            .map_err(|e| LumenError::Database(e.to_string()))
+    }
+
+    /// Deletes all stored dense embeddings across all models and returns the number of removed rows.
+    pub fn delete_all_embeddings(&self) -> Result<usize> {
+        self.conn_ref()
+            .execute("DELETE FROM embeddings", [])
+            .map_err(|e| LumenError::Database(e.to_string()))
+    }
+
     /// Lightweight fingerprint `(row_count, max_indexed_at)` for invalidating cached near-dupe results.
     pub fn embedding_fingerprint(
         &self,

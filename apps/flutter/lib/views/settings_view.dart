@@ -52,10 +52,20 @@ class _SettingsViewState extends State<SettingsView> {
     }
 
     final searchModels = s.models
-        .where((m) => m.category == 'search' && (!s.isAndroid || !m.isDesktopHeavy || m.installed))
+        .where(
+          (m) =>
+              m.category == 'search' &&
+              (!s.isAndroid || !m.isDesktopHeavy || m.installed) &&
+              (!m.deprecated || m.installed || m.engineIndex == s.activeEngineIndex),
+        )
         .toList();
     final verifierModels = s.models
-        .where((m) => m.category == 'verifier' && (!s.isAndroid || !m.isDesktopHeavy || m.installed))
+        .where(
+          (m) =>
+              m.category == 'verifier' &&
+              (!s.isAndroid || !m.isDesktopHeavy || m.installed) &&
+              (!m.deprecated || m.installed || m.id == s.activeVerifierModel),
+        )
         .toList();
     final faceModels = s.models.where((m) => m.category == 'face').toList();
     final ocrModels = s.models.where((m) => m.category == 'ocr').toList();
@@ -382,6 +392,69 @@ class _SettingsViewState extends State<SettingsView> {
                       ),
                   ],
                 ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      '${s.embeddedCount} / ${s.totalEmbeddable} indexed',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                    ),
+                    TextButton.icon(
+                      style: TextButton.styleFrom(
+                        foregroundColor: scheme.error,
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      ),
+                      icon: const Icon(Icons.delete_sweep_outlined, size: 16),
+                      label: const Text('Clear Embeddings'),
+                      onPressed: s.scanActive
+                          ? null
+                          : () async {
+                              final activeName = searchModels
+                                  .where((m) => m.engineIndex == s.activeEngineIndex)
+                                  .map((m) => m.displayName)
+                                  .firstOrNull;
+                              final choice = await showDialog<bool>(
+                                context: context,
+                                builder: (ctx) => AlertDialog(
+                                  title: const Text('Clear stored embeddings?'),
+                                  content: Text(
+                                    'Removes stored search vectors${activeName != null ? " (current: $activeName)" : ""} '
+                                    'and automatic category scores so you can re-embed from scratch.\n\n'
+                                    'Your photos, albums, favorites, faces, OCR text, and manual categories are kept.',
+                                  ),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () => Navigator.pop(ctx),
+                                      child: const Text('Cancel'),
+                                    ),
+                                    OutlinedButton(
+                                      onPressed: () => Navigator.pop(ctx, false),
+                                      child: const Text('Current model'),
+                                    ),
+                                    FilledButton(
+                                      style: FilledButton.styleFrom(
+                                        backgroundColor: Theme.of(ctx).colorScheme.error,
+                                        foregroundColor: Theme.of(ctx).colorScheme.onError,
+                                      ),
+                                      onPressed: () => Navigator.pop(ctx, true),
+                                      child: const Text('All models'),
+                                    ),
+                                  ],
+                                ),
+                              );
+                              if (choice != null) {
+                                await s.clearEmbeddings(allModels: choice);
+                              }
+                            },
+                    ),
+                  ],
+                ),
               ],
             ),
           ),
@@ -399,7 +472,10 @@ class _SettingsViewState extends State<SettingsView> {
                 return m.id == s.activeVerifierModel;
               }
               final hasOmni = verifierModels.any((v) => v.id == 'd1-omni-2b-gguf' && v.installed);
-              return hasOmni ? m.id == 'd1-omni-2b-gguf' : m.id == 'd1-2b-verifier';
+              final hasLegacy = verifierModels.any((v) => v.id == 'd1-2b-verifier' && v.installed);
+              if (hasOmni) return m.id == 'd1-omni-2b-gguf';
+              if (hasLegacy) return m.id == 'd1-2b-verifier';
+              return m.id == 'd1-omni-2b-gguf';
             },
             onSelect: (m) => s.setVerifierModel(m.id),
             extra: Padding(
@@ -667,6 +743,18 @@ class _SettingsViewState extends State<SettingsView> {
                                       child: Text(
                                         'Desktop / High-RAM',
                                         style: TextStyle(fontSize: 10, color: scheme.onTertiaryContainer),
+                                      ),
+                                    ),
+                                  if (m.deprecated)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: scheme.errorContainer,
+                                        borderRadius: BorderRadius.circular(999),
+                                      ),
+                                      child: Text(
+                                        'Deprecated',
+                                        style: TextStyle(fontSize: 10, color: scheme.onErrorContainer),
                                       ),
                                     ),
                                   if (m.installed)

@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-28
+
+### Added
+- **`llama.cpp` backend (`crates/lumen-ml-llama`)** with dynamic Vulkan and multi-variant CPU backends (`BUILD_SHARED_LIBS`, `GGML_BACKEND_DL`, `GGML_CPU_ALL_VARIANTS`, `GGML_VULKAN`, `GGML_NATIVE=OFF`) for Linux and Android, supporting:
+  - **EmbeddingGemma 2 (GGUF / Vulkan)** (`UD-Q5_K_XL` + `mmproj-Q8_0`, default revision `eg2-gguf-v2`).
+  - **ColQwen3.5 4.5B (GGUF / Vulkan)** (`q4_k_m-headbf16` + `mmproj-q8_0`) with Flash Attention and selectable image token budget (`256` / `384` / `512` / `768` / `1024`, default `384`).
+  - **d1-Omni-2B Search Verifier (GGUF / Vulkan)** (`Q4_K_M` + `mmproj-Q8_0`) with calibrated `noul` scoring.
+- Pure-Rust lossless GGUF audio-encoder stripping on download and import for vision-only `mmproj` files (`crates/lumen-ml-ort/src/gguf_strip.rs`), removing unused audio tensors to shrink `EmbeddingGemma 2` and `d1-Omni-2B` installs substantially.
+- **Clear Embeddings** option under **Settings → Smart Search** (with indexed count readout and confirmation dialog) to clear stored search vectors and auto category scores for either the current model or all models without affecting photos, albums, favorites, faces, OCR text, manual categories, or exclusions.
+
+### Changed
+- Soft-deprecated the desktop ONNX builds (`colqwen3.5-4.5b-v3` and `d1-2b-verifier`) in favor of their GGUF / Vulkan replacements: hidden in Settings unless installed or active, and tagged with a **Deprecated** badge when visible. `EmbeddingGemma 2 (ONNX)` remains supported for Android and older CPUs.
+- Displayed actual on-disk installed bytes for model size labels in Settings (reflecting post-strip sizes) and pruned stale model artifacts automatically after downloads/imports.
+- Unified `colqwen_engine` and `verifier` caches in `LumenService`, updated Linux CMake bundling to deduplicate `llama.cpp`/`ggml` symlinks, and added `glslc`/`libvulkan-dev`/`libc++_shared.so` support to CI and `Containerfile.appimage`.
+
+### Fixed
+- Fixed a 1-character SHA-256 typo for `colqwen3.5-4.5B-v3-q4_k_m-headbf16.gguf` in `models-manifest.json`.
+- Pinned CPU-only `llama.cpp` loads to CPU devices, added automatic GPU→CPU fallback for both model and `mmproj` (e.g. on GPUs lacking `VK_KHR_16bit_storage` such as Adreno 610), reported actual fallback EP via `lumen_llama_used_gpu`, added Android direct soname backend loading fallback, and routed `WARN`/`ERROR` logs to Android logcat (`LumenLlama`) without `GGML_LOG_LEVEL_CONT` progress-dot spam.
+- Hidden the `WebGPU (Experimental)` chip on Android when a GGUF search engine is selected.
+
 ## [0.3.3] - 2026-12-28
 
 ### Added

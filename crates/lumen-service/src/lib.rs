@@ -1954,6 +1954,7 @@ impl LumenService {
                     size_label,
                     license: g.license.clone(),
                     is_desktop_heavy,
+                    deprecated: g.deprecated && cfg!(feature = "llama"),
                     installed,
                     is_local_only: g.artifacts.iter().all(|a| a.url.is_none()),
                     engine_index,
@@ -2215,6 +2216,47 @@ impl LumenService {
         *self.colqwen_engine.lock() = None;
         self.emit_stats();
         Ok(())
+    }
+
+    /// Deletes stored search embeddings (for the active search model or all models) and
+    /// clears derived auto category scores and in-memory search/near-duplicate caches.
+    /// Assets, albums, favorites, faces, OCR text, manual categories, and exclusions are kept.
+    pub fn clear_embeddings(&self, all_models: bool) -> Result<u64, String> {
+        if self.scan_running.load(Ordering::SeqCst) {
+            return Err("Cannot clear embeddings while indexing or scanning is running.".into());
+        }
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        let deleted = if all_models {
+            let dense = store.delete_all_embeddings().map_err(|e| e.to_string())?;
+            let mv = store.delete_all_multivector().map_err(|e| e.to_string())?;
+            let _ = store
+                .clear_all_auto_category_scores()
+                .map_err(|e| e.to_string())?;
+            dense + mv
+        } else {
+            let engine = self.config.lock().active_search_engine;
+            let desc = engine_descriptor(engine, "cpu");
+            if is_multivector_engine(engine) {
+                store
+                    .delete_multivector_for_model(&desc.id.0)
+                    .map_err(|e| e.to_string())?
+            } else {
+                let dense = store
+                    .delete_embeddings_for_model(&desc.id.0)
+                    .map_err(|e| e.to_string())?;
+                let _ = store
+                    .clear_auto_category_scores_for_model(&desc.id.0)
+                    .map_err(|e| e.to_string())?;
+                dense
+            }
+        };
+
+        self.cancel_search_verify();
+        let _ = self.search_gen.next();
+        *self.cached_search.lock() = None;
+        *self.near_dupes_cache.lock() = None;
+        self.emit_stats();
+        Ok(deleted as u64)
     }
 
     pub fn set_verifier_model(&self, model_id: &str) -> Result<(), String> {
@@ -2632,6 +2674,74 @@ mod tests {
         let second = svc.load_more_search(first.search_gen).unwrap();
         assert_eq!(second.hits.len(), 9); // 4 surviving from earlier + 5 overflow
         assert!(!second.has_more);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_embeddings_scopes_model_preserves_manual_categories_and_blocks_during_scan() {
+        let (dir, svc) = make_temp_service("clear_embeddings");
+        let store = LumenStore::open(&svc.db_path).unwrap();
+        let asset_id = store
+            .upsert_asset(&AssetUpsert {
+                path: dir.join("photo.jpg"),
+                sha256: "hash1".into(),
+                kind: AssetKind::Image,
+                mime_type: "image/jpeg".into(),
+                size_bytes: 100,
+                mtime_ms: 1_000,
+                metadata: MediaMetadata::default(),
+                is_corrupt: false,
+                last_error: None,
+            })
+            .unwrap();
+
+        let active_engine = svc.config.lock().active_search_engine;
+        let active_desc = engine_descriptor(active_engine, "cpu");
+        let other_model = "other-dense-model";
+        let vec4 = [0.5f32, 0.5, 0.5, 0.5];
+        store
+            .upsert_embedding(asset_id, &active_desc.id.0, &active_desc.revision_tag.0, &vec4)
+            .unwrap();
+        store
+            .upsert_embedding(asset_id, other_model, "rev1", &vec4)
+            .unwrap();
+        store
+            .upsert_multivector(asset_id.0, "colqwen-mv", "v1", 2, 2, 4, 320, &[0u8; 320])
+            .unwrap();
+
+        let cat = store
+            .upsert_category(None, "TestCat", "test", 0.5, true)
+            .unwrap();
+        store
+            .replace_category_scores(&cat.id, &active_desc.id.0, &[(asset_id, 0.9)])
+            .unwrap();
+
+        // Refuse while scan/indexing is running.
+        svc.scan_running.store(true, Ordering::SeqCst);
+        assert!(svc.clear_embeddings(false).is_err());
+        svc.scan_running.store(false, Ordering::SeqCst);
+
+        // Clearing active model only removes active dense embeddings and its auto scores.
+        let removed_active = svc.clear_embeddings(false).unwrap();
+        assert_eq!(removed_active, 1);
+        assert_eq!(
+            store
+                .embedding_coverage(&active_desc.id.0, &active_desc.revision_tag.0)
+                .unwrap()
+                .0,
+            0
+        );
+        assert_eq!(store.embedding_coverage(other_model, "rev1").unwrap().0, 1);
+        assert_eq!(store.multivector_coverage("colqwen-mv", "v1").unwrap().0, 1);
+        assert!(store.list_category_assets(&cat.id).unwrap().is_empty());
+
+        // Clearing all models removes remaining dense + multivector rows while keeping assets.
+        let removed_all = svc.clear_embeddings(true).unwrap();
+        assert_eq!(removed_all, 2);
+        assert_eq!(store.embedding_coverage(other_model, "rev1").unwrap().0, 0);
+        assert_eq!(store.multivector_coverage("colqwen-mv", "v1").unwrap().0, 0);
+        assert!(store.get_asset(asset_id).unwrap().is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

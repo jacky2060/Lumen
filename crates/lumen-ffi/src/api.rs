@@ -168,6 +168,7 @@ pub struct FrbModelInfo {
     pub size_label: String,
     pub license: String,
     pub is_desktop_heavy: bool,
+    pub deprecated: bool,
     pub installed: bool,
     pub is_local_only: bool,
     pub engine_index: i32,
@@ -441,6 +442,7 @@ impl From<ModelInfo> for FrbModelInfo {
             size_label: m.size_label,
             license: m.license,
             is_desktop_heavy: m.is_desktop_heavy,
+            deprecated: m.deprecated,
             installed: m.installed,
             is_local_only: m.is_local_only,
             engine_index: m.engine_index,
@@ -761,6 +763,10 @@ pub fn set_d1_config(enabled: bool, threshold: f32, max_candidates: u32) -> Resu
 
 pub fn set_colqwen_max_tokens(tokens: u32) -> Result<(), String> {
     svc()?.set_colqwen_max_tokens(tokens)
+}
+
+pub fn clear_embeddings(all_models: bool) -> Result<u64, String> {
+    svc()?.clear_embeddings(all_models)
 }
 
 pub fn set_verifier_model(model_id: String) -> Result<(), String> {

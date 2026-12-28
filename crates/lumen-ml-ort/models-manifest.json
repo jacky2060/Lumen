@@ -229,8 +229,9 @@
       "revision_tag": "colqwen35-v1",
       "license": "Apache-2.0",
       "is_desktop_heavy": true,
+      "deprecated": true,
       "unrolled_pad_len": 832,
-      "description": "High-accuracy multilingual late-interaction image & text search with match heatmaps. Requires ~3.4 GB disk and a capable desktop GPU.",
+      "description": "Deprecated ONNX build — use ColQwen3.5 4.5B (GGUF / Vulkan) instead.",
       "artifacts": [
         {
           "file_name": "vision_encoder_fp16.onnx",
@@ -331,8 +332,9 @@
       "revision_tag": "d1-2b-v1",
       "license": "LFM Open License v1.0",
       "is_desktop_heavy": true,
+      "deprecated": true,
       "decoder_file": "decoder_q4.onnx",
-      "description": "Stage-2 visual search verifier that streams out false positives one by one (~2.14 GB). LFM Open License v1.0 (royalty-free under $10M annual commercial revenue).",
+      "description": "Deprecated ONNX build — use d1-Omni-2B Search Verifier (GGUF / Vulkan) instead. LFM Open License v1.0 (royalty-free under $10M annual commercial revenue).",
       "artifacts": [
         {
           "file_name": "vision_encoder_fp16.onnx",
