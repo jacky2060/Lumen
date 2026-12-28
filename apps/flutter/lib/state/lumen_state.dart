@@ -59,6 +59,8 @@ class LumenState extends ChangeNotifier {
   bool d1VerifyEnabled = false;
   double d1Threshold = 0.30;
   int d1MaxCandidates = 40;
+  int colqwenImageMaxTokens = 384;
+  String activeVerifierModel = '';
   List<String> watchedDirs = [];
   String handoverUrl = '';
   String handoverSecret = '';
@@ -146,7 +148,8 @@ class LumenState extends ChangeNotifier {
   List<rust.FrbSearchHit> searchHits = [];
 
   bool isColQwenSearchHit(int assetId) {
-    return activeEngineIndex == kEngineColQwen35 &&
+    return (activeEngineIndex == kEngineColQwen35 ||
+            activeEngineIndex == kEngineColQwen35Gguf) &&
         searchQuery.isNotEmpty &&
         searchHits.any((h) => h.asset.id == assetId);
   }
@@ -251,6 +254,8 @@ class LumenState extends ChangeNotifier {
     d1VerifyEnabled = s.d1VerifyEnabled;
     d1Threshold = s.d1Threshold;
     d1MaxCandidates = s.d1MaxCandidates;
+    colqwenImageMaxTokens = s.colqwenImageMaxTokens;
+    activeVerifierModel = s.activeVerifierModel;
     handoverUrl = s.handoverUrl;
     handoverSecret = s.handoverSecret;
     handoverHmac = s.handoverHmac;
@@ -1406,6 +1411,18 @@ class LumenState extends ChangeNotifier {
       threshold: threshold,
       maxCandidates: maxCandidates,
     );
+  }
+
+  Future<void> setColQwenMaxTokens(int tokens) async {
+    colqwenImageMaxTokens = tokens;
+    notifyListeners();
+    await rust.setColqwenMaxTokens(tokens: tokens);
+  }
+
+  Future<void> setVerifierModel(String modelId) async {
+    activeVerifierModel = modelId;
+    notifyListeners();
+    await rust.setVerifierModel(modelId: modelId);
   }
 
   void clearSearch() {

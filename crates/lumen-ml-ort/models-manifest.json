@@ -378,6 +378,78 @@
           "optional": true
         }
       ]
+    },
+    {
+      "id": "embeddinggemma-2-gguf",
+      "display_name": "EmbeddingGemma 2 (GGUF / Vulkan)",
+      "category": "search",
+      "backend": "llama",
+      "revision_tag": "eg2-gguf-v1",
+      "license": "Apache-2.0",
+      "description": "Fast llama.cpp Vulkan/CPU build of EmbeddingGemma 2 (Q8_0 + vision mmproj Q8_0; unused audio encoder stripped on install).",
+      "artifacts": [
+        {
+          "file_name": "embeddinggemma-2-Q8_0.gguf",
+          "url": "https://huggingface.co/unsloth/embeddinggemma-2-GGUF/resolve/031f0d4b35536f69ab3509d4893c923264fcf253/embeddinggemma-2-Q8_0.gguf",
+          "sha256": "6f1bd4ac6c5df7444f9cca7ca36cafe6cfa34cd6f49fefb1e0b4be8143aed8bc",
+          "size_bytes": 309855520
+        },
+        {
+          "file_name": "mmproj-Q8_0.gguf",
+          "url": "https://huggingface.co/unsloth/embeddinggemma-2-GGUF/resolve/031f0d4b35536f69ab3509d4893c923264fcf253/mmproj-Q8_0.gguf",
+          "sha256": "90e7b0238009e2954f856f2081dcf7f35af026b64c765e98f4777053e1754460",
+          "size_bytes": 554821120
+        }
+      ]
+    },
+    {
+      "id": "colqwen3.5-4.5b-v3-gguf",
+      "display_name": "ColQwen3.5 4.5B (GGUF / Vulkan)",
+      "category": "search",
+      "backend": "llama",
+      "revision_tag": "colqwen35-gguf-v1",
+      "license": "Apache-2.0",
+      "is_desktop_heavy": true,
+      "image_max_tokens": 384,
+      "description": "High-accuracy multilingual late-interaction search via llama.cpp with Flash Attention and dynamic image token budget (~3.1 GB).",
+      "artifacts": [
+        {
+          "file_name": "colqwen3.5-4.5B-v3-q4_k_m-headbf16.gguf",
+          "url": "https://huggingface.co/jacky2060/colqwen3.5-4.5B-v3-GGUF/resolve/cda8b2a1bb5f8d327d4cbac401d83dcb567665ca/colqwen3.5-4.5B-v3-q4_k_m-headbf16.gguf",
+          "sha256": "5f63df067639fc247949e6318c87862dd3f8a9a6c0155175c44f8ec81f22a972",
+          "size_bytes": 2742891744
+        },
+        {
+          "file_name": "mmproj-colqwen3.5-4.5B-v3-q8_0.gguf",
+          "url": "https://huggingface.co/jacky2060/colqwen3.5-4.5B-v3-GGUF/resolve/cda8b2a1bb5f8d327d4cbac401d83dcb567665ca/mmproj-colqwen3.5-4.5B-v3-q8_0.gguf",
+          "sha256": "9562bcd9a24357474c3681e7e2575f170bd19646259a17f2bb5fab43f5cb0f6e",
+          "size_bytes": 366896320
+        }
+      ]
+    },
+    {
+      "id": "d1-omni-2b-gguf",
+      "display_name": "d1-Omni-2B Search Verifier (GGUF / Vulkan)",
+      "category": "verifier",
+      "backend": "llama",
+      "revision_tag": "d1-omni-2b-gguf-v1",
+      "license": "LFM Open License v1.0",
+      "is_desktop_heavy": true,
+      "description": "Stage-2 visual search verifier via llama.cpp (Q4_K_M + vision mmproj Q8_0; unused audio encoder stripped on install). LFM Open License v1.0 (royalty-free under $10M annual commercial revenue).",
+      "artifacts": [
+        {
+          "file_name": "d1-Omni-2B-Q4_K_M.gguf",
+          "url": "https://huggingface.co/LiquidAI/d1-Omni-2B-GGUF/resolve/7caa4b216831f7bc2db635f1a8e996c4b0e2d2d7/d1-Omni-2B-Q4_K_M.gguf",
+          "sha256": "a8baccfc10dbc5587da21a165c3a2fc97b8af8b0fea8dee85ee589e54eb2a21f",
+          "size_bytes": 1099637536
+        },
+        {
+          "file_name": "mmproj-d1-Omni-2B-Q8_0.gguf",
+          "url": "https://huggingface.co/LiquidAI/d1-Omni-2B-GGUF/resolve/7caa4b216831f7bc2db635f1a8e996c4b0e2d2d7/mmproj-d1-Omni-2B-Q8_0.gguf",
+          "sha256": "df82c605f811ab76c6ad27dcdadb7573630a4e7fd8207b527bf5184beb2669b3",
+          "size_bytes": 326104416
+        }
+      ]
     }
   ]
 }

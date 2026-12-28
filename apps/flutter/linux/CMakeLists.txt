@@ -128,7 +128,10 @@ if(EXISTS "${LUMEN_CARGO_OUT}/liblumen_ffi.so")
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     COMPONENT Runtime)
 endif()
-file(GLOB LUMEN_ORT_LIBS "${LUMEN_CARGO_OUT}/libonnxruntime*.so*" "${LUMEN_CARGO_OUT}/libwebgpu_dawn.so*")
+file(GLOB LUMEN_ORT_LIBS
+  "${LUMEN_CARGO_OUT}/libonnxruntime*.so*"
+  "${LUMEN_CARGO_OUT}/libwebgpu_dawn.so*"
+)
 foreach(ort_lib ${LUMEN_ORT_LIBS})
   # Resolve symlinks so portable bundles / AppImages never point into build host caches.
   get_filename_component(ort_real "${ort_lib}" REALPATH)
@@ -136,6 +139,30 @@ foreach(ort_lib ${LUMEN_ORT_LIBS})
   install(FILES "${ort_real}"
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     RENAME "${ort_name}"
+    COMPONENT Runtime)
+endforeach()
+
+file(GLOB LUMEN_LLAMA_LIBS
+  "${LUMEN_CARGO_OUT}/libllama*.so*"
+  "${LUMEN_CARGO_OUT}/libmtmd*.so*"
+  "${LUMEN_CARGO_OUT}/libggml*.so*"
+)
+foreach(llama_lib ${LUMEN_LLAMA_LIBS})
+  get_filename_component(llama_name "${llama_lib}" NAME)
+  if(IS_SYMLINK "${llama_lib}")
+    file(READ_SYMLINK "${llama_lib}" llama_target)
+    if(NOT IS_ABSOLUTE "${llama_target}")
+      # Recreate relative symlinks inside bundle/lib so versioned SONAMEs are not duplicated on disk.
+      install(CODE "
+        execute_process(COMMAND \"${CMAKE_COMMAND}\" -E create_symlink \"${llama_target}\" \"${INSTALL_BUNDLE_LIB_DIR}/${llama_name}\")
+      " COMPONENT Runtime)
+      continue()
+    endif()
+  endif()
+  get_filename_component(llama_real "${llama_lib}" REALPATH)
+  install(FILES "${llama_real}"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    RENAME "${llama_name}"
     COMPONENT Runtime)
 endforeach()
 

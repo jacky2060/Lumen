@@ -1,7 +1,7 @@
 use crate::events::{LumenEvent, PipelineKind, RefreshScope, ScanProgressEvent};
 use crate::helpers::{
-    decide_pipeline_run, format_paused_summary, is_fatal_inference_error, scan_progress_fraction,
-    should_abort_after_error, PipelineDecision, PipelineSkipReason,
+    decide_pipeline_run, format_paused_summary, is_fatal_inference_error, is_multivector_engine,
+    scan_progress_fraction, should_abort_after_error, PipelineDecision, PipelineSkipReason,
 };
 use crate::LumenService;
 use lumen_core::{AssetKind, MediaMetadata, ScanPhase, ScanStatus};
@@ -9,11 +9,9 @@ use lumen_indexer::{ensure_builtin_categories, SmartScanDag};
 use lumen_media::{decode_image, extract_video_frames};
 #[cfg(not(target_os = "android"))]
 use lumen_media::{MediaWatchEvent, MediaWatcher};
-use lumen_ml_api::{
-    FaceDetector, FaceEmbedder, MultiVectorEmbeddingEngine, OcrEngine, OcrLine, RgbFrame,
-};
+use lumen_ml_api::{FaceDetector, FaceEmbedder, OcrEngine, OcrLine, RgbFrame};
 use lumen_ml_ort::{
-    engine_descriptor, engine_group_id, open_embedding_engine, ColQwen35Engine, FaceTier,
+    engine_descriptor, engine_group_id, ColQwen35Engine, FaceTier,
     ModelManager, PpOcrEngine, SFaceEmbedder, YuNetFaceDetector,
 };
 use lumen_ml_preprocess::{
@@ -137,9 +135,10 @@ pub fn start_scan_all(svc: Arc<LumenService>, is_startup: bool) {
                     let plan: [(PipelineKind, &str, bool, bool, bool, usize); 3] = {
                         let emb_desc = engine_descriptor(cfg.active_search_engine, "cpu");
                         let emb_group = engine_group_id(cfg.active_search_engine);
-                        let emb_installed = mgr.is_group_ready(emb_group);
+                        let emb_installed = mgr.is_group_ready(emb_group)
+                            && svc.is_engine_supported(cfg.active_search_engine);
                         let emb_pending = if emb_installed {
-                            if cfg.active_search_engine == lumen_core::SearchEngineKind::ColQwen35 {
+                            if is_multivector_engine(cfg.active_search_engine) {
                                 store
                                     .count_assets_needing_multivector(
                                         &emb_desc.id.0,
@@ -562,12 +561,23 @@ fn run_colqwen_embed_phase(
     cfg: &lumen_core::LumenConfig,
     mgr: &ModelManager,
 ) -> Result<(String, bool), String> {
-    let ep = lumen_ml_api::resolve_ep(
-        "colqwen3.5-4.5b-v3",
-        cfg.default_execution_provider,
-        &cfg.model_ep_overrides,
-    );
-    let engine = ColQwen35Engine::load_from_models(mgr, ep, true).map_err(|e| e.to_string())?;
+    let kind = cfg.active_search_engine;
+    let engine: std::sync::Arc<dyn lumen_ml_api::MultiVectorEmbeddingEngine> =
+        if kind == lumen_core::SearchEngineKind::ColQwen35Gguf {
+            // Reuse the single cached llama.cpp instance across indexing, search, and heatmaps.
+            svc.get_or_load_colqwen_engine(kind, mgr)?
+        } else {
+            // Drop any cached ONNX query-only backbone so two backbones never sit in VRAM at once.
+            *svc.colqwen_engine.lock() = None;
+            let ep = lumen_ml_api::resolve_ep(
+                "colqwen3.5-4.5b-v3",
+                cfg.default_execution_provider,
+                &cfg.model_ep_overrides,
+            );
+            std::sync::Arc::new(
+                ColQwen35Engine::load_from_models(mgr, ep, true).map_err(|e| e.to_string())?,
+            )
+        };
     let desc = engine.descriptor().clone();
     let store = LumenStore::open(&svc.db_path).map_err(|e| e.to_string())?;
     let total = store
@@ -687,17 +697,10 @@ fn run_embed_phase(svc: &Arc<LumenService>, cancel: &Arc<AtomicBool>) -> Result<
     emit_scan_progress(svc, true, "Indexing", 0, 0, "Loading model...");
     let cfg = svc.config.lock().clone();
     let mgr = ModelManager::new(svc.models_dir.clone()).map_err(|e| e.to_string())?;
-    if cfg.active_search_engine == lumen_core::SearchEngineKind::ColQwen35 {
+    if is_multivector_engine(cfg.active_search_engine) {
         return run_colqwen_embed_phase(svc, cancel, &cfg, &mgr);
     }
-    let engine = open_embedding_engine(
-        &mgr,
-        cfg.active_search_engine,
-        cfg.default_execution_provider,
-        &cfg.model_ep_overrides,
-        true,
-    )
-    .map_err(|e| e.to_string())?;
+    let engine = svc.open_any_embedding_engine(&mgr, &cfg, true)?;
     let desc = engine.descriptor().clone();
     let store = LumenStore::open(&svc.db_path).map_err(|e| e.to_string())?;
     let pending = store

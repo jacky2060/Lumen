@@ -16,7 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libva-dev libdrm-dev libwayland-dev libwayland-egl-backend-dev wayland-protocols \
     libx11-dev libxext-dev libxfixes-dev libxrandr-dev libxkbcommon-dev libxss-dev libxpresent-dev \
     libpulse-dev libpipewire-0.3-dev libasound2-dev \
-    libgl-dev libegl-dev libvulkan-dev \
+    libgl-dev libegl-dev libvulkan-dev glslc \
     libfuse2 librsvg2-bin file \
     && rm -rf /var/lib/apt/lists/*
 

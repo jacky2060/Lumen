@@ -29,10 +29,14 @@ pub enum ExecutionPreference {
 pub enum SearchEngineKind {
     #[default]
     EmbeddingGemma2,
+    #[serde(rename = "embeddinggemma2-gguf")]
+    EmbeddingGemma2Gguf,
     Siglip2NaflexBaseInt8,
     ClipVitB32,
     #[serde(rename = "colqwen35")]
     ColQwen35,
+    #[serde(rename = "colqwen35-gguf")]
+    ColQwen35Gguf,
 }
 
 /// EmbeddingGemma 2 Matryoshka (MRL) dimension used in RAM for search.
@@ -168,6 +172,10 @@ pub struct LumenConfig {
     pub d1_threshold: f32,
     #[serde(default = "default_d1_max_candidates")]
     pub d1_max_candidates: usize,
+    #[serde(default = "default_colqwen_max_tokens")]
+    pub colqwen_image_max_tokens: u32,
+    #[serde(default)]
+    pub active_verifier_model: String,
     pub theme_mode: ThemeMode,
     pub active_face_model: String,
     pub auto_scan: AutoScanConfig,
@@ -180,6 +188,10 @@ fn default_d1_threshold() -> f32 {
 
 fn default_d1_max_candidates() -> usize {
     40
+}
+
+fn default_colqwen_max_tokens() -> u32 {
+    384
 }
 
 impl Default for LumenConfig {
@@ -205,6 +217,8 @@ impl Default for LumenConfig {
             d1_verify_enabled: false,
             d1_threshold: default_d1_threshold(),
             d1_max_candidates: default_d1_max_candidates(),
+            colqwen_image_max_tokens: default_colqwen_max_tokens(),
+            active_verifier_model: String::new(),
             theme_mode: ThemeMode::System,
             active_face_model: "face-balanced".to_string(),
             auto_scan: AutoScanConfig::default(),

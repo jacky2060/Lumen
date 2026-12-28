@@ -248,6 +248,8 @@ pub struct FrbConfigSnapshot {
     pub d1_verify_enabled: bool,
     pub d1_threshold: f32,
     pub d1_max_candidates: u32,
+    pub colqwen_image_max_tokens: u32,
+    pub active_verifier_model: String,
     pub handover_url: String,
     pub handover_secret: String,
     pub handover_hmac: bool,
@@ -538,6 +540,8 @@ impl From<AppConfigSnapshot> for FrbConfigSnapshot {
             d1_verify_enabled: c.d1_verify_enabled,
             d1_threshold: c.d1_threshold,
             d1_max_candidates: c.d1_max_candidates,
+            colqwen_image_max_tokens: c.colqwen_image_max_tokens,
+            active_verifier_model: c.active_verifier_model,
             handover_url: c.handover_url,
             handover_secret: c.handover_secret,
             handover_hmac: c.handover_hmac,
@@ -753,6 +757,14 @@ pub fn get_search_heatmap(asset_id: i64, query: String) -> Result<Option<FrbHeat
 
 pub fn set_d1_config(enabled: bool, threshold: f32, max_candidates: u32) -> Result<(), String> {
     svc()?.set_d1_config(enabled, threshold, max_candidates)
+}
+
+pub fn set_colqwen_max_tokens(tokens: u32) -> Result<(), String> {
+    svc()?.set_colqwen_max_tokens(tokens)
+}
+
+pub fn set_verifier_model(model_id: String) -> Result<(), String> {
+    svc()?.set_verifier_model(&model_id)
 }
 
 pub fn list_people() -> Result<Vec<FrbPerson>, String> {

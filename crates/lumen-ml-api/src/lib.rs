@@ -224,11 +224,19 @@ pub struct ModelGroupSpec {
     pub description: String,
     #[serde(default)]
     pub is_desktop_heavy: bool,
+    #[serde(default = "default_model_backend")]
+    pub backend: String,
+    #[serde(default)]
+    pub image_max_tokens: Option<u32>,
     #[serde(default)]
     pub unrolled_pad_len: Option<usize>,
     #[serde(default)]
     pub decoder_file: Option<String>,
     pub artifacts: Vec<ModelArtifactSpec>,
+}
+
+fn default_model_backend() -> String {
+    "ort".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

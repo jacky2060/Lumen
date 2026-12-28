@@ -8,6 +8,9 @@ license.workspace = true
 [features]
 default = ["webgpu"]
 webgpu = ["lumen-ml-ort/webgpu"]
+llama = ["dep:lumen-ml-llama"]
+llama-vulkan = ["llama", "lumen-ml-llama/vulkan"]
+llama-metal = ["llama", "lumen-ml-llama/metal"]
 
 [dependencies]
 chrono.workspace = true
@@ -17,6 +20,7 @@ lumen-core.workspace = true
 lumen-indexer.workspace = true
 lumen-media.workspace = true
 lumen-ml-api.workspace = true
+lumen-ml-llama = { path = "../lumen-ml-llama", default-features = false, optional = true }
 lumen-ml-ort = { path = "../lumen-ml-ort", default-features = false }
 lumen-ml-preprocess.workspace = true
 lumen-store.workspace = true

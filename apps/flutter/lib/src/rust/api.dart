@@ -111,6 +111,12 @@ Future<void> setD1Config({
   maxCandidates: maxCandidates,
 );
 
+Future<void> setColqwenMaxTokens({required int tokens}) =>
+    RustLib.instance.api.crateApiSetColqwenMaxTokens(tokens: tokens);
+
+Future<void> setVerifierModel({required String modelId}) =>
+    RustLib.instance.api.crateApiSetVerifierModel(modelId: modelId);
+
 Future<List<FrbPerson>> listPeople() =>
     RustLib.instance.api.crateApiListPeople();
 
@@ -518,6 +524,8 @@ class FrbConfigSnapshot {
   final bool d1VerifyEnabled;
   final double d1Threshold;
   final int d1MaxCandidates;
+  final int colqwenImageMaxTokens;
+  final String activeVerifierModel;
   final String handoverUrl;
   final String handoverSecret;
   final bool handoverHmac;
@@ -536,6 +544,8 @@ class FrbConfigSnapshot {
     required this.d1VerifyEnabled,
     required this.d1Threshold,
     required this.d1MaxCandidates,
+    required this.colqwenImageMaxTokens,
+    required this.activeVerifierModel,
     required this.handoverUrl,
     required this.handoverSecret,
     required this.handoverHmac,
@@ -556,6 +566,8 @@ class FrbConfigSnapshot {
       d1VerifyEnabled.hashCode ^
       d1Threshold.hashCode ^
       d1MaxCandidates.hashCode ^
+      colqwenImageMaxTokens.hashCode ^
+      activeVerifierModel.hashCode ^
       handoverUrl.hashCode ^
       handoverSecret.hashCode ^
       handoverHmac.hashCode ^
@@ -578,6 +590,8 @@ class FrbConfigSnapshot {
           d1VerifyEnabled == other.d1VerifyEnabled &&
           d1Threshold == other.d1Threshold &&
           d1MaxCandidates == other.d1MaxCandidates &&
+          colqwenImageMaxTokens == other.colqwenImageMaxTokens &&
+          activeVerifierModel == other.activeVerifierModel &&
           handoverUrl == other.handoverUrl &&
           handoverSecret == other.handoverSecret &&
           handoverHmac == other.handoverHmac &&

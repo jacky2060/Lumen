@@ -145,7 +145,7 @@ pub struct ModelInfo {
     pub is_desktop_heavy: bool,
     pub installed: bool,
     pub is_local_only: bool,
-    /// 2=EG2, 3=CLIP, 4=SigLIP2 INT8, 5=ColQwen3.5, -1=non-search model
+    /// 2=EG2, 3=CLIP, 4=SigLIP2 INT8, 5=ColQwen3.5, 6=EG2 GGUF, 7=ColQwen3.5 GGUF, -1=non-search
     pub engine_index: i32,
 }
 
@@ -225,6 +225,8 @@ pub struct AppConfigSnapshot {
     pub d1_verify_enabled: bool,
     pub d1_threshold: f32,
     pub d1_max_candidates: u32,
+    pub colqwen_image_max_tokens: u32,
+    pub active_verifier_model: String,
     pub handover_url: String,
     pub handover_secret: String,
     pub handover_hmac: bool,

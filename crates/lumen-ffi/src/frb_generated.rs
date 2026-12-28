@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -2081694533;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1300455316;
 
 // Section: executor
 
@@ -1734,6 +1734,39 @@ fn wire__crate__api__set_auto_scan_config_impl(
         },
     )
 }
+fn wire__crate__api__set_colqwen_max_tokens_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "set_colqwen_max_tokens",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_tokens = <u32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::set_colqwen_max_tokens(api_tokens)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__set_d1_config_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1900,6 +1933,39 @@ fn wire__crate__api__set_theme_mode_impl(
             move |context| {
                 transform_result_sse::<_, String>((move || {
                     let output_ok = crate::api::set_theme_mode(api_mode_idx)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__set_verifier_model_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "set_verifier_model",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_model_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::set_verifier_model(api_model_id)?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -2267,6 +2333,8 @@ impl SseDecode for crate::api::FrbConfigSnapshot {
         let mut var_d1VerifyEnabled = <bool>::sse_decode(deserializer);
         let mut var_d1Threshold = <f32>::sse_decode(deserializer);
         let mut var_d1MaxCandidates = <u32>::sse_decode(deserializer);
+        let mut var_colqwenImageMaxTokens = <u32>::sse_decode(deserializer);
+        let mut var_activeVerifierModel = <String>::sse_decode(deserializer);
         let mut var_handoverUrl = <String>::sse_decode(deserializer);
         let mut var_handoverSecret = <String>::sse_decode(deserializer);
         let mut var_handoverHmac = <bool>::sse_decode(deserializer);
@@ -2284,6 +2352,8 @@ impl SseDecode for crate::api::FrbConfigSnapshot {
             d1_verify_enabled: var_d1VerifyEnabled,
             d1_threshold: var_d1Threshold,
             d1_max_candidates: var_d1MaxCandidates,
+            colqwen_image_max_tokens: var_colqwenImageMaxTokens,
+            active_verifier_model: var_activeVerifierModel,
             handover_url: var_handoverUrl,
             handover_secret: var_handoverSecret,
             handover_hmac: var_handoverHmac,
@@ -3061,17 +3131,19 @@ fn pde_ffi_dispatcher_primary_impl(
         48 => wire__crate__api__save_handover_config_impl(port, ptr, rust_vec_len, data_len),
         49 => wire__crate__api__search_hybrid_impl(port, ptr, rust_vec_len, data_len),
         50 => wire__crate__api__set_auto_scan_config_impl(port, ptr, rust_vec_len, data_len),
-        51 => wire__crate__api__set_d1_config_impl(port, ptr, rust_vec_len, data_len),
-        52 => wire__crate__api__set_engine_config_impl(port, ptr, rust_vec_len, data_len),
-        53 => wire__crate__api__set_face_model_impl(port, ptr, rust_vec_len, data_len),
-        54 => wire__crate__api__set_person_hidden_impl(port, ptr, rust_vec_len, data_len),
-        55 => wire__crate__api__set_theme_mode_impl(port, ptr, rust_vec_len, data_len),
-        56 => wire__crate__api__shutdown_service_impl(port, ptr, rust_vec_len, data_len),
-        57 => wire__crate__api__start_background_services_impl(port, ptr, rust_vec_len, data_len),
-        58 => wire__crate__api__subscribe_events_impl(port, ptr, rust_vec_len, data_len),
-        59 => wire__crate__api__test_handover_impl(port, ptr, rust_vec_len, data_len),
-        60 => wire__crate__api__toggle_favorite_impl(port, ptr, rust_vec_len, data_len),
-        61 => wire__crate__api__undo_last_merge_impl(port, ptr, rust_vec_len, data_len),
+        51 => wire__crate__api__set_colqwen_max_tokens_impl(port, ptr, rust_vec_len, data_len),
+        52 => wire__crate__api__set_d1_config_impl(port, ptr, rust_vec_len, data_len),
+        53 => wire__crate__api__set_engine_config_impl(port, ptr, rust_vec_len, data_len),
+        54 => wire__crate__api__set_face_model_impl(port, ptr, rust_vec_len, data_len),
+        55 => wire__crate__api__set_person_hidden_impl(port, ptr, rust_vec_len, data_len),
+        56 => wire__crate__api__set_theme_mode_impl(port, ptr, rust_vec_len, data_len),
+        57 => wire__crate__api__set_verifier_model_impl(port, ptr, rust_vec_len, data_len),
+        58 => wire__crate__api__shutdown_service_impl(port, ptr, rust_vec_len, data_len),
+        59 => wire__crate__api__start_background_services_impl(port, ptr, rust_vec_len, data_len),
+        60 => wire__crate__api__subscribe_events_impl(port, ptr, rust_vec_len, data_len),
+        61 => wire__crate__api__test_handover_impl(port, ptr, rust_vec_len, data_len),
+        62 => wire__crate__api__toggle_favorite_impl(port, ptr, rust_vec_len, data_len),
+        63 => wire__crate__api__undo_last_merge_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -3213,6 +3285,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::FrbConfigSnapshot {
             self.d1_verify_enabled.into_into_dart().into_dart(),
             self.d1_threshold.into_into_dart().into_dart(),
             self.d1_max_candidates.into_into_dart().into_dart(),
+            self.colqwen_image_max_tokens.into_into_dart().into_dart(),
+            self.active_verifier_model.into_into_dart().into_dart(),
             self.handover_url.into_into_dart().into_dart(),
             self.handover_secret.into_into_dart().into_dart(),
             self.handover_hmac.into_into_dart().into_dart(),
@@ -3790,6 +3864,8 @@ impl SseEncode for crate::api::FrbConfigSnapshot {
         <bool>::sse_encode(self.d1_verify_enabled, serializer);
         <f32>::sse_encode(self.d1_threshold, serializer);
         <u32>::sse_encode(self.d1_max_candidates, serializer);
+        <u32>::sse_encode(self.colqwen_image_max_tokens, serializer);
+        <String>::sse_encode(self.active_verifier_model, serializer);
         <String>::sse_encode(self.handover_url, serializer);
         <String>::sse_encode(self.handover_secret, serializer);
         <bool>::sse_encode(self.handover_hmac, serializer);

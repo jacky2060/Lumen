@@ -1,0 +1,27 @@
+[package]
+name = "lumen-ml-llama"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = ["vulkan"]
+vulkan = []
+metal = []
+cpu-only = []
+
+[dependencies]
+lumen-core.workspace = true
+lumen-ml-api.workspace = true
+lumen-ml-preprocess.workspace = true
+parking_lot.workspace = true
+
+[build-dependencies]
+cc = "1"
+cmake = "0.1"
+
+[dev-dependencies]
+image.workspace = true
+lumen-ml-ort.workspace = true
+serde_json.workspace = true

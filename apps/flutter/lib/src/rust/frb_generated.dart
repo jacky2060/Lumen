@@ -67,7 +67,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -2081694533;
+  int get rustContentHash => 1300455316;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -243,6 +243,8 @@ abstract class RustLibApi extends BaseApi {
     required FrbAutoScanSettings settings,
   });
 
+  Future<void> crateApiSetColqwenMaxTokens({required int tokens});
+
   Future<void> crateApiSetD1Config({
     required bool enabled,
     required double threshold,
@@ -263,6 +265,8 @@ abstract class RustLibApi extends BaseApi {
   });
 
   Future<void> crateApiSetThemeMode({required int modeIdx});
+
+  Future<void> crateApiSetVerifierModel({required String modelId});
 
   Future<void> crateApiShutdownService();
 
@@ -1821,6 +1825,37 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<void> crateApiSetColqwenMaxTokens({required int tokens}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(tokens, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 51,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSetColqwenMaxTokensConstMeta,
+        argValues: [tokens],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSetColqwenMaxTokensConstMeta =>
+      const TaskConstMeta(
+        debugName: "set_colqwen_max_tokens",
+        argNames: ["tokens"],
+      );
+
+  @override
   Future<void> crateApiSetD1Config({
     required bool enabled,
     required double threshold,
@@ -1836,7 +1871,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 51,
+            funcId: 52,
             port: port_,
           );
         },
@@ -1872,7 +1907,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 52,
+            funcId: 53,
             port: port_,
           );
         },
@@ -1902,7 +1937,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 53,
+            funcId: 54,
             port: port_,
           );
         },
@@ -1934,7 +1969,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 54,
+            funcId: 55,
             port: port_,
           );
         },
@@ -1964,7 +1999,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 55,
+            funcId: 56,
             port: port_,
           );
         },
@@ -1983,6 +2018,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "set_theme_mode", argNames: ["modeIdx"]);
 
   @override
+  Future<void> crateApiSetVerifierModel({required String modelId}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(modelId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 57,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSetVerifierModelConstMeta,
+        argValues: [modelId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSetVerifierModelConstMeta => const TaskConstMeta(
+    debugName: "set_verifier_model",
+    argNames: ["modelId"],
+  );
+
+  @override
   Future<void> crateApiShutdownService() {
     return handler.executeNormal(
       NormalTask(
@@ -1991,7 +2056,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 56,
+            funcId: 58,
             port: port_,
           );
         },
@@ -2019,7 +2084,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 57,
+            funcId: 59,
             port: port_,
           );
         },
@@ -2052,7 +2117,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 58,
+              funcId: 60,
               port: port_,
             );
           },
@@ -2081,7 +2146,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 59,
+            funcId: 61,
             port: port_,
           );
         },
@@ -2109,7 +2174,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 60,
+            funcId: 62,
             port: port_,
           );
         },
@@ -2136,7 +2201,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 61,
+            funcId: 63,
             port: port_,
           );
         },
@@ -2351,8 +2416,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   FrbConfigSnapshot dco_decode_frb_config_snapshot(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 16)
-      throw Exception('unexpected arr length: expect 16 but see ${arr.length}');
+    if (arr.length != 18)
+      throw Exception('unexpected arr length: expect 18 but see ${arr.length}');
     return FrbConfigSnapshot(
       watchedDirs: dco_decode_list_String(arr[0]),
       themeMode: dco_decode_i_32(arr[1]),
@@ -2363,13 +2428,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       d1VerifyEnabled: dco_decode_bool(arr[6]),
       d1Threshold: dco_decode_f_32(arr[7]),
       d1MaxCandidates: dco_decode_u_32(arr[8]),
-      handoverUrl: dco_decode_String(arr[9]),
-      handoverSecret: dco_decode_String(arr[10]),
-      handoverHmac: dco_decode_bool(arr[11]),
-      handoverRemoteSearch: dco_decode_bool(arr[12]),
-      autoScan: dco_decode_frb_auto_scan_settings(arr[13]),
-      autoPausedSummary: dco_decode_String(arr[14]),
-      thumbCacheDir: dco_decode_String(arr[15]),
+      colqwenImageMaxTokens: dco_decode_u_32(arr[9]),
+      activeVerifierModel: dco_decode_String(arr[10]),
+      handoverUrl: dco_decode_String(arr[11]),
+      handoverSecret: dco_decode_String(arr[12]),
+      handoverHmac: dco_decode_bool(arr[13]),
+      handoverRemoteSearch: dco_decode_bool(arr[14]),
+      autoScan: dco_decode_frb_auto_scan_settings(arr[15]),
+      autoPausedSummary: dco_decode_String(arr[16]),
+      thumbCacheDir: dco_decode_String(arr[17]),
     );
   }
 
@@ -3090,6 +3157,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_d1VerifyEnabled = sse_decode_bool(deserializer);
     var var_d1Threshold = sse_decode_f_32(deserializer);
     var var_d1MaxCandidates = sse_decode_u_32(deserializer);
+    var var_colqwenImageMaxTokens = sse_decode_u_32(deserializer);
+    var var_activeVerifierModel = sse_decode_String(deserializer);
     var var_handoverUrl = sse_decode_String(deserializer);
     var var_handoverSecret = sse_decode_String(deserializer);
     var var_handoverHmac = sse_decode_bool(deserializer);
@@ -3107,6 +3176,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       d1VerifyEnabled: var_d1VerifyEnabled,
       d1Threshold: var_d1Threshold,
       d1MaxCandidates: var_d1MaxCandidates,
+      colqwenImageMaxTokens: var_colqwenImageMaxTokens,
+      activeVerifierModel: var_activeVerifierModel,
       handoverUrl: var_handoverUrl,
       handoverSecret: var_handoverSecret,
       handoverHmac: var_handoverHmac,
@@ -3997,6 +4068,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.d1VerifyEnabled, serializer);
     sse_encode_f_32(self.d1Threshold, serializer);
     sse_encode_u_32(self.d1MaxCandidates, serializer);
+    sse_encode_u_32(self.colqwenImageMaxTokens, serializer);
+    sse_encode_String(self.activeVerifierModel, serializer);
     sse_encode_String(self.handoverUrl, serializer);
     sse_encode_String(self.handoverSecret, serializer);
     sse_encode_bool(self.handoverHmac, serializer);

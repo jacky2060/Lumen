@@ -302,6 +302,8 @@ pub fn engine_to_idx(k: SearchEngineKind) -> i32 {
         SearchEngineKind::ClipVitB32 => 3,
         SearchEngineKind::Siglip2NaflexBaseInt8 => 4,
         SearchEngineKind::ColQwen35 => 5,
+        SearchEngineKind::EmbeddingGemma2Gguf => 6,
+        SearchEngineKind::ColQwen35Gguf => 7,
     }
 }
 
@@ -310,8 +312,14 @@ pub fn idx_to_engine(i: i32) -> SearchEngineKind {
         3 => SearchEngineKind::ClipVitB32,
         4 => SearchEngineKind::Siglip2NaflexBaseInt8,
         5 => SearchEngineKind::ColQwen35,
+        6 => SearchEngineKind::EmbeddingGemma2Gguf,
+        7 => SearchEngineKind::ColQwen35Gguf,
         _ => SearchEngineKind::EmbeddingGemma2,
     }
+}
+
+pub fn is_multivector_engine(k: SearchEngineKind) -> bool {
+    matches!(k, SearchEngineKind::ColQwen35 | SearchEngineKind::ColQwen35Gguf)
 }
 
 pub fn mrl_to_idx(m: MrlDim) -> i32 {

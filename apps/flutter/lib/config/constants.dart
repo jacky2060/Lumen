@@ -9,6 +9,11 @@ const int kEngineEmbeddingGemma2 = 2;
 const int kEngineClipVitB32 = 3;
 const int kEngineSiglip2Naflex = 4;
 const int kEngineColQwen35 = 5;
+const int kEngineEmbeddingGemma2Gguf = 6;
+const int kEngineColQwen35Gguf = 7;
+
+// ColQwen3.5 GGUF --image-max-tokens selector options
+const List<int> kColQwenTokenOptions = [256, 384, 512, 768, 1024];
 
 // Execution preference indices (matches crates/lumen-service/src/helpers.rs:ep_to_idx)
 const int kEpAutoOrGpu = 0;

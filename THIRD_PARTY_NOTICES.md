@@ -27,6 +27,7 @@ Portions of the following files were adapted from **ReFra 6.0.0** (licensed unde
 | `unicode-ident` | Various (Rust) | `(MIT OR Apache-2.0) AND Unicode-3.0` | Unicode identifier tables |
 | `icu_*` | Various (Rust) | `Unicode-3.0` | Unicode / ICU4X tables |
 | `onnxruntime` | `1.31.0` (Linux / Android) | `MIT` | Microsoft ONNX Runtime |
+| `llama.cpp` / `ggml` / `mtmd` | `fb64e154a` (`b13759`, Linux / Android) | `MIT` | Dynamic Vulkan + CPU ISA backend plugins (`third_party/llama.cpp`) |
 | `libwebgpu_dawn.so` | Bundled on Linux | `BSD-3-Clause` | Google Dawn WebGPU runtime (certain bundled third-party components, such as Khronos headers, are `Apache-2.0`) |
 | `libdav1d` | System / AppImage | `BSD-2-Clause` | VideoLAN AV1 decoder |
 | `libplacebo` | `6.338.2` (System / AppImage) | `LGPL-2.1-or-later` | Required by `libmpv 0.39.0`; compatible with `GPL-3.0-or-later` |
@@ -51,4 +52,6 @@ ML model weights are **never bundled** in Lumen binaries or this repository. Use
 - **PP-OCRv6:** `Apache-2.0`
 - **MobileSAM:** `Apache-2.0`
 - **ColQwen3.5-4.5B-v3-ONNX (Desktop / High-RAM):** `Apache-2.0` (derived from `athrael-soju/colqwen3.5-4.5B-v3` and `Qwen/Qwen3.5-4B`)
-- **LiquidAI/d1-2B-ONNX (Desktop / High-RAM):** `LFM Open License v1.0` (royalty-free under $10M USD annual commercial revenue; non-profits exempt for non-commercial/research use)
+- **ColQwen3.5-4.5B-v3-GGUF (Desktop / High-RAM):** `Apache-2.0` (`jacky2060/colqwen3.5-4.5B-v3-GGUF`, derived from `athrael-soju/colqwen3.5-4.5B-v3` and `Qwen/Qwen3.5-4B`)
+- **EmbeddingGemma 2 GGUF:** `Apache-2.0` (`unsloth/embeddinggemma-2-GGUF`; unused audio encoder stripped locally on install)
+- **LiquidAI/d1-2B-ONNX & d1-Omni-2B-GGUF (Desktop / High-RAM):** `LFM Open License v1.0` (royalty-free under $10M USD annual commercial revenue; non-profits exempt for non-commercial/research use; unused audio encoder stripped locally on install for GGUF)

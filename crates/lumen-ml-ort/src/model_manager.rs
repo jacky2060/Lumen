@@ -1,3 +1,4 @@
+use crate::gguf_strip::{gguf_is_vision_only_mmproj, strip_gguf_audio_encoder_in_place};
 use hex;
 use lumen_ml_api::{MlError, ModelGroupSpec, ModelManifest};
 use sha2::{Digest, Sha256};
@@ -100,6 +101,9 @@ impl ModelManager {
                 }
             }
             fs::rename(&tmp, &dst)?;
+            if group.backend == "llama" && is_mmproj_gguf(&art.file_name) {
+                let _ = strip_gguf_audio_encoder_in_place(&dst)?;
+            }
             installed.push(dst);
         }
         Ok(installed)
@@ -132,9 +136,19 @@ impl ModelManager {
         for art in &group.artifacts {
             let dst = dst_dir.join(&art.file_name);
             if dst.exists() {
+                if group.backend == "llama"
+                    && is_mmproj_gguf(&art.file_name)
+                    && gguf_is_vision_only_mmproj(&dst)
+                {
+                    installed.push(dst);
+                    continue;
+                }
                 if let Some(expected) = &art.sha256 {
                     let actual = sha256_file(&dst)?;
                     if actual.eq_ignore_ascii_case(expected) {
+                        if group.backend == "llama" && is_mmproj_gguf(&art.file_name) {
+                            let _ = strip_gguf_audio_encoder_in_place(&dst)?;
+                        }
                         installed.push(dst);
                         continue;
                     }
@@ -280,6 +294,9 @@ impl ModelManager {
                 }
             }
             fs::rename(&tmp, &dst)?;
+            if group.backend == "llama" && is_mmproj_gguf(&art.file_name) {
+                let _ = strip_gguf_audio_encoder_in_place(&dst)?;
+            }
             installed.push(dst);
         }
         Ok(installed)
@@ -290,6 +307,11 @@ impl ModelManager {
             .find_group(group_id)
             .ok_or_else(|| MlError::Manifest(format!("unknown model group '{group_id}'")))
     }
+}
+
+fn is_mmproj_gguf(file_name: &str) -> bool {
+    let lower = file_name.to_ascii_lowercase();
+    lower.starts_with("mmproj") && lower.ends_with(".gguf")
 }
 
 pub fn sha256_file(path: &Path) -> Result<String, MlError> {

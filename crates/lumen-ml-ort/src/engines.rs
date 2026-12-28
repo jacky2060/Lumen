@@ -18,8 +18,10 @@ pub fn engine_group_id(kind: SearchEngineKind) -> &'static str {
     match kind {
         SearchEngineKind::Siglip2NaflexBaseInt8 => "siglip2-naflex-base-int8",
         SearchEngineKind::EmbeddingGemma2 => "embeddinggemma-2",
+        SearchEngineKind::EmbeddingGemma2Gguf => "embeddinggemma-2-gguf",
         SearchEngineKind::ClipVitB32 => "clip-vit-b32",
         SearchEngineKind::ColQwen35 => "colqwen3.5-4.5b-v3",
+        SearchEngineKind::ColQwen35Gguf => "colqwen3.5-4.5b-v3-gguf",
     }
 }
 
@@ -29,9 +31,9 @@ pub fn engine_group_id(kind: SearchEngineKind) -> &'static str {
 pub fn default_near_duplicate_threshold(kind: SearchEngineKind) -> f32 {
     match kind {
         SearchEngineKind::ClipVitB32 => 0.985,
-        SearchEngineKind::EmbeddingGemma2 => 0.965,
+        SearchEngineKind::EmbeddingGemma2 | SearchEngineKind::EmbeddingGemma2Gguf => 0.965,
         SearchEngineKind::Siglip2NaflexBaseInt8 => 0.970,
-        SearchEngineKind::ColQwen35 => 0.965,
+        SearchEngineKind::ColQwen35 | SearchEngineKind::ColQwen35Gguf => 0.965,
     }
 }
 
@@ -57,6 +59,16 @@ pub fn engine_descriptor(kind: SearchEngineKind, active_ep: &str) -> ModelDescri
             default_threshold: 0.55,
             active_ep: active_ep.to_string(),
         },
+        SearchEngineKind::EmbeddingGemma2Gguf => ModelDescriptor {
+            id: ModelId("embeddinggemma-2-gguf".into()),
+            revision_tag: RevisionTag("eg2-gguf-v1".into()),
+            engine_kind: kind,
+            stored_dim: 768,
+            supports_video: true,
+            supports_mrl: true,
+            default_threshold: 0.55,
+            active_ep: active_ep.to_string(),
+        },
         SearchEngineKind::ClipVitB32 => ModelDescriptor {
             id: ModelId("clip-vit-b32".into()),
             revision_tag: RevisionTag("clip-vit-b32-v2".into()),
@@ -70,6 +82,16 @@ pub fn engine_descriptor(kind: SearchEngineKind, active_ep: &str) -> ModelDescri
         SearchEngineKind::ColQwen35 => ModelDescriptor {
             id: ModelId("colqwen3.5-4.5b-v3".into()),
             revision_tag: RevisionTag("colqwen35-v1".into()),
+            engine_kind: kind,
+            stored_dim: 320,
+            supports_video: false,
+            supports_mrl: false,
+            default_threshold: 0.0,
+            active_ep: active_ep.to_string(),
+        },
+        SearchEngineKind::ColQwen35Gguf => ModelDescriptor {
+            id: ModelId("colqwen3.5-4.5b-v3-gguf".into()),
+            revision_tag: RevisionTag("colqwen35-gguf-v1".into()),
             engine_kind: kind,
             stored_dim: 320,
             supports_video: false,
@@ -112,7 +134,10 @@ pub fn open_embedding_engine(
         SearchEngineKind::Siglip2NaflexBaseInt8 => {
             Ok(Box::new(Siglip2NaflexEngine::load(models, kind, ep, threads, need_vision)?))
         }
-        SearchEngineKind::ColQwen35 => Err(MlError::InvalidInput(
+        SearchEngineKind::EmbeddingGemma2Gguf => Err(MlError::InvalidInput(
+            "EmbeddingGemma 2 GGUF is handled by lumen-ml-llama".into(),
+        )),
+        SearchEngineKind::ColQwen35 | SearchEngineKind::ColQwen35Gguf => Err(MlError::InvalidInput(
             "ColQwen3.5 is a multi-vector engine; use ColQwen35Engine instead".into(),
         )),
     }

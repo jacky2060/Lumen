@@ -16,7 +16,7 @@ use lumen_indexer::{
     CategoryAnchors, HandoverClient, SmartScanDag,
 };
 use lumen_media::{decode_image, scan_barcodes};
-use lumen_ml_api::{MultiVectorEmbeddingEngine, RgbFrame, SearchVerifier};
+use lumen_ml_api::{EmbeddingEngine, MultiVectorEmbeddingEngine, RgbFrame, SearchVerifier};
 use lumen_ml_ort::{
     default_near_duplicate_threshold, engine_descriptor, engine_group_id, open_embedding_engine,
     ColQwen35Engine, D1Verifier, ModelManager,
@@ -117,8 +117,8 @@ pub struct LumenService {
     pub search_verify_gen: GenerationGate,
     pub search_verify_cancel: Mutex<Arc<AtomicBool>>,
     cached_search: Mutex<Option<CachedSearch>>,
-    d1_verifier: Mutex<Option<Arc<D1Verifier>>>,
-    colqwen_query_engine: Mutex<Option<Arc<ColQwen35Engine>>>,
+    verifier: Mutex<Option<(String, Arc<dyn SearchVerifier>)>>,
+    colqwen_engine: Mutex<Option<(lumen_core::SearchEngineKind, u32, Arc<dyn MultiVectorEmbeddingEngine>)>>,
     pub thumb_loader: Arc<DiskThumbLoader>,
     pending_album_covers: Mutex<HashSet<i64>>,
     pending_category_covers: Mutex<HashSet<i64>>,
@@ -230,8 +230,8 @@ impl LumenService {
             search_verify_gen: GenerationGate::default(),
             search_verify_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             cached_search: Mutex::new(None),
-            d1_verifier: Mutex::new(None),
-            colqwen_query_engine: Mutex::new(None),
+            verifier: Mutex::new(None),
+            colqwen_engine: Mutex::new(None),
             thumb_loader: loader,
             pending_album_covers: Mutex::new(HashSet::new()),
             pending_category_covers: Mutex::new(HashSet::new()),
@@ -268,6 +268,8 @@ impl LumenService {
             d1_verify_enabled: cfg.d1_verify_enabled,
             d1_threshold: cfg.d1_threshold,
             d1_max_candidates: cfg.d1_max_candidates as u32,
+            colqwen_image_max_tokens: cfg.colqwen_image_max_tokens,
+            active_verifier_model: cfg.active_verifier_model.clone(),
             handover_url: cfg.handover.server_url.clone(),
             handover_secret: cfg.handover.access_secret.clone(),
             handover_hmac: cfg.handover.auth_mode == HandoverAuthMode::Hmac,
@@ -368,7 +370,7 @@ impl LumenService {
         let active_desc = engine_descriptor(cfg.active_search_engine, "cpu");
         let active_group = engine_group_id(cfg.active_search_engine);
         let (embedded_cnt, total_embeddable) =
-            if cfg.active_search_engine == lumen_core::SearchEngineKind::ColQwen35 {
+            if is_multivector_engine(cfg.active_search_engine) {
                 store
                     .multivector_coverage(&active_desc.id.0, &active_desc.revision_tag.0)
                     .unwrap_or((0, stats.total_assets))
@@ -388,11 +390,12 @@ impl LumenService {
                         .map(|g| g.revision_tag.clone())
                         .unwrap_or_else(|| "ocr-core-v1".into());
                     (
-                        mgr.is_group_ready(active_group),
+                        mgr.is_group_ready(active_group)
+                            && self.is_engine_supported(cfg.active_search_engine),
                         scan::resolve_face_tier(&mgr, &cfg.active_face_model),
                         ocr_ready,
                         ocr_rev,
-                        mgr.is_group_ready("d1-2b-verifier"),
+                        self.active_verifier_id(&mgr, &cfg).is_some(),
                     )
                 })
                 .unwrap_or((false, None, false, "ocr-core-v1".into(), false));
@@ -745,8 +748,9 @@ impl LumenService {
         let cfg = self.config.lock().clone();
         let mgr = ModelManager::new(self.models_dir.clone()).map_err(|e| e.to_string())?;
         let active_group = engine_group_id(cfg.active_search_engine);
-        let search_model_missing = !mgr.is_group_ready(active_group);
-        let d1_ready = mgr.is_group_ready("d1-2b-verifier");
+        let search_model_missing = !mgr.is_group_ready(active_group)
+            || !self.is_engine_supported(cfg.active_search_engine);
+        let d1_ready = self.active_verifier_id(&mgr, &cfg).is_some();
         let d1_active = cfg.d1_verify_enabled && d1_ready;
         let max_cand = cfg.d1_max_candidates.clamp(
             D1_MAX_CANDIDATES_MIN as usize,
@@ -754,10 +758,8 @@ impl LumenService {
         );
 
         let entries: Vec<CachedSearchEntry> =
-            if cfg.active_search_engine == lumen_core::SearchEngineKind::ColQwen35
-                && !search_model_missing
-            {
-                let engine = self.get_or_load_colqwen_query(&mgr)?;
+            if is_multivector_engine(cfg.active_search_engine) && !search_model_missing {
+                let engine = self.get_or_load_colqwen_engine(cfg.active_search_engine, &mgr)?;
                 let desc = engine.descriptor();
                 let mv_idx = store
                     .load_multivector_index(&desc.id.0, &desc.revision_tag.0)
@@ -773,14 +775,9 @@ impl LumenService {
                     .map_err(|e| e.to_string())?;
                 partition_search_hits(raw, "COL", desc.default_threshold)
             } else {
-                let eng = open_embedding_engine(
-                    &mgr,
-                    cfg.active_search_engine,
-                    cfg.default_execution_provider,
-                    &cfg.model_ep_overrides,
-                    false,
-                )
-                .ok();
+                let eng = self
+                    .open_any_embedding_engine(&mgr, &cfg, false)
+                    .ok();
                 let default_threshold = eng
                     .as_ref()
                     .map(|e| e.descriptor().default_threshold)
@@ -1113,41 +1110,163 @@ impl LumenService {
         v_gen
     }
 
-    fn get_or_load_d1_verifier(&self) -> Result<Arc<D1Verifier>, String> {
+    pub(crate) fn is_engine_supported(&self, kind: lumen_core::SearchEngineKind) -> bool {
+        match kind {
+            lumen_core::SearchEngineKind::EmbeddingGemma2Gguf
+            | lumen_core::SearchEngineKind::ColQwen35Gguf => cfg!(feature = "llama"),
+            _ => true,
+        }
+    }
+
+    pub(crate) fn active_verifier_id(
+        &self,
+        mgr: &ModelManager,
+        cfg: &LumenConfig,
+    ) -> Option<String> {
+        let pref = cfg.active_verifier_model.trim();
+        if !pref.is_empty() {
+            let is_llama = pref == "d1-omni-2b-gguf";
+            if (!is_llama || cfg!(feature = "llama")) && mgr.is_group_ready(pref) {
+                return Some(pref.to_string());
+            }
+        }
+        #[cfg(feature = "llama")]
+        if mgr.is_group_ready("d1-omni-2b-gguf") {
+            return Some("d1-omni-2b-gguf".to_string());
+        }
+        if mgr.is_group_ready("d1-2b-verifier") {
+            return Some("d1-2b-verifier".to_string());
+        }
+        None
+    }
+
+    pub(crate) fn open_any_embedding_engine(
+        &self,
+        mgr: &ModelManager,
+        cfg: &LumenConfig,
+        need_vision: bool,
+    ) -> Result<Box<dyn EmbeddingEngine>, String> {
+        #[cfg(feature = "llama")]
+        if cfg.active_search_engine == lumen_core::SearchEngineKind::EmbeddingGemma2Gguf {
+            let group = lumen_ml_llama::EG2_GGUF_GROUP_ID;
+            if !mgr.is_group_ready(group) {
+                return Err(format!("'{group}' is not installed. Download or import it in Settings."));
+            }
+            let dir = mgr.group_dir(group);
+            let ep = lumen_ml_api::resolve_ep(
+                group,
+                cfg.default_execution_provider,
+                &cfg.model_ep_overrides,
+            );
+            let eng = lumen_ml_llama::LlamaEmbeddingGemma2Engine::load_from_paths(
+                &dir.join("embeddinggemma-2-Q8_0.gguf"),
+                &dir.join("mmproj-Q8_0.gguf"),
+                ep,
+            )
+            .map_err(|e| e.to_string())?;
+            return Ok(Box::new(eng));
+        }
+        let _ = need_vision;
+        open_embedding_engine(
+            mgr,
+            cfg.active_search_engine,
+            cfg.default_execution_provider,
+            &cfg.model_ep_overrides,
+            need_vision,
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    fn get_or_load_d1_verifier(&self) -> Result<Arc<dyn SearchVerifier>, String> {
+        let cfg = self.config.lock().clone();
+        let mgr = ModelManager::new(self.models_dir.clone()).map_err(|e| e.to_string())?;
+        let verifier_id = self
+            .active_verifier_id(&mgr, &cfg)
+            .ok_or_else(|| "No search verifier model is installed.".to_string())?;
         {
-            if let Some(v) = self.d1_verifier.lock().as_ref() {
+            if let Some((cached_id, v)) = self.verifier.lock().as_ref()
+                && cached_id == &verifier_id
+            {
                 return Ok(v.clone());
             }
         }
-        let cfg = self.config.lock().clone();
-        let mgr = ModelManager::new(self.models_dir.clone()).map_err(|e| e.to_string())?;
         let ep = lumen_ml_api::resolve_ep(
-            "d1-2b-verifier",
+            &verifier_id,
             cfg.default_execution_provider,
             &cfg.model_ep_overrides,
         );
-        let v = Arc::new(D1Verifier::load_from_models(&mgr, ep).map_err(|e| e.to_string())?);
-        *self.d1_verifier.lock() = Some(v.clone());
+        let v: Arc<dyn SearchVerifier> = {
+            #[cfg(feature = "llama")]
+            if verifier_id == lumen_ml_llama::D1_OMNI_GGUF_GROUP_ID {
+                let dir = mgr.group_dir(&verifier_id);
+                Arc::new(
+                    lumen_ml_llama::LlamaD1OmniVerifier::load_from_paths(
+                        &dir.join("d1-Omni-2B-Q4_K_M.gguf"),
+                        &dir.join("mmproj-d1-Omni-2B-Q8_0.gguf"),
+                        ep,
+                    )
+                    .map_err(|e| e.to_string())?,
+                )
+            } else {
+                Arc::new(D1Verifier::load_from_models(&mgr, ep).map_err(|e| e.to_string())?)
+            }
+            #[cfg(not(feature = "llama"))]
+            {
+                Arc::new(D1Verifier::load_from_models(&mgr, ep).map_err(|e| e.to_string())?)
+            }
+        };
+        *self.verifier.lock() = Some((verifier_id, v.clone()));
         Ok(v)
     }
 
-    fn get_or_load_colqwen_query(&self, mgr: &ModelManager) -> Result<Arc<ColQwen35Engine>, String> {
+    pub(crate) fn get_or_load_colqwen_engine(
+        &self,
+        kind: lumen_core::SearchEngineKind,
+        mgr: &ModelManager,
+    ) -> Result<Arc<dyn MultiVectorEmbeddingEngine>, String> {
+        let cfg = self.config.lock().clone();
+        let max_tokens = cfg.colqwen_image_max_tokens.clamp(128, 1024);
         {
-            if let Some(e) = self.colqwen_query_engine.lock().as_ref() {
+            if let Some((cached_kind, cached_tokens, e)) = self.colqwen_engine.lock().as_ref()
+                && *cached_kind == kind
+                && (kind != lumen_core::SearchEngineKind::ColQwen35Gguf
+                    || *cached_tokens == max_tokens)
+            {
                 return Ok(e.clone());
             }
         }
-        let cfg = self.config.lock().clone();
+        let group = engine_group_id(kind);
         let ep = lumen_ml_api::resolve_ep(
-            "colqwen3.5-4.5b-v3",
+            group,
             cfg.default_execution_provider,
             &cfg.model_ep_overrides,
         );
-        let e = Arc::new(
-            ColQwen35Engine::load_from_models(mgr, ep, false)
-                .map_err(|err| err.to_string())?,
-        );
-        *self.colqwen_query_engine.lock() = Some(e.clone());
+        let e: Arc<dyn MultiVectorEmbeddingEngine> = match kind {
+            lumen_core::SearchEngineKind::ColQwen35Gguf => {
+                #[cfg(feature = "llama")]
+                {
+                    let dir = mgr.group_dir(group);
+                    Arc::new(
+                        lumen_ml_llama::LlamaColQwen35Engine::load_from_paths(
+                            &dir.join("colqwen3.5-4.5B-v3-q4_k_m-headbf16.gguf"),
+                            &dir.join("mmproj-colqwen3.5-4.5B-v3-q8_0.gguf"),
+                            ep,
+                            max_tokens,
+                        )
+                        .map_err(|err| err.to_string())?,
+                    )
+                }
+                #[cfg(not(feature = "llama"))]
+                {
+                    return Err("ColQwen3.5 GGUF requires a build with llama.cpp enabled.".into());
+                }
+            }
+            _ => Arc::new(
+                ColQwen35Engine::load_from_models(mgr, ep, false)
+                    .map_err(|err| err.to_string())?,
+            ),
+        };
+        *self.colqwen_engine.lock() = Some((kind, max_tokens, e.clone()));
         Ok(e)
     }
 
@@ -1157,26 +1276,44 @@ impl LumenService {
             return Ok(None);
         }
         let mgr = ModelManager::new(self.models_dir.clone()).map_err(|e| e.to_string())?;
-        if !mgr.is_group_ready("colqwen3.5-4.5b-v3") {
-            return Ok(None);
-        }
         let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
-        let desc = engine_descriptor(lumen_core::SearchEngineKind::ColQwen35, "cpu");
-        let Some(entry) = store
-            .load_multivector_entry(asset_id, &desc.id.0, &desc.revision_tag.0)
-            .map_err(|e| e.to_string())?
-        else {
-            return Ok(None);
-        };
-        let engine = self.get_or_load_colqwen_query(&mgr)?;
-        let (_, q_tokens) = engine.embed_query_tokens(q_str).map_err(|e| e.to_string())?;
-        Ok(
-            compute_patch_heatmap(&entry, &q_tokens, rotation_matrix_320()).map(|h| HeatmapDto {
-                grid_h: h.grid_h,
-                grid_w: h.grid_w,
-                values: h.values,
-            }),
-        )
+        let active = self.config.lock().active_search_engine;
+        let candidates: &[lumen_core::SearchEngineKind] =
+            if active == lumen_core::SearchEngineKind::ColQwen35Gguf {
+                &[
+                    lumen_core::SearchEngineKind::ColQwen35Gguf,
+                    lumen_core::SearchEngineKind::ColQwen35,
+                ]
+            } else {
+                &[
+                    lumen_core::SearchEngineKind::ColQwen35,
+                    lumen_core::SearchEngineKind::ColQwen35Gguf,
+                ]
+            };
+        for &kind in candidates {
+            let group = engine_group_id(kind);
+            if !self.is_engine_supported(kind) || !mgr.is_group_ready(group) {
+                continue;
+            }
+            let desc = engine_descriptor(kind, "cpu");
+            if let Some(entry) = store
+                .load_multivector_entry(asset_id, &desc.id.0, &desc.revision_tag.0)
+                .map_err(|e| e.to_string())?
+            {
+                let engine = self.get_or_load_colqwen_engine(kind, &mgr)?;
+                let (_, q_tokens) = engine.embed_query_tokens(q_str).map_err(|e| e.to_string())?;
+                return Ok(
+                    compute_patch_heatmap(&entry, &q_tokens, rotation_matrix_320()).map(|h| {
+                        HeatmapDto {
+                            grid_h: h.grid_h,
+                            grid_w: h.grid_w,
+                            values: h.values,
+                        }
+                    }),
+                );
+            }
+        }
+        Ok(None)
     }
 
     pub fn list_people(&self) -> Result<Vec<PersonSummary>, String> {
@@ -1563,14 +1700,7 @@ impl LumenService {
                 "Active search model '{active_group}' is not installed. Download it in Settings first."
             ));
         }
-        let eng = open_embedding_engine(
-            &mgr,
-            cfg.active_search_engine,
-            cfg.default_execution_provider,
-            &cfg.model_ep_overrides,
-            false,
-        )
-        .map_err(|e| e.to_string())?;
+        let eng = self.open_any_embedding_engine(&mgr, &cfg, false)?;
         let desc = eng.descriptor();
         let idx = store
             .load_vector_index(&desc.id.0, &desc.revision_tag.0, None)
@@ -1778,19 +1908,38 @@ impl LumenService {
             .manifest()
             .groups
             .iter()
+            .filter(|g| cfg!(feature = "llama") || g.backend != "llama")
             .map(|g| {
                 let engine_index = [
                     lumen_core::SearchEngineKind::EmbeddingGemma2,
+                    lumen_core::SearchEngineKind::EmbeddingGemma2Gguf,
                     lumen_core::SearchEngineKind::ClipVitB32,
                     lumen_core::SearchEngineKind::Siglip2NaflexBaseInt8,
                     lumen_core::SearchEngineKind::ColQwen35,
+                    lumen_core::SearchEngineKind::ColQwen35Gguf,
                 ]
                 .into_iter()
                 .find(|k| engine_group_id(*k) == g.id.as_str())
                 .map(engine_to_idx)
                 .unwrap_or(-1);
                 let is_desktop_heavy = g.is_desktop_heavy;
-                let total_bytes: u64 = g.artifacts.iter().filter_map(|a| a.size_bytes).sum();
+                let installed = mgr.is_group_ready(&g.id);
+                let total_bytes: u64 = if installed {
+                    std::fs::read_dir(mgr.group_dir(&g.id))
+                        .ok()
+                        .map(|entries| {
+                            entries
+                                .flatten()
+                                .filter_map(|e| e.metadata().ok())
+                                .filter(|m| m.is_file())
+                                .map(|m| m.len())
+                                .sum()
+                        })
+                        .filter(|&b| b > 0)
+                        .unwrap_or_else(|| g.artifacts.iter().filter_map(|a| a.size_bytes).sum())
+                } else {
+                    g.artifacts.iter().filter_map(|a| a.size_bytes).sum()
+                };
                 let size_label = if total_bytes > 0 {
                     format_bytes(total_bytes)
                 } else {
@@ -1805,7 +1954,7 @@ impl LumenService {
                     size_label,
                     license: g.license.clone(),
                     is_desktop_heavy,
-                    installed: mgr.is_group_ready(&g.id),
+                    installed,
                     is_local_only: g.artifacts.iter().all(|a| a.url.is_none()),
                     engine_index,
                 }
@@ -1917,12 +2066,12 @@ impl LumenService {
         {
             return Err("Wait for active download or scan to finish before removing a model.".into());
         }
-        if group_id == "d1-2b-verifier" {
+        if group_id == "d1-2b-verifier" || group_id == "d1-omni-2b-gguf" {
             self.cancel_search_verify();
-            *self.d1_verifier.lock() = None;
+            *self.verifier.lock() = None;
         }
-        if group_id == "colqwen3.5-4.5b-v3" {
-            *self.colqwen_query_engine.lock() = None;
+        if group_id == "colqwen3.5-4.5b-v3" || group_id == "colqwen3.5-4.5b-v3-gguf" {
+            *self.colqwen_engine.lock() = None;
         }
         let mgr = ModelManager::new(self.models_dir.clone()).map_err(|e| e.to_string())?;
         mgr.remove_group(group_id).map_err(|e| e.to_string())?;
@@ -2037,11 +2186,44 @@ impl LumenService {
 
     pub fn set_engine_config(&self, eng_idx: i32, mrl_idx: i32, ep_idx: i32) -> Result<(), String> {
         let mut cfg = self.config.lock();
-        cfg.active_search_engine = idx_to_engine(eng_idx);
+        let new_eng = idx_to_engine(eng_idx);
+        let new_ep = idx_to_ep(ep_idx);
+        let clear_colqwen = cfg.active_search_engine != new_eng
+            || cfg.default_execution_provider != new_ep;
+        let clear_verifier = cfg.default_execution_provider != new_ep;
+        cfg.active_search_engine = new_eng;
         cfg.eg2_mrl_dim = idx_to_mrl(mrl_idx);
-        cfg.default_execution_provider = idx_to_ep(ep_idx);
+        cfg.default_execution_provider = new_ep;
         cfg.save(&self.config_path).map_err(|e| e.to_string())?;
         drop(cfg);
+        if clear_colqwen {
+            *self.colqwen_engine.lock() = None;
+        }
+        if clear_verifier {
+            *self.verifier.lock() = None;
+        }
+        self.emit_stats();
+        Ok(())
+    }
+
+    pub fn set_colqwen_max_tokens(&self, tokens: u32) -> Result<(), String> {
+        let clamped = tokens.clamp(128, 1024);
+        let mut cfg = self.config.lock();
+        cfg.colqwen_image_max_tokens = clamped;
+        cfg.save(&self.config_path).map_err(|e| e.to_string())?;
+        drop(cfg);
+        *self.colqwen_engine.lock() = None;
+        self.emit_stats();
+        Ok(())
+    }
+
+    pub fn set_verifier_model(&self, model_id: &str) -> Result<(), String> {
+        let mut cfg = self.config.lock();
+        cfg.active_verifier_model = model_id.trim().to_string();
+        cfg.save(&self.config_path).map_err(|e| e.to_string())?;
+        drop(cfg);
+        self.cancel_search_verify();
+        *self.verifier.lock() = None;
         self.emit_stats();
         Ok(())
     }
@@ -2061,6 +2243,7 @@ impl LumenService {
         drop(cfg);
         if !enabled {
             self.cancel_search_verify();
+            *self.verifier.lock() = None;
         }
         self.emit_stats();
         Ok(())

@@ -316,7 +316,8 @@ class _SettingsViewState extends State<SettingsView> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (s.activeEngineIndex == kEngineEmbeddingGemma2) ...[
+                if (s.activeEngineIndex == kEngineEmbeddingGemma2 ||
+                    s.activeEngineIndex == kEngineEmbeddingGemma2Gguf) ...[
                   Wrap(
                     spacing: 8,
                     runSpacing: 6,
@@ -329,6 +330,24 @@ class _SettingsViewState extends State<SettingsView> {
                           visualDensity: VisualDensity.compact,
                           selected: s.eg2MrlIndex == idx,
                           onSelected: (_) => s.setEngineConfig(s.activeEngineIndex, idx, s.epPrefIndex),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                ],
+                if (s.activeEngineIndex == kEngineColQwen35Gguf) ...[
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      const Text('Image tokens:', style: TextStyle(fontSize: 12)),
+                      for (final tok in kColQwenTokenOptions)
+                        ChoiceChip(
+                          label: Text('$tok'),
+                          visualDensity: VisualDensity.compact,
+                          selected: s.colqwenImageMaxTokens == tok,
+                          onSelected: (_) => s.setColQwenMaxTokens(tok),
                         ),
                     ],
                   ),
@@ -370,6 +389,14 @@ class _SettingsViewState extends State<SettingsView> {
             s,
             title: 'Search Verifier (Desktop / High-RAM)',
             models: verifierModels,
+            selectedCheck: (m) {
+              if (s.activeVerifierModel.isNotEmpty) {
+                return m.id == s.activeVerifierModel;
+              }
+              final hasOmni = verifierModels.any((v) => v.id == 'd1-omni-2b-gguf' && v.installed);
+              return hasOmni ? m.id == 'd1-omni-2b-gguf' : m.id == 'd1-2b-verifier';
+            },
+            onSelect: (m) => s.setVerifierModel(m.id),
             extra: Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Column(
@@ -378,7 +405,7 @@ class _SettingsViewState extends State<SettingsView> {
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     dense: true,
-                    title: const Text('Verify search results with d1-2B'),
+                    title: const Text('Verify search results'),
                     subtitle: Text(
                       'Checks top ${s.d1MaxCandidates} hits one by one and streams matches in place',
                     ),

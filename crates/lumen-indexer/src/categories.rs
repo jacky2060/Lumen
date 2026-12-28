@@ -146,7 +146,7 @@ fn engine_calibration(kind: SearchEngineKind) -> EngineCalibration {
             user_slope: 0.027_178_816,
             use_joined_for_user: false,
         },
-        SearchEngineKind::EmbeddingGemma2 => EngineCalibration {
+        SearchEngineKind::EmbeddingGemma2 | SearchEngineKind::EmbeddingGemma2Gguf => EngineCalibration {
             default_slope: 0.034_731_045,
             user_base_threshold: 0.048_195_645,
             user_slope: 0.057_794_23,
@@ -158,7 +158,7 @@ fn engine_calibration(kind: SearchEngineKind) -> EngineCalibration {
             user_slope: 0.045,
             use_joined_for_user: false,
         },
-        SearchEngineKind::ColQwen35 => EngineCalibration {
+        SearchEngineKind::ColQwen35 | SearchEngineKind::ColQwen35Gguf => EngineCalibration {
             default_slope: 0.035,
             user_base_threshold: 0.035,
             user_slope: 0.045,
@@ -192,6 +192,11 @@ fn builtin_calibration(kind: SearchEngineKind, cat: &StoredCategory) -> Option<B
     if cat.is_custom {
         return None;
     }
+    let kind = if kind == SearchEngineKind::EmbeddingGemma2Gguf {
+        SearchEngineKind::EmbeddingGemma2
+    } else {
+        kind
+    };
     match (kind, cat.id.as_str(), cat.name.as_str()) {
         // Per-engine thresholds calibrated via bank-subtracted sweep on dist/wikimedia-demo.
         // Nature
@@ -663,9 +668,12 @@ mod tests {
                 desc: ModelDescriptor {
                     id: ModelId(match kind {
                         SearchEngineKind::ClipVitB32 => "clip-test".into(),
-                        SearchEngineKind::EmbeddingGemma2 => "eg2-test".into(),
+                        SearchEngineKind::EmbeddingGemma2
+                        | SearchEngineKind::EmbeddingGemma2Gguf => "eg2-test".into(),
                         SearchEngineKind::Siglip2NaflexBaseInt8 => "siglip2-test".into(),
-                        SearchEngineKind::ColQwen35 => "colqwen35-test".into(),
+                        SearchEngineKind::ColQwen35 | SearchEngineKind::ColQwen35Gguf => {
+                            "colqwen35-test".into()
+                        }
                     }),
                     revision_tag: RevisionTag("v1".into()),
                     engine_kind: kind,

@@ -2292,6 +2292,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "lumen-ml-llama"
+version = "0.3.3"
+dependencies = [
+ "cc",
+ "cmake",
+ "image",
+ "lumen-core",
+ "lumen-ml-api",
+ "lumen-ml-ort",
+ "lumen-ml-preprocess",
+ "parking_lot 0.13.0",
+ "serde_json",
+]
+
+[[package]]
 name = "lumen-ml-ort"
 version = "0.3.3"
 dependencies = [
@@ -2337,6 +2352,7 @@ dependencies = [
  "lumen-indexer",
  "lumen-media",
  "lumen-ml-api",
+ "lumen-ml-llama",
  "lumen-ml-ort",
  "lumen-ml-preprocess",
  "lumen-store",

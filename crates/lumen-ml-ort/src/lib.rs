@@ -2,6 +2,7 @@ pub mod colqwen35;
 pub mod d1;
 pub mod engines;
 pub mod face;
+pub mod gguf_strip;
 pub mod model_manager;
 pub mod ocr;
 pub mod sam;
@@ -14,6 +15,7 @@ pub use engines::{
     ClipEngine, EmbeddingGemma2Engine, Siglip2NaflexEngine,
 };
 pub use face::{FaceTier, SFaceEmbedder, YuNetFaceDetector};
+pub use gguf_strip::{gguf_is_vision_only_mmproj, strip_gguf_audio_encoder_in_place, GgufStripStats};
 pub use model_manager::{default_manifest, sha256_file, ModelManager};
 pub use ocr::PpOcrEngine;
 pub use sam::MobileSamCutoutEngine;
