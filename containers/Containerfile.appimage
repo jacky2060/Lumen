@@ -69,6 +69,44 @@ RUN curl -fsSL "https://storage.googleapis.com/flutter_infra_release/releases/st
     && flutter --disable-analytics \
     && flutter precache --linux
 
+# Prebuilt llama.cpp (dynamic Vulkan + all CPU ISA variants); bump with third_party/llama.cpp
+ARG LLAMA_CPP_COMMIT=fb64e154a6a6a0615c3520a5c24559a80794fd2d
+RUN git init /tmp/llama-cpp-src \
+    && git -C /tmp/llama-cpp-src remote add origin https://github.com/ggml-org/llama.cpp.git \
+    && git -C /tmp/llama-cpp-src fetch --depth 1 origin "${LLAMA_CPP_COMMIT}" \
+    && git -C /tmp/llama-cpp-src checkout --detach FETCH_HEAD \
+    && cmake -S /tmp/llama-cpp-src -B /tmp/llama-cpp-build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_SHARED_LIBS=ON \
+        -DGGML_BACKEND_DL=ON \
+        -DGGML_CPU_ALL_VARIANTS=ON \
+        -DGGML_NATIVE=OFF \
+        -DGGML_OPENMP=OFF \
+        -DGGML_LLAMAFILE=OFF \
+        -DGGML_VULKAN=ON \
+        -DVulkan_GLSLC_EXECUTABLE=/usr/bin/glslc \
+        -DLLAMA_BUILD_TESTS=OFF \
+        -DLLAMA_BUILD_EXAMPLES=OFF \
+        -DLLAMA_BUILD_SERVER=OFF \
+        -DLLAMA_BUILD_TOOLS=ON \
+        -DLLAMA_BUILD_COMMON=ON \
+        -DLLAMA_CURL=OFF \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    && cmake --build /tmp/llama-cpp-build --target mtmd -j"$(nproc)" \
+    && mkdir -p /opt/llama-cpp/lib /opt/llama-cpp/include /opt/llama-cpp/ggml/include /opt/llama-cpp/tools/mtmd \
+    && cp -a /tmp/llama-cpp-build/bin/libllama*.so* \
+             /tmp/llama-cpp-build/bin/libmtmd*.so* \
+             /tmp/llama-cpp-build/bin/libggml*.so* \
+             /opt/llama-cpp/lib/ \
+    && cp -a /tmp/llama-cpp-src/include/. /opt/llama-cpp/include/ \
+    && cp -a /tmp/llama-cpp-src/ggml/include/. /opt/llama-cpp/ggml/include/ \
+    && cp -a /tmp/llama-cpp-src/tools/mtmd/*.h /opt/llama-cpp/tools/mtmd/ \
+    && printf '%s\n' "${LLAMA_CPP_COMMIT}" > /opt/llama-cpp/commit.txt \
+    && printf 'linux-x86_64\n' > /opt/llama-cpp/target.txt \
+    && rm -rf /tmp/llama-cpp-src /tmp/llama-cpp-build
+
+ENV LLAMA_CPP_PREBUILT_DIR=/opt/llama-cpp
+
 # appimagetool
 RUN curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" \
     -o /usr/local/bin/appimagetool \

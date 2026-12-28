@@ -25,6 +25,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       image: ${{ steps.resolve.outputs.image }}
+      android_image: ${{ steps.resolve.outputs.android_image }}
     steps:
       - uses: actions/checkout@v4
       - id: resolve
@@ -32,15 +33,21 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           REPO_LOWER=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
-          HASH=$(sha256sum containers/Containerfile.appimage | cut -c1-12)
-          TAGGED="ghcr.io/${REPO_LOWER}/appimage:${HASH}"
-          LATEST="ghcr.io/${REPO_LOWER}/appimage:latest"
           echo "${GH_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin >/dev/null
-          if docker manifest inspect "${TAGGED}" >/dev/null 2>&1; then
-            echo "image=${TAGGED}" >> "$GITHUB_OUTPUT"
-          else
-            echo "image=${LATEST}" >> "$GITHUB_OUTPUT"
-          fi
+          resolve_img() {
+            local name="$1" file="$2" out_key="$3"
+            local hash tagged latest
+            hash=$(sha256sum "${file}" | cut -c1-12)
+            tagged="ghcr.io/${REPO_LOWER}/${name}:${hash}"
+            latest="ghcr.io/${REPO_LOWER}/${name}:latest"
+            if docker manifest inspect "${tagged}" >/dev/null 2>&1; then
+              echo "${out_key}=${tagged}" >> "$GITHUB_OUTPUT"
+            else
+              echo "${out_key}=${latest}" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          resolve_img appimage containers/Containerfile.appimage image
+          resolve_img android containers/Containerfile.android android_image
 
   rust-test:
     needs: resolve-container
@@ -113,41 +120,30 @@ jobs:
           echo "$ORDER" | head -n 1 | grep -q libgcc_s.so.1
 
   android-build:
+    needs: resolve-container
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    container:
+      image: ${{ needs.resolve-container.outputs.android_image }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    env:
+      PUB_CACHE: /opt/pub-cache
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+      - uses: actions/cache@v4
         with:
-          tool: cargo-ndk
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.50.4'
-          channel: 'stable'
-          cache: true
-          pub-cache: true
-      - name: Resolve Android SDK root
-        run: echo "RESOLVED_ANDROID_SDK=${ANDROID_SDK_ROOT:-${ANDROID_HOME}}" >> "$GITHUB_ENV"
-      - name: Install Android SDK components
-        run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends glslc libvulkan-dev
-          SDKMGR="${RESOLVED_ANDROID_SDK}/cmdline-tools/latest/bin/sdkmanager"
-          (set +o pipefail; yes | "${SDKMGR}" --licenses >/dev/null)
-          "${SDKMGR}" "platforms;android-37.0" "platforms;android-36" "platforms;android-35" "build-tools;36.0.0" "cmake;3.22.1" "ndk;30.0.16248370"
+          path: /opt/pub-cache
+          key: android-pub-${{ hashFiles('apps/flutter/pubspec.lock') }}
+          restore-keys: |
+            android-pub-
       - name: Build Android lumen-ffi & release APK
         run: |
-          export ANDROID_NDK_HOME="${RESOLVED_ANDROID_SDK}/ndk/30.0.16248370"
+          git config --global --add safe.directory /opt/flutter
           export Vulkan_GLSLC_EXECUTABLE="$(which glslc)"
           cargo ndk -t arm64-v8a --platform 29 \
             -o apps/flutter/android/app/src/main/jniLibs \

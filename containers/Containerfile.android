@@ -41,5 +41,54 @@ RUN curl -fsSL "https://storage.googleapis.com/flutter_infra_release/releases/st
     && flutter config --android-sdk "${ANDROID_HOME}" \
     && flutter precache --android
 
+# Prebuilt llama.cpp for arm64-v8a (dynamic Vulkan + all ARM CPU ISA variants); bump with third_party/llama.cpp
+ARG LLAMA_CPP_COMMIT=fb64e154a6a6a0615c3520a5c24559a80794fd2d
+RUN mkdir -p /tmp/vulkan-inc \
+    && cp -a /usr/include/vulkan /tmp/vulkan-inc/vulkan \
+    && (test ! -d /usr/include/vk_video || cp -a /usr/include/vk_video /tmp/vulkan-inc/vk_video) \
+    && git init /tmp/llama-cpp-src \
+    && git -C /tmp/llama-cpp-src remote add origin https://github.com/ggml-org/llama.cpp.git \
+    && git -C /tmp/llama-cpp-src fetch --depth 1 origin "${LLAMA_CPP_COMMIT}" \
+    && git -C /tmp/llama-cpp-src checkout --detach FETCH_HEAD \
+    && cmake -S /tmp/llama-cpp-src -B /tmp/llama-cpp-build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake" \
+        -DANDROID_ABI=arm64-v8a \
+        -DANDROID_PLATFORM=android-29 \
+        -DANDROID_STL=c++_shared \
+        -DCMAKE_C_FLAGS="-I/tmp/vulkan-inc" \
+        -DCMAKE_CXX_FLAGS="-I/tmp/vulkan-inc" \
+        -DBUILD_SHARED_LIBS=ON \
+        -DGGML_BACKEND_DL=ON \
+        -DGGML_CPU_ALL_VARIANTS=ON \
+        -DGGML_NATIVE=OFF \
+        -DGGML_OPENMP=OFF \
+        -DGGML_LLAMAFILE=OFF \
+        -DGGML_VULKAN=ON \
+        -DVulkan_GLSLC_EXECUTABLE=/usr/bin/glslc \
+        -DLLAMA_BUILD_TESTS=OFF \
+        -DLLAMA_BUILD_EXAMPLES=OFF \
+        -DLLAMA_BUILD_SERVER=OFF \
+        -DLLAMA_BUILD_TOOLS=ON \
+        -DLLAMA_BUILD_COMMON=ON \
+        -DLLAMA_CURL=OFF \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    && cmake --build /tmp/llama-cpp-build --target mtmd -j"$(nproc)" \
+    && mkdir -p /opt/llama-cpp/lib /opt/llama-cpp/include /opt/llama-cpp/ggml/include /opt/llama-cpp/tools/mtmd \
+    && cp -Lf /tmp/llama-cpp-build/bin/libllama*.so \
+              /tmp/llama-cpp-build/bin/libmtmd*.so \
+              /tmp/llama-cpp-build/bin/libggml*.so \
+              /opt/llama-cpp/lib/ \
+    && STRIP_BIN="$(ls "${ANDROID_NDK_HOME}"/toolchains/llvm/prebuilt/*/bin/llvm-strip | head -n 1)" \
+    && "${STRIP_BIN}" --strip-unneeded /opt/llama-cpp/lib/*.so \
+    && cp -a /tmp/llama-cpp-src/include/. /opt/llama-cpp/include/ \
+    && cp -a /tmp/llama-cpp-src/ggml/include/. /opt/llama-cpp/ggml/include/ \
+    && cp -a /tmp/llama-cpp-src/tools/mtmd/*.h /opt/llama-cpp/tools/mtmd/ \
+    && printf '%s\n' "${LLAMA_CPP_COMMIT}" > /opt/llama-cpp/commit.txt \
+    && printf 'android-aarch64\n' > /opt/llama-cpp/target.txt \
+    && rm -rf /tmp/llama-cpp-src /tmp/llama-cpp-build /tmp/vulkan-inc
+
+ENV LLAMA_CPP_PREBUILT_DIR=/opt/llama-cpp
+
 WORKDIR /workspace
 CMD ["/workspace/scripts/build-apk.sh"]

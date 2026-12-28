@@ -120,179 +120,274 @@ fn copy_companion_libs(libs: &[PathBuf], profile_dir: &Path, target_os: &str) {
     }
 }
 
+fn try_prebuilt_llama(
+    manifest_dir: &Path,
+    target_os: &str,
+    target_arch: &str,
+    profile_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    let raw = env::var("LLAMA_CPP_PREBUILT_DIR").ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let prebuilt_dir = PathBuf::from(trimmed).canonicalize().unwrap_or_else(|e| {
+        panic!("LLAMA_CPP_PREBUILT_DIR='{trimmed}' is not accessible: {e}")
+    });
+
+    // Skip if prebuilt artifact targets a different OS/arch (e.g. host vs cross-compile).
+    let target_stamp = prebuilt_dir.join("target.txt");
+    println!("cargo:rerun-if-changed={}", target_stamp.display());
+    if let Ok(stamped_target) = fs::read_to_string(&target_stamp) {
+        let expected = format!("{target_os}-{target_arch}");
+        let actual = stamped_target.trim();
+        if !actual.is_empty() && actual != expected {
+            println!(
+                "cargo:warning=ignoring LLAMA_CPP_PREBUILT_DIR={} (built for {actual}, need {expected})",
+                prebuilt_dir.display()
+            );
+            return None;
+        }
+    }
+
+    let lib_dir = prebuilt_dir.join("lib");
+    assert!(
+        lib_dir.is_dir(),
+        "LLAMA_CPP_PREBUILT_DIR={} is missing lib/",
+        prebuilt_dir.display()
+    );
+    for rel in ["include/llama.h", "ggml/include/ggml-backend.h", "tools/mtmd/mtmd.h"] {
+        assert!(
+            prebuilt_dir.join(rel).is_file(),
+            "LLAMA_CPP_PREBUILT_DIR={} is missing {rel}",
+            prebuilt_dir.display()
+        );
+    }
+
+    // Guard against ABI drift when the third_party/llama.cpp submodule is checked out.
+    let commit_file = prebuilt_dir.join("commit.txt");
+    println!("cargo:rerun-if-changed={}", commit_file.display());
+    let submodule_dir = manifest_dir.join("../../third_party/llama.cpp");
+    if let Ok(prebuilt_commit) = fs::read_to_string(&commit_file) {
+        let prebuilt_commit = prebuilt_commit.trim();
+        if !prebuilt_commit.is_empty() && submodule_dir.join(".git").exists() {
+            if let Ok(out) = Command::new("git")
+                .args(["-c", "safe.directory=*", "-C"])
+                .arg(&submodule_dir)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                && out.status.success()
+            {
+                let sub_commit = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !sub_commit.is_empty() && sub_commit != prebuilt_commit {
+                    panic!(
+                        "LLAMA_CPP_PREBUILT_DIR commit ({prebuilt_commit}) does not match \
+                         third_party/llama.cpp ({sub_commit}); update LLAMA_CPP_COMMIT in the Containerfile"
+                    );
+                }
+            }
+        }
+    }
+
+    let mut libs = Vec::new();
+    walk_collect_libs(&lib_dir, target_os, &mut libs);
+    assert!(
+        !libs.is_empty(),
+        "no llama/mtmd/ggml libraries found under {}",
+        lib_dir.display()
+    );
+    emit_link_search_dirs(&libs);
+    if let Some(pd) = profile_dir {
+        copy_companion_libs(&libs, pd, target_os);
+        println!("cargo:rustc-link-search=native={}", pd.display());
+    }
+    Some(prebuilt_dir)
+}
+
 fn main() {
     println!("cargo:rerun-if-env-changed=LLAMA_CPP_DIR");
+    println!("cargo:rerun-if-env-changed=LLAMA_CPP_PREBUILT_DIR");
     println!("cargo:rerun-if-env-changed=VULKAN_GLSLC_EXECUTABLE");
     println!("cargo:rerun-if-env-changed=Vulkan_GLSLC_EXECUTABLE");
     println!("cargo:rerun-if-changed=shim/lumen_llama_shim.h");
     println!("cargo:rerun-if-changed=shim/lumen_llama_shim.cpp");
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let llama_dir = if let Ok(p) = env::var("LLAMA_CPP_DIR") {
-        PathBuf::from(p)
-    } else {
-        manifest_dir.join("../../third_party/llama.cpp")
-    };
-    let llama_dir = llama_dir.canonicalize().unwrap_or_else(|e| {
-        panic!(
-            "llama.cpp source directory not found at {}: {e}",
-            llama_dir.display()
-        )
-    });
-    if !llama_dir.join("CMakeLists.txt").is_file() {
-        panic!(
-            "llama.cpp source directory at {} is missing CMakeLists.txt \
-             (initialize submodules with: git submodule update --init --recursive)",
-            llama_dir.display()
-        );
-    }
-
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
-    let use_vulkan = env::var_os("CARGO_FEATURE_VULKAN").is_some()
-        && env::var_os("CARGO_FEATURE_CPU_ONLY").is_none()
-        && target_os != "macos";
-    let use_metal = env::var_os("CARGO_FEATURE_METAL").is_some()
-        && env::var_os("CARGO_FEATURE_CPU_ONLY").is_none()
-        && target_os == "macos";
-
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let profile_dir = cargo_profile_dir(&out_dir);
-    let backend_tag = if use_vulkan {
-        "vulkan"
-    } else if use_metal {
-        "metal"
-    } else {
-        "cpu"
-    };
-    // Share one Release CMake build dir across debug/release/test/expand for each
-    // (target_os, target_arch, backend) so llama.cpp is only built once per target.
-    let target_root = profile_dir
-        .as_ref()
-        .and_then(|p| p.parent())
-        .map(Path::to_path_buf);
-    let shared_cmake_out = target_root
-        .as_ref()
-        .map(|p| p.join(format!("llama-cpp-{target_os}-{target_arch}-{backend_tag}")))
-        .unwrap_or_else(|| out_dir.clone());
-    let _ = fs::create_dir_all(&shared_cmake_out);
 
-    let mut cfg = cmake::Config::new(&llama_dir);
-    cfg.out_dir(&shared_cmake_out)
-        .profile("Release")
-        .define("BUILD_SHARED_LIBS", "ON")
-        .define("GGML_BACKEND_DL", "ON")
-        .define("GGML_CPU_ALL_VARIANTS", "ON")
-        .define("GGML_NATIVE", "OFF")
-        .define("GGML_OPENMP", "OFF")
-        .define("GGML_LLAMAFILE", "OFF")
-        .define("LLAMA_BUILD_TESTS", "OFF")
-        .define("LLAMA_BUILD_EXAMPLES", "OFF")
-        .define("LLAMA_BUILD_SERVER", "OFF")
-        .define("LLAMA_BUILD_TOOLS", "ON")
-        .define("LLAMA_BUILD_COMMON", "ON")
-        .define("LLAMA_CURL", "OFF")
-        .define("CMAKE_POSITION_INDEPENDENT_CODE", "ON")
-        .build_target("mtmd");
-
-    if env::var_os("CMAKE_GENERATOR").is_none()
-        && Command::new("ninja")
-            .arg("--version")
-            .output()
-            .is_ok_and(|o| o.status.success())
+    let headers_root = if let Some(prebuilt) =
+        try_prebuilt_llama(&manifest_dir, &target_os, &target_arch, profile_dir.as_deref())
     {
-        cfg.generator("Ninja");
-    }
-
-    if target_os == "android" {
-        let ndk = env::var("ANDROID_NDK_HOME")
-            .or_else(|_| env::var("ANDROID_NDK_ROOT"))
-            .or_else(|_| env::var("NDK_HOME"))
-            .expect("ANDROID_NDK_HOME must be set when building lumen-ml-llama for Android");
-        let toolchain = PathBuf::from(&ndk).join("build/cmake/android.toolchain.cmake");
-        let abi = match target_arch.as_str() {
-            "aarch64" => "arm64-v8a",
-            "arm" => "armeabi-v7a",
-            "x86_64" => "x86_64",
-            "x86" => "x86",
-            other => panic!("unsupported Android arch: {other}"),
+        prebuilt
+    } else {
+        let llama_dir = if let Ok(p) = env::var("LLAMA_CPP_DIR") {
+            PathBuf::from(p)
+        } else {
+            manifest_dir.join("../../third_party/llama.cpp")
         };
-        let platform = env::var("ANDROID_PLATFORM").unwrap_or_else(|_| "android-29".to_string());
-        cfg.define("CMAKE_TOOLCHAIN_FILE", toolchain)
-            .define("ANDROID_ABI", abi)
-            .define("ANDROID_PLATFORM", platform)
-            .define("ANDROID_STL", "c++_shared");
-    }
-
-    if use_vulkan {
-        cfg.define("GGML_VULKAN", "ON");
-        if let Some(glslc) = find_glslc() {
-            cfg.define("Vulkan_GLSLC_EXECUTABLE", glslc);
+        let llama_dir = llama_dir.canonicalize().unwrap_or_else(|e| {
+            panic!(
+                "llama.cpp source directory not found at {}: {e}",
+                llama_dir.display()
+            )
+        });
+        if !llama_dir.join("CMakeLists.txt").is_file() {
+            panic!(
+                "llama.cpp source directory at {} is missing CMakeLists.txt \
+                 (initialize submodules with: git submodule update --init --recursive)",
+                llama_dir.display()
+            );
         }
-        // Android NDK omits C++ vulkan.hpp headers. Copy only vulkan/ and vk_video/
-        // into an isolated include dir so host /usr/include never shadows NDK sysroot headers.
+
+        let use_vulkan = env::var_os("CARGO_FEATURE_VULKAN").is_some()
+            && env::var_os("CARGO_FEATURE_CPU_ONLY").is_none()
+            && target_os != "macos";
+        let use_metal = env::var_os("CARGO_FEATURE_METAL").is_some()
+            && env::var_os("CARGO_FEATURE_CPU_ONLY").is_none()
+            && target_os == "macos";
+
+        let backend_tag = if use_vulkan {
+            "vulkan"
+        } else if use_metal {
+            "metal"
+        } else {
+            "cpu"
+        };
+        // Share one Release CMake build dir across debug/release/test/expand for each
+        // (target_os, target_arch, backend) so llama.cpp is only built once per target.
+        let target_root = profile_dir
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(Path::to_path_buf);
+        let shared_cmake_out = target_root
+            .as_ref()
+            .map(|p| p.join(format!("llama-cpp-{target_os}-{target_arch}-{backend_tag}")))
+            .unwrap_or_else(|| out_dir.clone());
+        let _ = fs::create_dir_all(&shared_cmake_out);
+
+        let mut cfg = cmake::Config::new(&llama_dir);
+        cfg.out_dir(&shared_cmake_out)
+            .profile("Release")
+            .define("BUILD_SHARED_LIBS", "ON")
+            .define("GGML_BACKEND_DL", "ON")
+            .define("GGML_CPU_ALL_VARIANTS", "ON")
+            .define("GGML_NATIVE", "OFF")
+            .define("GGML_OPENMP", "OFF")
+            .define("GGML_LLAMAFILE", "OFF")
+            .define("LLAMA_BUILD_TESTS", "OFF")
+            .define("LLAMA_BUILD_EXAMPLES", "OFF")
+            .define("LLAMA_BUILD_SERVER", "OFF")
+            .define("LLAMA_BUILD_TOOLS", "ON")
+            .define("LLAMA_BUILD_COMMON", "ON")
+            .define("LLAMA_CURL", "OFF")
+            .define("CMAKE_POSITION_INDEPENDENT_CODE", "ON")
+            .build_target("mtmd");
+
+        if env::var_os("CMAKE_GENERATOR").is_none()
+            && Command::new("ninja")
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        {
+            cfg.generator("Ninja");
+        }
+
         if target_os == "android" {
-            let vk_inc = shared_cmake_out.join("vulkan-inc");
-            let mut has_vk_hpp = vk_inc.join("vulkan/vulkan.hpp").is_file();
-            if !has_vk_hpp {
-                for base in ["/usr/include", "/usr/local/include"] {
-                    let src_vk = Path::new(base).join("vulkan");
-                    if src_vk.join("vulkan.hpp").is_file() {
-                        let dst_vk = vk_inc.join("vulkan");
-                        let _ = fs::create_dir_all(&dst_vk);
-                        if let Ok(entries) = fs::read_dir(&src_vk) {
-                            for e in entries.flatten() {
-                                if e.file_type().is_ok_and(|t| t.is_file()) {
-                                    let _ = fs::copy(e.path(), dst_vk.join(e.file_name()));
-                                }
-                            }
-                        }
-                        let src_vid = Path::new(base).join("vk_video");
-                        if src_vid.is_dir() {
-                            let dst_vid = vk_inc.join("vk_video");
-                            let _ = fs::create_dir_all(&dst_vid);
-                            if let Ok(entries) = fs::read_dir(&src_vid) {
+            let ndk = env::var("ANDROID_NDK_HOME")
+                .or_else(|_| env::var("ANDROID_NDK_ROOT"))
+                .or_else(|_| env::var("NDK_HOME"))
+                .expect("ANDROID_NDK_HOME must be set when building lumen-ml-llama for Android");
+            let toolchain = PathBuf::from(&ndk).join("build/cmake/android.toolchain.cmake");
+            let abi = match target_arch.as_str() {
+                "aarch64" => "arm64-v8a",
+                "arm" => "armeabi-v7a",
+                "x86_64" => "x86_64",
+                "x86" => "x86",
+                other => panic!("unsupported Android arch: {other}"),
+            };
+            let platform =
+                env::var("ANDROID_PLATFORM").unwrap_or_else(|_| "android-29".to_string());
+            cfg.define("CMAKE_TOOLCHAIN_FILE", toolchain)
+                .define("ANDROID_ABI", abi)
+                .define("ANDROID_PLATFORM", platform)
+                .define("ANDROID_STL", "c++_shared");
+        }
+
+        if use_vulkan {
+            cfg.define("GGML_VULKAN", "ON");
+            if let Some(glslc) = find_glslc() {
+                cfg.define("Vulkan_GLSLC_EXECUTABLE", glslc);
+            }
+            // Android NDK omits C++ vulkan.hpp headers. Copy only vulkan/ and vk_video/
+            // into an isolated include dir so host /usr/include never shadows NDK sysroot headers.
+            if target_os == "android" {
+                let vk_inc = shared_cmake_out.join("vulkan-inc");
+                let mut has_vk_hpp = vk_inc.join("vulkan/vulkan.hpp").is_file();
+                if !has_vk_hpp {
+                    for base in ["/usr/include", "/usr/local/include"] {
+                        let src_vk = Path::new(base).join("vulkan");
+                        if src_vk.join("vulkan.hpp").is_file() {
+                            let dst_vk = vk_inc.join("vulkan");
+                            let _ = fs::create_dir_all(&dst_vk);
+                            if let Ok(entries) = fs::read_dir(&src_vk) {
                                 for e in entries.flatten() {
                                     if e.file_type().is_ok_and(|t| t.is_file()) {
-                                        let _ = fs::copy(e.path(), dst_vid.join(e.file_name()));
+                                        let _ = fs::copy(e.path(), dst_vk.join(e.file_name()));
                                     }
                                 }
                             }
+                            let src_vid = Path::new(base).join("vk_video");
+                            if src_vid.is_dir() {
+                                let dst_vid = vk_inc.join("vk_video");
+                                let _ = fs::create_dir_all(&dst_vid);
+                                if let Ok(entries) = fs::read_dir(&src_vid) {
+                                    for e in entries.flatten() {
+                                        if e.file_type().is_ok_and(|t| t.is_file()) {
+                                            let _ = fs::copy(e.path(), dst_vid.join(e.file_name()));
+                                        }
+                                    }
+                                }
+                            }
+                            has_vk_hpp = dst_vk.join("vulkan.hpp").is_file();
+                            break;
                         }
-                        has_vk_hpp = dst_vk.join("vulkan.hpp").is_file();
-                        break;
                     }
                 }
+                if has_vk_hpp {
+                    cfg.cxxflag(format!("-I{}", vk_inc.display()));
+                    cfg.cflag(format!("-I{}", vk_inc.display()));
+                }
             }
-            if has_vk_hpp {
-                cfg.cxxflag(format!("-I{}", vk_inc.display()));
-                cfg.cflag(format!("-I{}", vk_inc.display()));
-            }
+        } else {
+            cfg.define("GGML_VULKAN", "OFF");
         }
-    } else {
-        cfg.define("GGML_VULKAN", "OFF");
-    }
 
-    if use_metal {
-        cfg.define("GGML_METAL", "ON");
-    } else if target_os == "macos" {
-        cfg.define("GGML_METAL", "OFF");
-    }
+        if use_metal {
+            cfg.define("GGML_METAL", "ON");
+        } else if target_os == "macos" {
+            cfg.define("GGML_METAL", "OFF");
+        }
 
-    let dst = cfg.build();
-    let build_dir = shared_cmake_out.join("build");
+        let dst = cfg.build();
+        let build_dir = shared_cmake_out.join("build");
 
-    let mut libs = Vec::new();
-    walk_collect_libs(&build_dir, &target_os, &mut libs);
-    if libs.is_empty() {
-        walk_collect_libs(&dst, &target_os, &mut libs);
-    }
-    emit_link_search_dirs(&libs);
+        let mut libs = Vec::new();
+        walk_collect_libs(&build_dir, &target_os, &mut libs);
+        if libs.is_empty() {
+            walk_collect_libs(&dst, &target_os, &mut libs);
+        }
+        emit_link_search_dirs(&libs);
 
-    if let Some(ref pd) = profile_dir {
-        copy_companion_libs(&libs, pd, &target_os);
-        println!("cargo:rustc-link-search=native={}", pd.display());
-    }
+        if let Some(ref pd) = profile_dir {
+            copy_companion_libs(&libs, pd, &target_os);
+            println!("cargo:rustc-link-search=native={}", pd.display());
+        }
+
+        llama_dir
+    };
 
     // Compile the thin C++ shim against llama.cpp & mtmd headers.
     let mut shim = cc::Build::new();
@@ -301,9 +396,9 @@ fn main() {
         .pic(true)
         .file(manifest_dir.join("shim/lumen_llama_shim.cpp"))
         .include(manifest_dir.join("shim"))
-        .include(llama_dir.join("include"))
-        .include(llama_dir.join("ggml/include"))
-        .include(llama_dir.join("tools/mtmd"))
+        .include(headers_root.join("include"))
+        .include(headers_root.join("ggml/include"))
+        .include(headers_root.join("tools/mtmd"))
         .warnings(false);
     if target_os == "android" {
         shim.flag_if_supported("-D__ANDROID__");
