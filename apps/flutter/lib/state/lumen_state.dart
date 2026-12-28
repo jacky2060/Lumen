@@ -138,6 +138,11 @@ class LumenState extends ChangeNotifier {
   int searchVerifyTotal = 0;
   int searchVerifyMatched = 0;
   BigInt _activeVerifyGen = BigInt.zero;
+  BigInt _activeSearchGen = BigInt.zero;
+  bool searchHasMore = false;
+  bool searchLoadingMore = false;
+  bool searchNextIsLowRelevance = false;
+  int searchRemainingCount = 0;
   List<rust.FrbSearchHit> searchHits = [];
 
   bool isColQwenSearchHit(int assetId) {
@@ -1295,6 +1300,11 @@ class LumenState extends ChangeNotifier {
     searchVerifyTotal = 0;
     searchVerifyMatched = 0;
     _activeVerifyGen = BigInt.zero;
+    _activeSearchGen = BigInt.zero;
+    searchHasMore = false;
+    searchLoadingMore = false;
+    searchNextIsLowRelevance = false;
+    searchRemainingCount = 0;
     notifyListeners();
     try {
       final resp = await rust.searchHybrid(
@@ -1307,6 +1317,10 @@ class LumenState extends ChangeNotifier {
       searchHits = List.of(resp.hits);
       searchModelMissing = resp.searchModelMissing;
       statusText = resp.statusMessage;
+      _activeSearchGen = resp.searchGen;
+      searchHasMore = resp.hasMore;
+      searchNextIsLowRelevance = resp.nextIsLowRelevance;
+      searchRemainingCount = resp.remainingCount;
       if (resp.verifyActive) {
         _activeVerifyGen = resp.verifyGen;
         searchVerifying = true;
@@ -1317,6 +1331,45 @@ class LumenState extends ChangeNotifier {
     } finally {
       if (gen == _searchGen) {
         searchLoading = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> loadMoreSearch() async {
+    if (searchLoadingMore || !searchHasMore || searchLoading || searchVerifying) {
+      return;
+    }
+    final gen = _searchGen;
+    final token = _activeSearchGen;
+    searchLoadingMore = true;
+    notifyListeners();
+    try {
+      final resp = await rust.loadMoreSearch(searchGen: token);
+      if (gen != _searchGen) return;
+      if (resp.hits.isNotEmpty) {
+        final seen = searchHits.map((h) => h.asset.id).toSet();
+        final appended = [
+          ...searchHits,
+          for (final h in resp.hits)
+            if (seen.add(h.asset.id)) h,
+        ];
+        searchHits = appended;
+      }
+      searchHasMore = resp.hasMore;
+      searchNextIsLowRelevance = resp.nextIsLowRelevance;
+      searchRemainingCount = resp.remainingCount;
+      statusText = resp.statusMessage;
+      if (resp.verifyActive) {
+        _activeVerifyGen = resp.verifyGen;
+        searchVerifying = true;
+      }
+    } catch (e) {
+      if (gen != _searchGen) return;
+      errorBanner = 'Load more error: $e';
+    } finally {
+      if (gen == _searchGen) {
+        searchLoadingMore = false;
         notifyListeners();
       }
     }
@@ -1362,6 +1415,7 @@ class LumenState extends ChangeNotifier {
     }
     ++_searchGen;
     _activeVerifyGen = BigInt.zero;
+    _activeSearchGen = BigInt.zero;
     searchVerifying = false;
     searchVerifyDone = 0;
     searchVerifyTotal = 0;
@@ -1371,6 +1425,10 @@ class LumenState extends ChangeNotifier {
     searchHasRun = false;
     searchModelMissing = false;
     searchLoading = false;
+    searchHasMore = false;
+    searchLoadingMore = false;
+    searchNextIsLowRelevance = false;
+    searchRemainingCount = 0;
     notifyListeners();
   }
 

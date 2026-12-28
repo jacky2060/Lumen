@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-28
+
+### Added
+- Search **"Load more"** / **"Show less relevant"** button backed by a session-cached ranked result pool, allowing instant pagination past the initial cutoff and `default_threshold` (or into the next `Verify (d1)` candidate batch) without re-embedding queries.
+- Offset-based timeline pagination so large libraries load incrementally as you scroll instead of eagerly fetching up to 100,000 rows in the background.
+- Modular desktop platform layer across Rust (`desktop_platform/{mod,linux,macos,windows}.rs`) and Flutter (`services/platform/`), plus shared Dart constants (`config/constants.dart`) and optional `intra_op_threads` config override.
+
+### Changed
+- Pinned ReFra OCR model URLs to an immutable commit hash and moved `is_desktop_heavy`, `unrolled_pad_len`, and `decoder_file` metadata into `models-manifest.json`.
+- Added HTTP `Range` resume with retries and timeouts to model downloads, timeouts to handover HTTP calls, and wall-clock timeouts with pipe-drain threads to external `ffmpeg`/`ffprobe` and image decode subprocesses.
+- Switched ColQwen3.5 indexing to cursor-paginated batches (`256`) and wired adaptive `plan_ocr_tiles` (overview + up to 4 fine tiles with IoU/text deduplication) into OCR scanning.
+- Enforced `default_threshold` when `Verify (d1)` is off, routed ColQwen3.5 through unified `fuse_hybrid_rrf`, computed dHash thumbnails on demand for near-duplicate checks, and updated CI to hash-resolve the AppImage container with `:latest` fallback and globbed NDK `llvm-nm`.
+
+### Fixed
+- Escaped SQL `LIKE` wildcards in metadata/camera search and pre-filtered semantic candidates before truncation so selective filters preserve matching results.
+- Narrowed `is_fatal_inference_error` to avoid aborting scans on transient backend error strings.
+- Prevented `remove_watched_dir` from deleting database rows if an active scan fails to stop within the timeout.
+- Improved proportional OCR word splitting for narrow/wide Latin, combining marks, and space-less CJK/Thai/Lao/Khmer scripts; skipped English prompt templates for non-ASCII custom category terms.
+- Added video poster frame fallback for `d1` verification and thumbnail `errorBuilder` handling in Search list view.
+
 ## [0.3.2] - 2026-12-28
 
 ### Changed

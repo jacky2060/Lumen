@@ -91,6 +91,10 @@ pub struct FrbSearchResponse {
     pub status_message: String,
     pub verify_active: bool,
     pub verify_gen: u64,
+    pub search_gen: u64,
+    pub has_more: bool,
+    pub next_is_low_relevance: bool,
+    pub remaining_count: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -334,6 +338,10 @@ impl From<SearchResponseDto> for FrbSearchResponse {
             status_message: r.status_message,
             verify_active: r.verify_active,
             verify_gen: r.verify_gen,
+            search_gen: r.search_gen,
+            has_more: r.has_more,
+            next_is_low_relevance: r.next_is_low_relevance,
+            remaining_count: r.remaining_count,
         }
     }
 }
@@ -726,6 +734,10 @@ pub fn search_hybrid(
     Ok(svc()?
         .search_hybrid(&query, favorites_only, has_text_only, videos_only)?
         .into())
+}
+
+pub fn load_more_search(search_gen: u64) -> Result<FrbSearchResponse, String> {
+    Ok(svc()?.load_more_search(search_gen)?.into())
 }
 
 pub fn cancel_search_verify() -> Result<(), String> {

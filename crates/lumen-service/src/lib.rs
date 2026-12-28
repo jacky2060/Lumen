@@ -37,6 +37,26 @@ pub const D1_THRESHOLD_MIN: f32 = 0.05;
 pub const D1_THRESHOLD_MAX: f32 = 0.95;
 pub const D1_MAX_CANDIDATES_MIN: u32 = 5;
 pub const D1_MAX_CANDIDATES_MAX: u32 = 200;
+pub const SEARCH_PAGE_SIZE: usize = 60;
+pub const SEARCH_POOL_MAX: usize = 1000;
+
+#[derive(Clone)]
+struct CachedSearchEntry {
+    asset_id: AssetId,
+    semantic_score: Option<f32>,
+    channels: String,
+    is_low_relevance: bool,
+}
+
+struct CachedSearch {
+    search_gen: u64,
+    query: String,
+    d1_active: bool,
+    d1_threshold: f32,
+    d1_batch_size: usize,
+    cursor: usize,
+    entries: Vec<CachedSearchEntry>,
+}
 
 #[derive(Clone, PartialEq, Eq)]
 struct NearDupesCacheKey {
@@ -96,6 +116,7 @@ pub struct LumenService {
     pub search_gen: GenerationGate,
     pub search_verify_gen: GenerationGate,
     pub search_verify_cancel: Mutex<Arc<AtomicBool>>,
+    cached_search: Mutex<Option<CachedSearch>>,
     d1_verifier: Mutex<Option<Arc<D1Verifier>>>,
     colqwen_query_engine: Mutex<Option<Arc<ColQwen35Engine>>>,
     pub thumb_loader: Arc<DiskThumbLoader>,
@@ -208,6 +229,7 @@ impl LumenService {
             search_gen: GenerationGate::default(),
             search_verify_gen: GenerationGate::default(),
             search_verify_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
+            cached_search: Mutex::new(None),
             d1_verifier: Mutex::new(None),
             colqwen_query_engine: Mutex::new(None),
             thumb_loader: loader,
@@ -663,6 +685,7 @@ impl LumenService {
         videos_only: bool,
     ) -> Result<SearchResponseDto, String> {
         self.cancel_search_verify();
+        *self.cached_search.lock() = None;
         let token = self.search_gen.next();
         let q_str = query.trim();
         let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
@@ -679,26 +702,43 @@ impl LumenService {
 
         if q_str.is_empty() {
             let (rows, _) = store
-                .list_assets_filtered(filters.kind, filters.favorites_only, 200, 0)
+                .list_assets_filtered(filters.kind, filters.favorites_only, SEARCH_POOL_MAX, 0)
                 .map_err(|e| e.to_string())?;
-            let mut hits = Vec::new();
+            let mut entries = Vec::new();
             for a in rows {
                 if filters.has_text_only && !store.has_ocr_text(a.id).unwrap_or(false) {
                     continue;
                 }
-                hits.push(SearchHitDto {
-                    asset: self.asset_to_summary(&a),
+                entries.push(CachedSearchEntry {
+                    asset_id: a.id,
                     semantic_score: None,
                     channels: String::new(),
+                    is_low_relevance: false,
                 });
             }
+            let (hits, cursor) = self.hydrate_search_slice(&store, &entries, 0, SEARCH_PAGE_SIZE);
+            let (has_more, next_is_low_relevance, remaining_count) =
+                remaining_search_meta(&entries, cursor);
             let count = hits.len();
+            *self.cached_search.lock() = Some(CachedSearch {
+                search_gen: token,
+                query: String::new(),
+                d1_active: false,
+                d1_threshold: 0.0,
+                d1_batch_size: SEARCH_PAGE_SIZE,
+                cursor,
+                entries,
+            });
             return Ok(SearchResponseDto {
                 hits,
                 search_model_missing: false,
                 status_message: format!("Found {count} result(s)"),
                 verify_active: false,
                 verify_gen: 0,
+                search_gen: token,
+                has_more,
+                next_is_low_relevance,
+                remaining_count,
             });
         }
 
@@ -708,8 +748,12 @@ impl LumenService {
         let search_model_missing = !mgr.is_group_ready(active_group);
         let d1_ready = mgr.is_group_ready("d1-2b-verifier");
         let d1_active = cfg.d1_verify_enabled && d1_ready;
+        let max_cand = cfg.d1_max_candidates.clamp(
+            D1_MAX_CANDIDATES_MIN as usize,
+            D1_MAX_CANDIDATES_MAX as usize,
+        );
 
-        let hits: Vec<SearchHitDto> =
+        let entries: Vec<CachedSearchEntry> =
             if cfg.active_search_engine == lumen_core::SearchEngineKind::ColQwen35
                 && !search_model_missing
             {
@@ -719,39 +763,15 @@ impl LumenService {
                     .load_multivector_index(&desc.id.0, &desc.revision_tag.0)
                     .map_err(|e| e.to_string())?;
                 let (_, q_tokens) = engine.embed_query_tokens(q_str).map_err(|e| e.to_string())?;
-                let min_sem_score = if d1_active {
-                    f32::NEG_INFINITY
-                } else {
-                    desc.default_threshold
-                };
                 let sem_hits: Vec<(AssetId, f32)> = mv_idx
-                    .score_maxsim(&q_tokens, mv_idx.len().max(400), rotation_matrix_320())
+                    .score_maxsim(&q_tokens, mv_idx.len().min(SEARCH_POOL_MAX).max(400), rotation_matrix_320())
                     .into_iter()
-                    .filter(|sh| sh.score >= min_sem_score)
                     .map(|sh| (sh.asset_id, sh.score))
                     .collect();
                 let raw = store
-                    .fuse_hybrid_rrf(q_str, sem_hits, &filters, 100)
+                    .fuse_hybrid_rrf(q_str, sem_hits, &filters, SEARCH_POOL_MAX)
                     .map_err(|e| e.to_string())?;
-                raw.into_iter()
-                    .map(|h| {
-                        let mut tags = Vec::new();
-                        if h.semantic_score.is_some() {
-                            tags.push("COL");
-                        }
-                        if h.ocr_match {
-                            tags.push("OCR");
-                        }
-                        if h.metadata_match {
-                            tags.push("META");
-                        }
-                        SearchHitDto {
-                            asset: self.asset_to_summary(&h.asset),
-                            semantic_score: h.semantic_score,
-                            channels: tags.join(" "),
-                        }
-                    })
-                    .collect()
+                partition_search_hits(raw, "COL", desc.default_threshold)
             } else {
                 let eng = open_embedding_engine(
                     &mgr,
@@ -761,14 +781,10 @@ impl LumenService {
                     false,
                 )
                 .ok();
-
-                let min_sem_score = if d1_active {
-                    f32::NEG_INFINITY
-                } else {
-                    eng.as_ref()
-                        .map(|e| e.descriptor().default_threshold)
-                        .unwrap_or(f32::NEG_INFINITY)
-                };
+                let default_threshold = eng
+                    .as_ref()
+                    .map(|e| e.descriptor().default_threshold)
+                    .unwrap_or(f32::NEG_INFINITY);
 
                 let (idx_opt, qv_opt) = if let Some(ref e) = eng {
                     let d = e.descriptor();
@@ -787,13 +803,7 @@ impl LumenService {
                 };
 
                 if !self.search_gen.is_current(token) {
-                    return Ok(SearchResponseDto {
-                        hits: Vec::new(),
-                        search_model_missing,
-                        status_message: String::new(),
-                        verify_active: false,
-                        verify_gen: 0,
-                    });
+                    return Ok(empty_search_response(search_model_missing, token));
                 }
 
                 let raw = store
@@ -801,166 +811,72 @@ impl LumenService {
                         q_str,
                         idx_opt.as_ref(),
                         qv_opt.as_deref(),
-                        min_sem_score,
+                        f32::NEG_INFINITY,
                         &filters,
-                        100,
+                        SEARCH_POOL_MAX,
                     )
                     .map_err(|e| e.to_string())?;
-
-                raw.into_iter()
-                    .map(|h| {
-                        let mut tags = Vec::new();
-                        if h.semantic_score.is_some() {
-                            tags.push("SEM");
-                        }
-                        if h.ocr_match {
-                            tags.push("OCR");
-                        }
-                        if h.metadata_match {
-                            tags.push("META");
-                        }
-                        SearchHitDto {
-                            asset: self.asset_to_summary(&h.asset),
-                            semantic_score: h.semantic_score,
-                            channels: tags.join(" "),
-                        }
-                    })
-                    .collect()
+                partition_search_hits(raw, "SEM", default_threshold)
             };
 
         if !self.search_gen.is_current(token) {
-            return Ok(SearchResponseDto {
-                hits: Vec::new(),
-                search_model_missing,
-                status_message: String::new(),
-                verify_active: false,
-                verify_gen: 0,
-            });
+            return Ok(empty_search_response(search_model_missing, token));
         }
 
         // Optional Stage-2 streaming verification via LiquidAI/d1-2B-ONNX.
         // Accepted hits stream in Stage-1 order (zero grid jumping, no re-sort).
-        if d1_active && !hits.is_empty() {
-            let max_cand = cfg.d1_max_candidates.clamp(
-                D1_MAX_CANDIDATES_MIN as usize,
-                D1_MAX_CANDIDATES_MAX as usize,
-            );
-            let candidates: Vec<SearchHitDto> = hits.iter().take(max_cand).cloned().collect();
+        if d1_active && !entries.is_empty() {
+            let (candidates, cursor) = self.hydrate_search_slice(&store, &entries, 0, max_cand);
             let total = candidates.len() as u32;
-            let threshold = cfg.d1_threshold;
-            let query_owned = q_str.to_string();
-            let v_gen = self.search_verify_gen.next();
-            let cancel = Arc::new(AtomicBool::new(false));
-            *self.search_verify_cancel.lock() = cancel.clone();
-
-            self.emit(LumenEvent::SearchVerifyProgress(SearchVerifyProgressEvent {
-                verify_gen: v_gen,
-                done: 0,
-                total,
-                matched: 0,
-                active: true,
-            }));
-
-            let svc = self.clone();
-            let fallback_hits = hits;
-            thread::Builder::new()
-                .name("lumen-d1-verify".into())
-                .spawn(move || {
-                    let verifier = match svc.get_or_load_d1_verifier() {
-                        Ok(v) => v,
-                        Err(err) => {
-                            svc.emit(LumenEvent::Toast(format!(
-                                "d1 verifier unavailable ({err}); showing Stage-1 results"
-                            )));
-                            if !cancel.load(Ordering::Acquire) && svc.search_verify_gen.is_current(v_gen) {
-                                for h in fallback_hits {
-                                    svc.emit(LumenEvent::SearchVerifyHit { verify_gen: v_gen, hit: h });
-                                }
-                            }
-                            svc.emit(LumenEvent::SearchVerifyProgress(SearchVerifyProgressEvent {
-                                verify_gen: v_gen,
-                                done: 0,
-                                total,
-                                matched: 0,
-                                active: false,
-                            }));
-                            return;
-                        }
-                    };
-
-                    let mut matched = 0u32;
-                    let mut done = 0u32;
-                    for mut hit in candidates {
-                        if cancel.load(Ordering::Acquire) || !svc.search_verify_gen.is_current(v_gen)
-                        {
-                            break;
-                        }
-                        let rgb_opt = load_rgb_for_d1(&hit.asset);
-                        if let Some(rgb) = rgb_opt {
-                            match verifier.verify_candidate(
-                                &rgb,
-                                &query_owned,
-                                Some((hit.asset.id, hit.asset.mtime_ms)),
-                            ) {
-                                Ok(vs) => {
-                                    if vs.score >= threshold
-                                        && !cancel.load(Ordering::Acquire)
-                                        && svc.search_verify_gen.is_current(v_gen)
-                                    {
-                                        matched += 1;
-                                        hit.semantic_score = Some(vs.score);
-                                        hit.channels = if hit.channels.is_empty() {
-                                            "D1".into()
-                                        } else {
-                                            format!("{} D1", hit.channels)
-                                        };
-                                        svc.emit(LumenEvent::SearchVerifyHit {
-                                            verify_gen: v_gen,
-                                            hit,
-                                        });
-                                    }
-                                }
-                                Err(err) => {
-                                    tracing::warn!(asset = hit.asset.id, error = %err, "d1 verify candidate failed");
-                                }
-                            }
-                        }
-                        done += 1;
-                        if svc.search_verify_gen.is_current(v_gen) {
-                            svc.emit(LumenEvent::SearchVerifyProgress(SearchVerifyProgressEvent {
-                                verify_gen: v_gen,
-                                done,
-                                total,
-                                matched,
-                                active: true,
-                            }));
-                        }
-                    }
-
-                    if svc.search_verify_gen.is_current(v_gen) {
-                        svc.emit(LumenEvent::SearchVerifyProgress(SearchVerifyProgressEvent {
-                            verify_gen: v_gen,
-                            done,
-                            total,
-                            matched,
-                            active: false,
-                        }));
-                    }
-                })
-                .ok();
-
+            let (has_more, next_is_low_relevance, remaining_count) =
+                remaining_search_meta(&entries, cursor);
+            *self.cached_search.lock() = Some(CachedSearch {
+                search_gen: token,
+                query: q_str.to_string(),
+                d1_active: true,
+                d1_threshold: cfg.d1_threshold,
+                d1_batch_size: max_cand,
+                cursor,
+                entries,
+            });
+            let v_gen =
+                self.spawn_d1_verify_batch(candidates, q_str.to_string(), cfg.d1_threshold);
             return Ok(SearchResponseDto {
                 hits: Vec::new(),
                 search_model_missing,
                 status_message: format!("Verifying top {total} results with d1…"),
                 verify_active: true,
                 verify_gen: v_gen,
+                search_gen: token,
+                has_more,
+                next_is_low_relevance,
+                remaining_count,
             });
         }
+
+        let primary_count = entries
+            .iter()
+            .take_while(|e| !e.is_low_relevance)
+            .count();
+        let initial_target = primary_count.min(SEARCH_PAGE_SIZE);
+        let (hits, cursor) = self.hydrate_search_slice(&store, &entries, 0, initial_target);
+        let (has_more, next_is_low_relevance, remaining_count) =
+            remaining_search_meta(&entries, cursor);
+        *self.cached_search.lock() = Some(CachedSearch {
+            search_gen: token,
+            query: q_str.to_string(),
+            d1_active: false,
+            d1_threshold: cfg.d1_threshold,
+            d1_batch_size: SEARCH_PAGE_SIZE,
+            cursor,
+            entries,
+        });
 
         let count = hits.len();
         let msg = if search_model_missing {
             format!("Found {count} filename/OCR result(s) — download a Smart Search model for semantic search")
+        } else if count == 0 && has_more && next_is_low_relevance {
+            format!("No strong matches found ({remaining_count} less relevant available)")
         } else {
             format!("Found {count} result(s)")
         };
@@ -970,7 +886,231 @@ impl LumenService {
             status_message: msg,
             verify_active: false,
             verify_gen: 0,
+            search_gen: token,
+            has_more,
+            next_is_low_relevance,
+            remaining_count,
         })
+    }
+
+    /// Loads the next page from the active cached search pool (without re-embedding the query).
+    pub fn load_more_search(self: &Arc<Self>, search_gen: u64) -> Result<SearchResponseDto, String> {
+        if !self.search_gen.is_current(search_gen) {
+            return Ok(empty_search_response(false, search_gen));
+        }
+        let (query, d1_active, d1_threshold, batch_size, start, entries_len) = {
+            let guard = self.cached_search.lock();
+            let Some(cached) = guard.as_ref() else {
+                return Ok(empty_search_response(false, search_gen));
+            };
+            if cached.search_gen != search_gen || cached.cursor >= cached.entries.len() {
+                return Ok(empty_search_response(false, search_gen));
+            }
+            (
+                cached.query.clone(),
+                cached.d1_active,
+                cached.d1_threshold,
+                cached.d1_batch_size.max(1),
+                cached.cursor,
+                cached.entries.len(),
+            )
+        };
+
+        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+        let slice_entries: Vec<CachedSearchEntry> = {
+            let guard = self.cached_search.lock();
+            let Some(cached) = guard.as_ref() else {
+                return Ok(empty_search_response(false, search_gen));
+            };
+            if cached.search_gen != search_gen {
+                return Ok(empty_search_response(false, search_gen));
+            }
+            cached.entries[start..entries_len].to_vec()
+        };
+
+        let (hits, consumed) = self.hydrate_search_slice(&store, &slice_entries, 0, batch_size);
+        let new_cursor = start + consumed;
+
+        let (has_more, next_is_low_relevance, remaining_count) = {
+            let mut guard = self.cached_search.lock();
+            if let Some(cached) = guard.as_mut() {
+                if cached.search_gen == search_gen {
+                    cached.cursor = new_cursor.min(cached.entries.len());
+                    remaining_search_meta(&cached.entries, cached.cursor)
+                } else {
+                    (false, false, 0)
+                }
+            } else {
+                (false, false, 0)
+            }
+        };
+
+        if d1_active && !hits.is_empty() {
+            let total = hits.len() as u32;
+            let v_gen = self.spawn_d1_verify_batch(hits, query, d1_threshold);
+            return Ok(SearchResponseDto {
+                hits: Vec::new(),
+                search_model_missing: false,
+                status_message: format!("Verifying next {total} results with d1…"),
+                verify_active: true,
+                verify_gen: v_gen,
+                search_gen,
+                has_more,
+                next_is_low_relevance,
+                remaining_count,
+            });
+        }
+
+        let count = hits.len();
+        Ok(SearchResponseDto {
+            hits,
+            search_model_missing: false,
+            status_message: format!("Loaded {count} more result(s)"),
+            verify_active: false,
+            verify_gen: 0,
+            search_gen,
+            has_more,
+            next_is_low_relevance,
+            remaining_count,
+        })
+    }
+
+    fn hydrate_search_slice(
+        &self,
+        store: &LumenStore,
+        entries: &[CachedSearchEntry],
+        start: usize,
+        target: usize,
+    ) -> (Vec<SearchHitDto>, usize) {
+        let mut out = Vec::with_capacity(target);
+        let mut idx = start;
+        while idx < entries.len() && out.len() < target {
+            let e = &entries[idx];
+            idx += 1;
+            if let Ok(Some(asset)) = store.get_asset(e.asset_id) {
+                if !asset.is_corrupt {
+                    out.push(SearchHitDto {
+                        asset: self.asset_to_summary(&asset),
+                        semantic_score: e.semantic_score,
+                        channels: e.channels.clone(),
+                    });
+                }
+            }
+        }
+        (out, idx)
+    }
+
+    fn spawn_d1_verify_batch(
+        self: &Arc<Self>,
+        candidates: Vec<SearchHitDto>,
+        query_owned: String,
+        threshold: f32,
+    ) -> u64 {
+        let total = candidates.len() as u32;
+        let v_gen = self.search_verify_gen.next();
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self.search_verify_cancel.lock() = cancel.clone();
+
+        self.emit(LumenEvent::SearchVerifyProgress(SearchVerifyProgressEvent {
+            verify_gen: v_gen,
+            done: 0,
+            total,
+            matched: 0,
+            active: true,
+        }));
+
+        let svc = self.clone();
+        let fallback_hits = candidates.clone();
+        thread::Builder::new()
+            .name("lumen-d1-verify".into())
+            .spawn(move || {
+                let verifier = match svc.get_or_load_d1_verifier() {
+                    Ok(v) => v,
+                    Err(err) => {
+                        svc.emit(LumenEvent::Toast(format!(
+                            "d1 verifier unavailable ({err}); showing Stage-1 results"
+                        )));
+                        if !cancel.load(Ordering::Acquire) && svc.search_verify_gen.is_current(v_gen)
+                        {
+                            for h in fallback_hits {
+                                svc.emit(LumenEvent::SearchVerifyHit {
+                                    verify_gen: v_gen,
+                                    hit: h,
+                                });
+                            }
+                        }
+                        svc.emit(LumenEvent::SearchVerifyProgress(SearchVerifyProgressEvent {
+                            verify_gen: v_gen,
+                            done: 0,
+                            total,
+                            matched: 0,
+                            active: false,
+                        }));
+                        return;
+                    }
+                };
+
+                let mut matched = 0u32;
+                let mut done = 0u32;
+                for mut hit in candidates {
+                    if cancel.load(Ordering::Acquire) || !svc.search_verify_gen.is_current(v_gen) {
+                        break;
+                    }
+                    let rgb_opt = load_rgb_for_d1(&hit.asset);
+                    if let Some(rgb) = rgb_opt {
+                        match verifier.verify_candidate(
+                            &rgb,
+                            &query_owned,
+                            Some((hit.asset.id, hit.asset.mtime_ms)),
+                        ) {
+                            Ok(vs) => {
+                                if vs.score >= threshold
+                                    && !cancel.load(Ordering::Acquire)
+                                    && svc.search_verify_gen.is_current(v_gen)
+                                {
+                                    matched += 1;
+                                    hit.semantic_score = Some(vs.score);
+                                    hit.channels = if hit.channels.is_empty() {
+                                        "D1".into()
+                                    } else {
+                                        format!("{} D1", hit.channels)
+                                    };
+                                    svc.emit(LumenEvent::SearchVerifyHit {
+                                        verify_gen: v_gen,
+                                        hit,
+                                    });
+                                }
+                            }
+                            Err(err) => {
+                                tracing::warn!(asset = hit.asset.id, error = %err, "d1 verify candidate failed");
+                            }
+                        }
+                    }
+                    done += 1;
+                    if svc.search_verify_gen.is_current(v_gen) {
+                        svc.emit(LumenEvent::SearchVerifyProgress(SearchVerifyProgressEvent {
+                            verify_gen: v_gen,
+                            done,
+                            total,
+                            matched,
+                            active: true,
+                        }));
+                    }
+                }
+
+                if svc.search_verify_gen.is_current(v_gen) {
+                    svc.emit(LumenEvent::SearchVerifyProgress(SearchVerifyProgressEvent {
+                        verify_gen: v_gen,
+                        done,
+                        total,
+                        matched,
+                        active: false,
+                    }));
+                }
+            })
+            .ok();
+
+        v_gen
     }
 
     fn get_or_load_d1_verifier(&self) -> Result<Arc<D1Verifier>, String> {
@@ -2015,6 +2155,64 @@ impl LumenService {
     }
 }
 
+fn empty_search_response(search_model_missing: bool, search_gen: u64) -> SearchResponseDto {
+    SearchResponseDto {
+        hits: Vec::new(),
+        search_model_missing,
+        status_message: String::new(),
+        verify_active: false,
+        verify_gen: 0,
+        search_gen,
+        has_more: false,
+        next_is_low_relevance: false,
+        remaining_count: 0,
+    }
+}
+
+fn remaining_search_meta(entries: &[CachedSearchEntry], cursor: usize) -> (bool, bool, u32) {
+    let has_more = cursor < entries.len();
+    let remaining_count = entries.len().saturating_sub(cursor) as u32;
+    let next_is_low_relevance = has_more && entries[cursor].is_low_relevance;
+    (has_more, next_is_low_relevance, remaining_count)
+}
+
+fn partition_search_hits(
+    raw: Vec<lumen_store::HybridSearchHit>,
+    sem_tag: &str,
+    default_threshold: f32,
+) -> Vec<CachedSearchEntry> {
+    let mut primary = Vec::new();
+    let mut low = Vec::new();
+    for h in raw {
+        let mut tags = Vec::new();
+        if h.semantic_score.is_some() {
+            tags.push(sem_tag);
+        }
+        if h.ocr_match {
+            tags.push("OCR");
+        }
+        if h.metadata_match {
+            tags.push("META");
+        }
+        let is_primary = h.ocr_match
+            || h.metadata_match
+            || h.semantic_score.is_some_and(|s| s >= default_threshold);
+        let entry = CachedSearchEntry {
+            asset_id: h.asset.id,
+            semantic_score: h.semantic_score,
+            channels: tags.join(" "),
+            is_low_relevance: !is_primary,
+        };
+        if is_primary {
+            primary.push(entry);
+        } else {
+            low.push(entry);
+        }
+    }
+    primary.extend(low);
+    primary
+}
+
 fn load_rgb_for_d1(asset: &AssetSummary) -> Option<RgbFrame> {
     // Prefer cached thumbnail (~512px max edge, already EXIF-oriented, works for videos too).
     if !asset.thumb_path.is_empty() {
@@ -2153,6 +2351,104 @@ mod tests {
         assert!(svc.download_queue.lock().is_empty());
         let recorded = events.lock();
         assert_eq!(recorded.last().map(|(a, _)| *a), Some(false));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_hybrid_paginates_primary_then_low_relevance_without_dupes() {
+        let (dir, svc) = make_temp_service("search_load_more");
+        let store = LumenStore::open(&svc.db_path).unwrap();
+        let mk_asset = |name: &str, sem: Option<f32>, ocr: bool, meta: bool| {
+            let id = store
+                .upsert_asset(&AssetUpsert {
+                    path: dir.join(name),
+                    sha256: name.to_string(),
+                    kind: AssetKind::Image,
+                    mime_type: "image/jpeg".into(),
+                    size_bytes: 123,
+                    mtime_ms: 1_000,
+                    metadata: MediaMetadata::default(),
+                    is_corrupt: false,
+                    last_error: None,
+                })
+                .unwrap();
+            let asset = store.get_asset(id).unwrap().unwrap();
+            lumen_store::HybridSearchHit {
+                asset,
+                rrf_score: sem.unwrap_or(0.0),
+                semantic_score: sem,
+                ocr_match: ocr,
+                metadata_match: meta,
+            }
+        };
+
+        let raw = vec![
+            mk_asset("low_first.jpg", Some(0.40), false, false),
+            mk_asset("strong.jpg", Some(0.75), false, false),
+            mk_asset("ocr_hit.jpg", Some(0.20), true, false),
+            mk_asset("deleted_low.jpg", Some(0.35), false, false),
+            mk_asset("low_last.jpg", Some(0.30), false, false),
+        ];
+        let entries = partition_search_hits(raw, "SEM", 0.55);
+        assert_eq!(entries.len(), 5);
+        // Primary hits come before low-relevance semantic hits.
+        assert!(!entries[0].is_low_relevance);
+        assert!(!entries[1].is_low_relevance);
+        assert!(entries[2].is_low_relevance);
+        assert_eq!(entries[1].channels, "SEM OCR");
+
+        let token = svc.search_gen.next();
+        *svc.cached_search.lock() = Some(CachedSearch {
+            search_gen: token,
+            query: "test".into(),
+            d1_active: false,
+            d1_threshold: 0.3,
+            d1_batch_size: 2,
+            cursor: 2,
+            entries,
+        });
+
+        // Delete one cached item before loading more to verify graceful skipping.
+        store
+            .remove_assets_by_paths_with_faces(&[dir.join("deleted_low.jpg")])
+            .unwrap();
+
+        // Stale generation returns empty.
+        let stale = svc.load_more_search(token.saturating_sub(1)).unwrap();
+        assert!(stale.hits.is_empty());
+        assert!(!stale.has_more);
+
+        // Current generation returns remaining live low-relevance items without dupes.
+        let page = svc.load_more_search(token).unwrap();
+        let names: Vec<String> = page.hits.iter().map(|h| h.asset.filename.clone()).collect();
+        assert_eq!(names, vec!["low_first.jpg", "low_last.jpg"]);
+        assert!(!page.has_more);
+        assert_eq!(page.remaining_count, 0);
+
+        // Empty-query browsing also paginates past SEARCH_PAGE_SIZE.
+        let mut batch = Vec::new();
+        for i in 0..(SEARCH_PAGE_SIZE + 5) {
+            batch.push(AssetUpsert {
+                path: dir.join(format!("p_{i:03}.jpg")),
+                sha256: format!("h_{i:03}"),
+                kind: AssetKind::Image,
+                mime_type: "image/jpeg".into(),
+                size_bytes: 100,
+                mtime_ms: 1_000 + i as i64,
+                metadata: MediaMetadata::default(),
+                is_corrupt: false,
+                last_error: None,
+            });
+        }
+        store.upsert_assets_batch(&batch).unwrap();
+        let first = svc.search_hybrid("", false, false, false).unwrap();
+        assert_eq!(first.hits.len(), SEARCH_PAGE_SIZE);
+        assert!(first.has_more);
+        assert!(!first.next_is_low_relevance);
+        let second = svc.load_more_search(first.search_gen).unwrap();
+        assert_eq!(second.hits.len(), 9); // 4 surviving from earlier + 5 overflow
+        assert!(!second.has_more);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

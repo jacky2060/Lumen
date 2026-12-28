@@ -87,6 +87,9 @@ Future<FrbSearchResponse> searchHybrid({
   videosOnly: videosOnly,
 );
 
+Future<FrbSearchResponse> loadMoreSearch({required BigInt searchGen}) =>
+    RustLib.instance.api.crateApiLoadMoreSearch(searchGen: searchGen);
+
 Future<void> cancelSearchVerify() =>
     RustLib.instance.api.crateApiCancelSearchVerify();
 
@@ -1065,6 +1068,10 @@ class FrbSearchResponse {
   final String statusMessage;
   final bool verifyActive;
   final BigInt verifyGen;
+  final BigInt searchGen;
+  final bool hasMore;
+  final bool nextIsLowRelevance;
+  final int remainingCount;
 
   const FrbSearchResponse({
     required this.hits,
@@ -1072,6 +1079,10 @@ class FrbSearchResponse {
     required this.statusMessage,
     required this.verifyActive,
     required this.verifyGen,
+    required this.searchGen,
+    required this.hasMore,
+    required this.nextIsLowRelevance,
+    required this.remainingCount,
   });
 
   @override
@@ -1080,7 +1091,11 @@ class FrbSearchResponse {
       searchModelMissing.hashCode ^
       statusMessage.hashCode ^
       verifyActive.hashCode ^
-      verifyGen.hashCode;
+      verifyGen.hashCode ^
+      searchGen.hashCode ^
+      hasMore.hashCode ^
+      nextIsLowRelevance.hashCode ^
+      remainingCount.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1091,7 +1106,11 @@ class FrbSearchResponse {
           searchModelMissing == other.searchModelMissing &&
           statusMessage == other.statusMessage &&
           verifyActive == other.verifyActive &&
-          verifyGen == other.verifyGen;
+          verifyGen == other.verifyGen &&
+          searchGen == other.searchGen &&
+          hasMore == other.hasMore &&
+          nextIsLowRelevance == other.nextIsLowRelevance &&
+          remainingCount == other.remainingCount;
 }
 
 class FrbSearchVerifyProgress {

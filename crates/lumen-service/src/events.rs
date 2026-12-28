@@ -66,6 +66,10 @@ pub struct SearchResponseDto {
     pub status_message: String,
     pub verify_active: bool,
     pub verify_gen: u64,
+    pub search_gen: u64,
+    pub has_more: bool,
+    pub next_is_low_relevance: bool,
+    pub remaining_count: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

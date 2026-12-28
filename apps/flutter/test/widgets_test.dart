@@ -503,6 +503,81 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('SearchView renders Load more and Show less relevant footer states', (tester) async {
+    final item = rust.FrbAsset(
+      id: 42,
+      path: '/tmp/42.jpg',
+      filename: '42.jpg',
+      isVideo: false,
+      mimeType: 'image/jpeg',
+      sizeBytes: BigInt.from(128),
+      mtimeMs: 0,
+      dateKey: '2026-12-26',
+      sha256: '',
+      isFavorite: false,
+      isCorrupt: false,
+      thumbPath: '/tmp/nonexistent_thumb_42.jpg',
+    );
+    final state = LumenState(platform: PlatformBridge())
+      ..activeTab = LumenTab.search
+      ..activeEngineInstalled = true
+      ..hasActiveEmbeddings = true
+      ..searchQuery = 'sunset'
+      ..searchHasRun = true
+      ..searchHasMore = true
+      ..searchNextIsLowRelevance = true
+      ..searchRemainingCount = 12
+      ..searchHits = [
+        rust.FrbSearchHit(asset: item, semanticScore: 0.62, channels: 'SEM'),
+      ];
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<LumenState>.value(
+        value: state,
+        child: const MaterialApp(
+          home: Scaffold(
+            body: SearchView(isCompact: false, bottomClearance: 32),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Show less relevant (12 more)'), findsOneWidget);
+
+    // Switch to normal pagination label in list mode.
+    state
+      ..searchGridMode = false
+      ..searchNextIsLowRelevance = false
+      ..searchRemainingCount = 5;
+    state.notifyListeners();
+    await tester.pump();
+    expect(find.text('Load more (5 more)'), findsOneWidget);
+
+    // Empty strong matches still expose the button when lower-relevance hits exist.
+    state
+      ..searchHits = []
+      ..searchNextIsLowRelevance = true
+      ..searchRemainingCount = 8;
+    state.notifyListeners();
+    await tester.pump();
+    expect(find.text('No strong matches found.'), findsOneWidget);
+    expect(find.text('Show less relevant (8 more)'), findsOneWidget);
+
+    // Hidden while verifying or when no more hits remain.
+    state.searchVerifying = true;
+    state.notifyListeners();
+    await tester.pump();
+    expect(find.text('Show less relevant (8 more)'), findsNothing);
+
+    state
+      ..searchVerifying = false
+      ..searchHasMore = false;
+    state.notifyListeners();
+    await tester.pump();
+    expect(find.text('Show less relevant (8 more)'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('ViewerOverlay shows match heatmap button only for ColQwen3.5 search hits', (tester) async {
     final item = _asset(99);
     final state = LumenState(platform: PlatformBridge())

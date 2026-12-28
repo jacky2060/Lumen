@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1642882594;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -2081694533;
 
 // Section: executor
 
@@ -1106,6 +1106,39 @@ fn wire__crate__api__list_timeline_impl(
             move |context| {
                 transform_result_sse::<_, String>((move || {
                     let output_ok = crate::api::list_timeline(api_filter, api_limit, api_offset)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__load_more_search_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "load_more_search",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_search_gen = <u64>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::load_more_search(api_search_gen)?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -2601,12 +2634,20 @@ impl SseDecode for crate::api::FrbSearchResponse {
         let mut var_statusMessage = <String>::sse_decode(deserializer);
         let mut var_verifyActive = <bool>::sse_decode(deserializer);
         let mut var_verifyGen = <u64>::sse_decode(deserializer);
+        let mut var_searchGen = <u64>::sse_decode(deserializer);
+        let mut var_hasMore = <bool>::sse_decode(deserializer);
+        let mut var_nextIsLowRelevance = <bool>::sse_decode(deserializer);
+        let mut var_remainingCount = <u32>::sse_decode(deserializer);
         return crate::api::FrbSearchResponse {
             hits: var_hits,
             search_model_missing: var_searchModelMissing,
             status_message: var_statusMessage,
             verify_active: var_verifyActive,
             verify_gen: var_verifyGen,
+            search_gen: var_searchGen,
+            has_more: var_hasMore,
+            next_is_low_relevance: var_nextIsLowRelevance,
+            remaining_count: var_remainingCount,
         };
     }
 }
@@ -3002,34 +3043,35 @@ fn pde_ffi_dispatcher_primary_impl(
         30 => wire__crate__api__list_people_impl(port, ptr, rust_vec_len, data_len),
         31 => wire__crate__api__list_person_assets_impl(port, ptr, rust_vec_len, data_len),
         32 => wire__crate__api__list_timeline_impl(port, ptr, rust_vec_len, data_len),
-        33 => wire__crate__api__merge_people_impl(port, ptr, rust_vec_len, data_len),
-        34 => wire__crate__api__recluster_people_impl(port, ptr, rust_vec_len, data_len),
-        35 => wire__crate__api__reject_person_pair_impl(port, ptr, rust_vec_len, data_len),
-        36 => wire__crate__api__remove_asset_record_impl(port, ptr, rust_vec_len, data_len),
-        37 => wire__crate__api__remove_asset_records_impl(port, ptr, rust_vec_len, data_len),
-        38 => wire__crate__api__remove_model_impl(port, ptr, rust_vec_len, data_len),
-        39 => wire__crate__api__remove_watched_dir_impl(port, ptr, rust_vec_len, data_len),
-        40 => wire__crate__api__rename_person_impl(port, ptr, rust_vec_len, data_len),
-        41 => wire__crate__api__request_visible_thumbs_impl(port, ptr, rust_vec_len, data_len),
-        42 => wire__crate__api__rescore_categories_impl(port, ptr, rust_vec_len, data_len),
-        43 => wire__crate__api__run_pipeline_impl(port, ptr, rust_vec_len, data_len),
-        44 => wire__crate__api__run_scan_all_impl(port, ptr, rust_vec_len, data_len),
-        45 => wire__crate__api__run_scan_now_impl(port, ptr, rust_vec_len, data_len),
-        46 => wire__crate__api__save_custom_category_impl(port, ptr, rust_vec_len, data_len),
-        47 => wire__crate__api__save_handover_config_impl(port, ptr, rust_vec_len, data_len),
-        48 => wire__crate__api__search_hybrid_impl(port, ptr, rust_vec_len, data_len),
-        49 => wire__crate__api__set_auto_scan_config_impl(port, ptr, rust_vec_len, data_len),
-        50 => wire__crate__api__set_d1_config_impl(port, ptr, rust_vec_len, data_len),
-        51 => wire__crate__api__set_engine_config_impl(port, ptr, rust_vec_len, data_len),
-        52 => wire__crate__api__set_face_model_impl(port, ptr, rust_vec_len, data_len),
-        53 => wire__crate__api__set_person_hidden_impl(port, ptr, rust_vec_len, data_len),
-        54 => wire__crate__api__set_theme_mode_impl(port, ptr, rust_vec_len, data_len),
-        55 => wire__crate__api__shutdown_service_impl(port, ptr, rust_vec_len, data_len),
-        56 => wire__crate__api__start_background_services_impl(port, ptr, rust_vec_len, data_len),
-        57 => wire__crate__api__subscribe_events_impl(port, ptr, rust_vec_len, data_len),
-        58 => wire__crate__api__test_handover_impl(port, ptr, rust_vec_len, data_len),
-        59 => wire__crate__api__toggle_favorite_impl(port, ptr, rust_vec_len, data_len),
-        60 => wire__crate__api__undo_last_merge_impl(port, ptr, rust_vec_len, data_len),
+        33 => wire__crate__api__load_more_search_impl(port, ptr, rust_vec_len, data_len),
+        34 => wire__crate__api__merge_people_impl(port, ptr, rust_vec_len, data_len),
+        35 => wire__crate__api__recluster_people_impl(port, ptr, rust_vec_len, data_len),
+        36 => wire__crate__api__reject_person_pair_impl(port, ptr, rust_vec_len, data_len),
+        37 => wire__crate__api__remove_asset_record_impl(port, ptr, rust_vec_len, data_len),
+        38 => wire__crate__api__remove_asset_records_impl(port, ptr, rust_vec_len, data_len),
+        39 => wire__crate__api__remove_model_impl(port, ptr, rust_vec_len, data_len),
+        40 => wire__crate__api__remove_watched_dir_impl(port, ptr, rust_vec_len, data_len),
+        41 => wire__crate__api__rename_person_impl(port, ptr, rust_vec_len, data_len),
+        42 => wire__crate__api__request_visible_thumbs_impl(port, ptr, rust_vec_len, data_len),
+        43 => wire__crate__api__rescore_categories_impl(port, ptr, rust_vec_len, data_len),
+        44 => wire__crate__api__run_pipeline_impl(port, ptr, rust_vec_len, data_len),
+        45 => wire__crate__api__run_scan_all_impl(port, ptr, rust_vec_len, data_len),
+        46 => wire__crate__api__run_scan_now_impl(port, ptr, rust_vec_len, data_len),
+        47 => wire__crate__api__save_custom_category_impl(port, ptr, rust_vec_len, data_len),
+        48 => wire__crate__api__save_handover_config_impl(port, ptr, rust_vec_len, data_len),
+        49 => wire__crate__api__search_hybrid_impl(port, ptr, rust_vec_len, data_len),
+        50 => wire__crate__api__set_auto_scan_config_impl(port, ptr, rust_vec_len, data_len),
+        51 => wire__crate__api__set_d1_config_impl(port, ptr, rust_vec_len, data_len),
+        52 => wire__crate__api__set_engine_config_impl(port, ptr, rust_vec_len, data_len),
+        53 => wire__crate__api__set_face_model_impl(port, ptr, rust_vec_len, data_len),
+        54 => wire__crate__api__set_person_hidden_impl(port, ptr, rust_vec_len, data_len),
+        55 => wire__crate__api__set_theme_mode_impl(port, ptr, rust_vec_len, data_len),
+        56 => wire__crate__api__shutdown_service_impl(port, ptr, rust_vec_len, data_len),
+        57 => wire__crate__api__start_background_services_impl(port, ptr, rust_vec_len, data_len),
+        58 => wire__crate__api__subscribe_events_impl(port, ptr, rust_vec_len, data_len),
+        59 => wire__crate__api__test_handover_impl(port, ptr, rust_vec_len, data_len),
+        60 => wire__crate__api__toggle_favorite_impl(port, ptr, rust_vec_len, data_len),
+        61 => wire__crate__api__undo_last_merge_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -3549,6 +3591,10 @@ impl flutter_rust_bridge::IntoDart for crate::api::FrbSearchResponse {
             self.status_message.into_into_dart().into_dart(),
             self.verify_active.into_into_dart().into_dart(),
             self.verify_gen.into_into_dart().into_dart(),
+            self.search_gen.into_into_dart().into_dart(),
+            self.has_more.into_into_dart().into_dart(),
+            self.next_is_low_relevance.into_into_dart().into_dart(),
+            self.remaining_count.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -4001,6 +4047,10 @@ impl SseEncode for crate::api::FrbSearchResponse {
         <String>::sse_encode(self.status_message, serializer);
         <bool>::sse_encode(self.verify_active, serializer);
         <u64>::sse_encode(self.verify_gen, serializer);
+        <u64>::sse_encode(self.search_gen, serializer);
+        <bool>::sse_encode(self.has_more, serializer);
+        <bool>::sse_encode(self.next_is_low_relevance, serializer);
+        <u32>::sse_encode(self.remaining_count, serializer);
     }
 }
 

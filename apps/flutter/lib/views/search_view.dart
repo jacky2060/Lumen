@@ -254,11 +254,25 @@ class _SearchViewState extends State<SearchView> {
                       )
                     : s.searchHits.isEmpty
                         ? Center(
-                            child: Text(
-                              s.searchVerifying
-                                  ? 'Checking candidates with d1…'
-                                  : 'No matching items found.',
-                              style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  s.searchVerifying
+                                      ? 'Checking candidates with d1…'
+                                      : (s.searchHasMore && s.searchNextIsLowRelevance
+                                          ? 'No strong matches found.'
+                                          : 'No matching items found.'),
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodyMedium
+                                      ?.copyWith(color: scheme.onSurfaceVariant),
+                                ),
+                                if (s.searchHasMore && !s.searchVerifying) ...[
+                                  const SizedBox(height: 12),
+                                  _buildLoadMoreButton(s),
+                                ],
+                              ],
                             ),
                           )
                         : s.searchGridMode
@@ -269,109 +283,156 @@ class _SearchViewState extends State<SearchView> {
                                     density: 1,
                                     isCompact: widget.isCompact,
                                   );
-                                  return GridView.builder(
-                                    padding: EdgeInsets.only(bottom: widget.bottomClearance),
-                                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                                      crossAxisCount: cols,
-                                      crossAxisSpacing: 6,
-                                      mainAxisSpacing: 6,
-                                    ),
-                                    itemCount: s.searchHits.length,
-                                    itemBuilder: (context, i) {
-                                      final h = s.searchHits[i];
-                                      if (h.asset.thumbPath.isEmpty) s.requestThumbsFor([h.asset]);
-                                      return Stack(
-                                        key: ValueKey(h.asset.id),
-                                        fit: StackFit.expand,
-                                        children: [
-                                          AssetTileWidget(
-                                            key: ValueKey(h.asset.id),
-                                            asset: h.asset,
-                                            selected: s.selectedAssetIds.contains(h.asset.id),
-                                            selectionMode: s.isSelectionMode,
-                                            onToggleSelect: () => s.toggleAssetSelection(h.asset.id),
-                                            onRangeSelect: () => s.selectAssetRange(searchAssets, i),
-                                            onLongPressSelect: () => s.toggleAssetSelection(h.asset.id),
-                                            onTap: () => s.openViewer(searchAssets, i),
+                                  final showFooter = s.searchHasMore && !s.searchVerifying;
+                                  return CustomScrollView(
+                                    slivers: [
+                                      SliverGrid(
+                                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                                          crossAxisCount: cols,
+                                          crossAxisSpacing: 6,
+                                          mainAxisSpacing: 6,
+                                        ),
+                                        delegate: SliverChildBuilderDelegate(
+                                          (context, i) {
+                                            final h = s.searchHits[i];
+                                            if (h.asset.thumbPath.isEmpty) {
+                                              s.requestThumbsFor([h.asset]);
+                                            }
+                                            return Stack(
+                                              key: ValueKey(h.asset.id),
+                                              fit: StackFit.expand,
+                                              children: [
+                                                AssetTileWidget(
+                                                  key: ValueKey(h.asset.id),
+                                                  asset: h.asset,
+                                                  selected: s.selectedAssetIds.contains(h.asset.id),
+                                                  selectionMode: s.isSelectionMode,
+                                                  onToggleSelect: () =>
+                                                      s.toggleAssetSelection(h.asset.id),
+                                                  onRangeSelect: () =>
+                                                      s.selectAssetRange(searchAssets, i),
+                                                  onLongPressSelect: () =>
+                                                      s.toggleAssetSelection(h.asset.id),
+                                                  onTap: () => s.openViewer(searchAssets, i),
+                                                ),
+                                                if (h.channels.isNotEmpty)
+                                                  Positioned(
+                                                    left: 4,
+                                                    bottom: 4,
+                                                    child: Container(
+                                                      padding: const EdgeInsets.symmetric(
+                                                          horizontal: 6, vertical: 2),
+                                                      decoration: BoxDecoration(
+                                                        color: Colors.black.withValues(alpha: 0.72),
+                                                        borderRadius: BorderRadius.circular(999),
+                                                      ),
+                                                      child: Text(
+                                                        h.semanticScore != null
+                                                            ? '${h.channels} ${h.semanticScore!.toStringAsFixed(2)}'
+                                                            : h.channels,
+                                                        style: const TextStyle(
+                                                            color: Colors.white, fontSize: 10),
+                                                      ),
+                                                    ),
+                                                  ),
+                                              ],
+                                            );
+                                          },
+                                          childCount: s.searchHits.length,
+                                        ),
+                                      ),
+                                      if (showFooter)
+                                        SliverToBoxAdapter(
+                                          child: Padding(
+                                            padding: const EdgeInsets.only(top: 12),
+                                            child: Center(child: _buildLoadMoreButton(s)),
                                           ),
-                                          if (h.channels.isNotEmpty)
-                                            Positioned(
-                                              left: 4,
-                                              bottom: 4,
-                                              child: Container(
-                                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                                decoration: BoxDecoration(
-                                                  color: Colors.black.withValues(alpha: 0.72),
-                                                  borderRadius: BorderRadius.circular(999),
-                                                ),
-                                                child: Text(
-                                                  h.semanticScore != null
-                                                      ? '${h.channels} ${h.semanticScore!.toStringAsFixed(2)}'
-                                                      : h.channels,
-                                                  style: const TextStyle(color: Colors.white, fontSize: 10),
-                                                ),
-                                              ),
-                                            ),
-                                        ],
-                                      );
-                                    },
+                                        ),
+                                      SliverToBoxAdapter(
+                                        child: SizedBox(height: widget.bottomClearance),
+                                      ),
+                                    ],
                                   );
                                 },
                               )
-                            : ListView.separated(
-                                padding: EdgeInsets.only(bottom: widget.bottomClearance),
-                                itemCount: s.searchHits.length,
-                                separatorBuilder: (_, _) => const SizedBox(height: 6),
-                                itemBuilder: (context, i) {
-                                  final h = s.searchHits[i];
-                                  if (h.asset.thumbPath.isEmpty) s.requestThumbsFor([h.asset]);
-                                  final selected = s.selectedAssetIds.contains(h.asset.id);
-                                  return ListTile(
-                                    key: ValueKey(h.asset.id),
-                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                                    selected: selected,
-                                    selectedTileColor: scheme.primaryContainer.withValues(alpha: 0.45),
-                                    tileColor: scheme.surfaceContainer,
-                                    leading: ClipRRect(
-                                      borderRadius: BorderRadius.circular(8),
-                                      child: SizedBox(
-                                        width: 48,
-                                        height: 48,
-                                        child: h.asset.thumbPath.isNotEmpty
-                                            ? Image.file(File(h.asset.thumbPath), fit: BoxFit.cover, cacheWidth: 128)
-                                            : Container(color: scheme.surfaceContainerHigh),
-                                      ),
-                                    ),
-                                    title: Text(h.asset.filename, maxLines: 1, overflow: TextOverflow.ellipsis),
-                                    subtitle: Text(h.asset.path, maxLines: 1, overflow: TextOverflow.ellipsis),
-                                    trailing: s.isSelectionMode
-                                        ? Checkbox(
-                                            value: selected,
-                                            onChanged: (_) => s.toggleAssetSelection(h.asset.id),
-                                          )
-                                        : (h.channels.isNotEmpty
-                                            ? Chip(
-                                                label: Text(
-                                                  h.semanticScore != null
-                                                      ? '${h.channels} ${h.semanticScore!.toStringAsFixed(3)}'
-                                                      : h.channels,
-                                                  style: const TextStyle(fontSize: 10),
-                                                ),
-                                                visualDensity: VisualDensity.compact,
-                                              )
-                                            : null),
-                                    onLongPress: () => s.toggleAssetSelection(h.asset.id),
-                                    onTap: () {
-                                      final kb = HardwareKeyboard.instance;
-                                      if (kb.isShiftPressed) {
-                                        s.selectAssetRange(searchAssets, i);
-                                      } else if (kb.isControlPressed ||
-                                          kb.isMetaPressed ||
-                                          s.isSelectionMode) {
-                                        s.toggleAssetSelection(h.asset.id);
-                                      } else {
-                                        s.openViewer(searchAssets, i);
+                            : Builder(
+                                builder: (context) {
+                                  final showFooter = s.searchHasMore && !s.searchVerifying;
+                                  return ListView.separated(
+                                    padding: EdgeInsets.only(bottom: widget.bottomClearance),
+                                    itemCount: s.searchHits.length + (showFooter ? 1 : 0),
+                                    separatorBuilder: (_, _) => const SizedBox(height: 6),
+                                    itemBuilder: (context, i) {
+                                      if (showFooter && i == s.searchHits.length) {
+                                        return Padding(
+                                          padding: const EdgeInsets.symmetric(vertical: 8),
+                                          child: Center(child: _buildLoadMoreButton(s)),
+                                        );
                                       }
+                                      final h = s.searchHits[i];
+                                      if (h.asset.thumbPath.isEmpty) {
+                                        s.requestThumbsFor([h.asset]);
+                                      }
+                                      final selected = s.selectedAssetIds.contains(h.asset.id);
+                                      return ListTile(
+                                        key: ValueKey(h.asset.id),
+                                        shape: RoundedRectangleBorder(
+                                            borderRadius: BorderRadius.circular(12)),
+                                        selected: selected,
+                                        selectedTileColor:
+                                            scheme.primaryContainer.withValues(alpha: 0.45),
+                                        tileColor: scheme.surfaceContainer,
+                                        leading: ClipRRect(
+                                          borderRadius: BorderRadius.circular(8),
+                                          child: SizedBox(
+                                            width: 48,
+                                            height: 48,
+                                            child: h.asset.thumbPath.isNotEmpty
+                                                ? Image.file(
+                                                    File(h.asset.thumbPath),
+                                                    fit: BoxFit.cover,
+                                                    cacheWidth: 128,
+                                                    errorBuilder: (_, _, _) => Container(
+                                                        color: scheme.surfaceContainerHigh),
+                                                  )
+                                                : Container(color: scheme.surfaceContainerHigh),
+                                          ),
+                                        ),
+                                        title: Text(h.asset.filename,
+                                            maxLines: 1, overflow: TextOverflow.ellipsis),
+                                        subtitle: Text(h.asset.path,
+                                            maxLines: 1, overflow: TextOverflow.ellipsis),
+                                        trailing: s.isSelectionMode
+                                            ? Checkbox(
+                                                value: selected,
+                                                onChanged: (_) =>
+                                                    s.toggleAssetSelection(h.asset.id),
+                                              )
+                                            : (h.channels.isNotEmpty
+                                                ? Chip(
+                                                    label: Text(
+                                                      h.semanticScore != null
+                                                          ? '${h.channels} ${h.semanticScore!.toStringAsFixed(3)}'
+                                                          : h.channels,
+                                                      style: const TextStyle(fontSize: 10),
+                                                    ),
+                                                    visualDensity: VisualDensity.compact,
+                                                  )
+                                                : null),
+                                        onLongPress: () => s.toggleAssetSelection(h.asset.id),
+                                        onTap: () {
+                                          final kb = HardwareKeyboard.instance;
+                                          if (kb.isShiftPressed) {
+                                            s.selectAssetRange(searchAssets, i);
+                                          } else if (kb.isControlPressed ||
+                                              kb.isMetaPressed ||
+                                              s.isSelectionMode) {
+                                            s.toggleAssetSelection(h.asset.id);
+                                          } else {
+                                            s.openViewer(searchAssets, i);
+                                          }
+                                        },
+                                      );
                                     },
                                   );
                                 },
@@ -380,6 +441,34 @@ class _SearchViewState extends State<SearchView> {
         ],
       ),
       ),
+    );
+  }
+
+  Widget _buildLoadMoreButton(LumenState s) {
+    if (s.searchLoadingMore) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 8),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+            SizedBox(width: 8),
+            Text('Loading…'),
+          ],
+        ),
+      );
+    }
+    final label = s.searchNextIsLowRelevance
+        ? 'Show less relevant (${s.searchRemainingCount} more)'
+        : 'Load more (${s.searchRemainingCount} more)';
+    return OutlinedButton.icon(
+      onPressed: s.loadMoreSearch,
+      icon: const Icon(Icons.expand_more_rounded),
+      label: Text(label),
     );
   }
 }
