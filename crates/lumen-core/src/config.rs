@@ -37,6 +37,8 @@ pub enum SearchEngineKind {
     ColQwen35,
     #[serde(rename = "colqwen35-gguf")]
     ColQwen35Gguf,
+    #[serde(rename = "pplx-embed-v2-late-gguf")]
+    PplxEmbedV2LateGguf,
 }
 
 /// EmbeddingGemma 2 Matryoshka (MRL) dimension used in RAM for search.

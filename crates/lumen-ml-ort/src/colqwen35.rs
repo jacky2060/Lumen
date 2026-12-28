@@ -6,7 +6,7 @@ use lumen_core::{ExecutionPreference, SearchEngineKind};
 use lumen_ml_api::{MlError, ModelDescriptor, MultiVectorEmbeddingEngine, MultiVectorImageOutput, RgbFrame};
 use lumen_ml_preprocess::{
     build_image_mrope, build_query_mrope, preprocess_colqwen_image, ColQwenTokenizer,
-    COLQWEN35_EMBED_DIM, COLQWEN35_HIDDEN_SIZE,
+    COLQWEN35_EMBED_DIM, COLQWEN35_HIDDEN_SIZE, COLQWEN35_QUERY_PAD_TOKENS,
 };
 use ort::session::Session;
 use ort::value::Tensor;
@@ -281,6 +281,10 @@ impl ColQwen35Engine {
 impl MultiVectorEmbeddingEngine for ColQwen35Engine {
     fn descriptor(&self) -> &ModelDescriptor {
         &self.descriptor
+    }
+
+    fn query_pad_tokens(&self) -> usize {
+        COLQWEN35_QUERY_PAD_TOKENS
     }
 
     fn embed_image_tokens(&self, rgb: &RgbFrame) -> Result<MultiVectorImageOutput, MlError> {

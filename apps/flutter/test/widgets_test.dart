@@ -609,6 +609,12 @@ void main() {
     expect(find.byIcon(Icons.opacity_rounded), findsOneWidget);
     expect(find.text('60%'), findsOneWidget);
 
+    // Switching to pplx-embed-v2-late keeps the match heatmap toggle visible.
+    state.activeEngineIndex = 8;
+    state.notifyListeners();
+    await tester.pump();
+    expect(find.byIcon(Icons.gradient_rounded), findsOneWidget);
+
     // Switching to non-ColQwen engine hides the heatmap toggle and slider.
     state.activeEngineIndex = 2;
     state.notifyListeners();

@@ -53,5 +53,6 @@ ML model weights are **never bundled** in Lumen binaries or this repository. Use
 - **MobileSAM:** `Apache-2.0`
 - **ColQwen3.5-4.5B-v3-ONNX (Desktop / High-RAM):** `Apache-2.0` (derived from `athrael-soju/colqwen3.5-4.5B-v3` and `Qwen/Qwen3.5-4B`)
 - **ColQwen3.5-4.5B-v3-GGUF (Desktop / High-RAM):** `Apache-2.0` (`jacky2060/colqwen3.5-4.5B-v3-GGUF`, derived from `athrael-soju/colqwen3.5-4.5B-v3` and `Qwen/Qwen3.5-4B`)
+- **pplx-embed-v2-late-0.6b (GGUF):** `MIT` (`bigdawg003/pplx-embed-v2-late-0.6b-GGUF`, converted from `perplexity-ai/pplx-embed-v2-late-0.6b`)
 - **EmbeddingGemma 2 GGUF:** `Apache-2.0` (`unsloth/embeddinggemma-2-GGUF`; unused audio encoder stripped locally on install)
 - **LiquidAI/d1-2B-ONNX & d1-Omni-2B-GGUF (Desktop / High-RAM):** `LFM Open License v1.0` (royalty-free under $10M USD annual commercial revenue; non-profits exempt for non-commercial/research use; unused audio encoder stripped locally on install for GGUF)

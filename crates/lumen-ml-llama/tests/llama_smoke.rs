@@ -1,6 +1,8 @@
 use lumen_core::ExecutionPreference;
 use lumen_ml_api::{EmbeddingEngine, MultiVectorEmbeddingEngine, RgbFrame, SearchVerifier};
-use lumen_ml_llama::{LlamaColQwen35Engine, LlamaD1OmniVerifier, LlamaEmbeddingGemma2Engine};
+use lumen_ml_llama::{
+    LlamaColQwen35Engine, LlamaD1OmniVerifier, LlamaEmbeddingGemma2Engine, LlamaPplxLateEngine,
+};
 use std::path::Path;
 
 fn load_rgb(rel: &str) -> RgbFrame {
@@ -50,6 +52,42 @@ fn smoke_colqwen35_gguf_parity() {
     let s_sign = maxsim(&q, q_n, &sign.tokens, sign.tokens.len() / dim, dim);
     eprintln!("ColQwen3.5 GGUF: ep={} cake={s_cake:.3} ({}x{}) sign={s_sign:.3} ({}x{})",
         eng.descriptor().active_ep, cake.grid_w, cake.grid_h, sign.grid_w, sign.grid_h);
+    assert!(s_cake > s_sign, "expected cake ({s_cake}) > sign ({s_sign})");
+}
+
+#[test]
+#[ignore = "requires pplx-embed-v2-late-0.6b GGUF weights (set PPLX_GGUF_DIR) and dist/wikimedia-demo"]
+fn smoke_pplx_late_gguf_parity() {
+    let dir = std::env::var("PPLX_GGUF_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| {
+            std::path::PathBuf::from("/home/jacky/AI/Models/pplx-embed-v2-late-0.6b-GGUF")
+        });
+    let model = dir.join("pplx-late-Q8_0.gguf");
+    let mmproj = dir.join("pplx-late-mmproj-Q8_0.gguf");
+    assert!(model.exists() && mmproj.exists(), "missing weights under {}", dir.display());
+
+    let eng = LlamaPplxLateEngine::load_from_paths(&model, &mmproj, ExecutionPreference::WebGpuThenCpu, 384).unwrap();
+    assert_eq!(eng.query_pad_tokens(), 0);
+    let (dim, q) = eng.embed_query_tokens("yummy food").unwrap();
+    assert_eq!(dim, 128);
+    let q_n = q.len() / dim;
+    assert!(q_n >= 3, "expected [Q] + query tokens, got {q_n}");
+
+    let cake = eng.embed_image_tokens(&load_rgb("dist/wikimedia-demo/Food/Apple_cake_with_vanilla_ice_cream_2.jpg")).unwrap();
+    let sign = eng.embed_image_tokens(&load_rgb("dist/wikimedia-demo/Signs/Bar-neon-sign-11291208084Hn6.jpg")).unwrap();
+    assert_eq!(cake.dim, 128);
+    assert_eq!((cake.grid_w * cake.grid_h) as usize, cake.tokens.len() / 128);
+    let s_cake = maxsim(&q, q_n, &cake.tokens, cake.tokens.len() / dim, dim);
+    let s_sign = maxsim(&q, q_n, &sign.tokens, sign.tokens.len() / dim, dim);
+    eprintln!(
+        "pplx-late-0.6b GGUF: ep={} cake={s_cake:.3} ({}x{}) sign={s_sign:.3} ({}x{})",
+        eng.descriptor().active_ep,
+        cake.grid_w,
+        cake.grid_h,
+        sign.grid_w,
+        sign.grid_h
+    );
     assert!(s_cake > s_sign, "expected cake ({s_cake}) > sign ({s_sign})");
 }
 

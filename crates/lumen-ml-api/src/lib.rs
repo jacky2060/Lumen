@@ -92,11 +92,17 @@ pub struct MultiVectorImageOutput {
     pub tokens: Vec<f32>,
 }
 
-/// Pure trait implemented by late-interaction multi-vector engines such as `ColQwen3.5`.
+/// Pure trait implemented by late-interaction multi-vector engines such as `ColQwen3.5` and `pplx-embed-v2-late`.
 pub trait MultiVectorEmbeddingEngine: Send + Sync {
     fn descriptor(&self) -> &ModelDescriptor;
     fn embed_image_tokens(&self, rgb: &RgbFrame) -> Result<MultiVectorImageOutput, MlError>;
     fn embed_query_tokens(&self, query: &str) -> Result<(usize, Vec<f32>), MlError>;
+
+    /// Number of trailing query padding tokens appended by `embed_query_tokens`
+    /// (`10` for `ColQwen3.5`, `0` for `pplx-embed-v2-late`).
+    fn query_pad_tokens(&self) -> usize {
+        0
+    }
 }
 
 /// Score returned by a Stage-2 search verifier such as `LiquidAI/d1-2B-ONNX`.

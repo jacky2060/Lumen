@@ -18,7 +18,7 @@ use lumen_ml_preprocess::{
     align_face_arcface, plan_ocr_tiles, OcrTileKind, OCR_OVERVIEW_MAX_DIM,
     YUNET_DEFAULT_SCORE_THRESHOLD,
 };
-use lumen_store::{pack_rot_2bit_lloyd, rotation_matrix_320, AssetUpsert, LumenStore};
+use lumen_store::{pack_rot_2bit_lloyd, rotation_matrix_for_dim, AssetUpsert, LumenStore};
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -563,7 +563,11 @@ fn run_colqwen_embed_phase(
 ) -> Result<(String, bool), String> {
     let kind = cfg.active_search_engine;
     let engine: std::sync::Arc<dyn lumen_ml_api::MultiVectorEmbeddingEngine> =
-        if kind == lumen_core::SearchEngineKind::ColQwen35Gguf {
+        if matches!(
+            kind,
+            lumen_core::SearchEngineKind::ColQwen35Gguf
+                | lumen_core::SearchEngineKind::PplxEmbedV2LateGguf
+        ) {
             // Reuse the single cached llama.cpp instance across indexing, search, and heatmaps.
             svc.get_or_load_colqwen_engine(kind, mgr)?
         } else {
@@ -587,7 +591,7 @@ fn run_colqwen_embed_phase(
         return Ok((format!("All images already embedded ({})", desc.id.0), false));
     }
 
-    let rot = rotation_matrix_320();
+    let rot = rotation_matrix_for_dim(desc.stored_dim).map_err(|e| e.to_string())?;
     let mut indexed = 0usize;
     let mut failed = 0usize;
     let mut cancelled_early = false;
@@ -668,7 +672,8 @@ fn run_colqwen_embed_phase(
                 }
                 if should_abort_after_error(&err, consecutive_failures) {
                     return Err(format!(
-                        "ColQwen3.5 indexing stopped on '{fname}' ({indexed} saved, {failed} failed): {err}"
+                        "{} indexing stopped on '{fname}' ({indexed} saved, {failed} failed): {err}",
+                        desc.id.0
                     ));
                 }
             }
@@ -679,7 +684,10 @@ fn run_colqwen_embed_phase(
     }
 
     let msg = if cancelled_early {
-        format!("ColQwen3.5 indexing stopped ({indexed} embedded, {failed} failed) — progress saved")
+        format!(
+            "{} indexing stopped ({indexed} embedded, {failed} failed) — progress saved",
+            desc.id.0
+        )
     } else if failed > 0 {
         format!(
             "Embedded {indexed}/{total} images with {} ({}) • failed={failed} (first: {})",

@@ -158,7 +158,9 @@ fn engine_calibration(kind: SearchEngineKind) -> EngineCalibration {
             user_slope: 0.045,
             use_joined_for_user: false,
         },
-        SearchEngineKind::ColQwen35 | SearchEngineKind::ColQwen35Gguf => EngineCalibration {
+        SearchEngineKind::ColQwen35
+        | SearchEngineKind::ColQwen35Gguf
+        | SearchEngineKind::PplxEmbedV2LateGguf => EngineCalibration {
             default_slope: 0.035,
             user_base_threshold: 0.035,
             user_slope: 0.045,
@@ -671,7 +673,9 @@ mod tests {
                         SearchEngineKind::EmbeddingGemma2
                         | SearchEngineKind::EmbeddingGemma2Gguf => "eg2-test".into(),
                         SearchEngineKind::Siglip2NaflexBaseInt8 => "siglip2-test".into(),
-                        SearchEngineKind::ColQwen35 | SearchEngineKind::ColQwen35Gguf => {
+                        SearchEngineKind::ColQwen35
+                        | SearchEngineKind::ColQwen35Gguf
+                        | SearchEngineKind::PplxEmbedV2LateGguf => {
                             "colqwen35-test".into()
                         }
                     }),

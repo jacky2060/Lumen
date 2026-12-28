@@ -22,8 +22,8 @@ use lumen_ml_ort::{
     ColQwen35Engine, D1Verifier, ModelManager,
 };
 use lumen_store::{
-    compute_patch_heatmap, rotation_matrix_320, AssetUpsert, LumenStore, MergeUndoSnapshot,
-    SearchFilters,
+    compute_patch_heatmap_with_pad, rotation_matrix_for_dim, AssetUpsert, LumenStore,
+    MergeUndoSnapshot, SearchFilters,
 };
 use parking_lot::Mutex;
 use std::collections::{HashSet, VecDeque};
@@ -765,8 +765,9 @@ impl LumenService {
                     .load_multivector_index(&desc.id.0, &desc.revision_tag.0)
                     .map_err(|e| e.to_string())?;
                 let (_, q_tokens) = engine.embed_query_tokens(q_str).map_err(|e| e.to_string())?;
+                let rot = rotation_matrix_for_dim(mv_idx.dim).map_err(|e| e.to_string())?;
                 let sem_hits: Vec<(AssetId, f32)> = mv_idx
-                    .score_maxsim(&q_tokens, mv_idx.len().min(SEARCH_POOL_MAX).max(400), rotation_matrix_320())
+                    .score_maxsim(&q_tokens, mv_idx.len().min(SEARCH_POOL_MAX).max(400), rot)
                     .into_iter()
                     .map(|sh| (sh.asset_id, sh.score))
                     .collect();
@@ -1113,7 +1114,8 @@ impl LumenService {
     pub(crate) fn is_engine_supported(&self, kind: lumen_core::SearchEngineKind) -> bool {
         match kind {
             lumen_core::SearchEngineKind::EmbeddingGemma2Gguf
-            | lumen_core::SearchEngineKind::ColQwen35Gguf => cfg!(feature = "llama"),
+            | lumen_core::SearchEngineKind::ColQwen35Gguf
+            | lumen_core::SearchEngineKind::PplxEmbedV2LateGguf => cfg!(feature = "llama"),
             _ => true,
         }
     }
@@ -1226,11 +1228,15 @@ impl LumenService {
     ) -> Result<Arc<dyn MultiVectorEmbeddingEngine>, String> {
         let cfg = self.config.lock().clone();
         let max_tokens = cfg.colqwen_image_max_tokens.clamp(128, 1024);
+        let uses_max_tokens = matches!(
+            kind,
+            lumen_core::SearchEngineKind::ColQwen35Gguf
+                | lumen_core::SearchEngineKind::PplxEmbedV2LateGguf
+        );
         {
             if let Some((cached_kind, cached_tokens, e)) = self.colqwen_engine.lock().as_ref()
                 && *cached_kind == kind
-                && (kind != lumen_core::SearchEngineKind::ColQwen35Gguf
-                    || *cached_tokens == max_tokens)
+                && (!uses_max_tokens || *cached_tokens == max_tokens)
             {
                 return Ok(e.clone());
             }
@@ -1261,6 +1267,27 @@ impl LumenService {
                     return Err("ColQwen3.5 GGUF requires a build with llama.cpp enabled.".into());
                 }
             }
+            lumen_core::SearchEngineKind::PplxEmbedV2LateGguf => {
+                #[cfg(feature = "llama")]
+                {
+                    let dir = mgr.group_dir(group);
+                    Arc::new(
+                        lumen_ml_llama::LlamaPplxLateEngine::load_from_paths(
+                            &dir.join("pplx-late-Q8_0.gguf"),
+                            &dir.join("pplx-late-mmproj-Q8_0.gguf"),
+                            ep,
+                            max_tokens,
+                        )
+                        .map_err(|err| err.to_string())?,
+                    )
+                }
+                #[cfg(not(feature = "llama"))]
+                {
+                    return Err(
+                        "pplx-embed-v2-late GGUF requires a build with llama.cpp enabled.".into(),
+                    );
+                }
+            }
             _ => Arc::new(
                 ColQwen35Engine::load_from_models(mgr, ep, false)
                     .map_err(|err| err.to_string())?,
@@ -1278,19 +1305,21 @@ impl LumenService {
         let mgr = ModelManager::new(self.models_dir.clone()).map_err(|e| e.to_string())?;
         let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
         let active = self.config.lock().active_search_engine;
-        let candidates: &[lumen_core::SearchEngineKind] =
-            if active == lumen_core::SearchEngineKind::ColQwen35Gguf {
-                &[
-                    lumen_core::SearchEngineKind::ColQwen35Gguf,
-                    lumen_core::SearchEngineKind::ColQwen35,
-                ]
-            } else {
-                &[
-                    lumen_core::SearchEngineKind::ColQwen35,
-                    lumen_core::SearchEngineKind::ColQwen35Gguf,
-                ]
-            };
-        for &kind in candidates {
+        let all_mv = [
+            lumen_core::SearchEngineKind::PplxEmbedV2LateGguf,
+            lumen_core::SearchEngineKind::ColQwen35Gguf,
+            lumen_core::SearchEngineKind::ColQwen35,
+        ];
+        let mut candidates = Vec::with_capacity(all_mv.len());
+        if is_multivector_engine(active) {
+            candidates.push(active);
+        }
+        for kind in all_mv {
+            if !candidates.contains(&kind) {
+                candidates.push(kind);
+            }
+        }
+        for kind in candidates {
             let group = engine_group_id(kind);
             if !self.is_engine_supported(kind) || !mgr.is_group_ready(group) {
                 continue;
@@ -1300,17 +1329,20 @@ impl LumenService {
                 .load_multivector_entry(asset_id, &desc.id.0, &desc.revision_tag.0)
                 .map_err(|e| e.to_string())?
             {
+                let rot = rotation_matrix_for_dim(entry.dim).map_err(|e| e.to_string())?;
                 let engine = self.get_or_load_colqwen_engine(kind, &mgr)?;
                 let (_, q_tokens) = engine.embed_query_tokens(q_str).map_err(|e| e.to_string())?;
-                return Ok(
-                    compute_patch_heatmap(&entry, &q_tokens, rotation_matrix_320()).map(|h| {
-                        HeatmapDto {
-                            grid_h: h.grid_h,
-                            grid_w: h.grid_w,
-                            values: h.values,
-                        }
-                    }),
-                );
+                return Ok(compute_patch_heatmap_with_pad(
+                    &entry,
+                    &q_tokens,
+                    rot,
+                    engine.query_pad_tokens(),
+                )
+                .map(|h| HeatmapDto {
+                    grid_h: h.grid_h,
+                    grid_w: h.grid_w,
+                    values: h.values,
+                }));
             }
         }
         Ok(None)
@@ -1917,6 +1949,7 @@ impl LumenService {
                     lumen_core::SearchEngineKind::Siglip2NaflexBaseInt8,
                     lumen_core::SearchEngineKind::ColQwen35,
                     lumen_core::SearchEngineKind::ColQwen35Gguf,
+                    lumen_core::SearchEngineKind::PplxEmbedV2LateGguf,
                 ]
                 .into_iter()
                 .find(|k| engine_group_id(*k) == g.id.as_str())
@@ -2071,7 +2104,10 @@ impl LumenService {
             self.cancel_search_verify();
             *self.verifier.lock() = None;
         }
-        if group_id == "colqwen3.5-4.5b-v3" || group_id == "colqwen3.5-4.5b-v3-gguf" {
+        if group_id == "colqwen3.5-4.5b-v3"
+            || group_id == "colqwen3.5-4.5b-v3-gguf"
+            || group_id == "pplx-embed-v2-late-0.6b-gguf"
+        {
             *self.colqwen_engine.lock() = None;
         }
         let mgr = ModelManager::new(self.models_dir.clone()).map_err(|e| e.to_string())?;

@@ -431,6 +431,7 @@ mod tests {
             "siglip2-naflex-base-int8",
             "clip-vit-b32",
             "colqwen3.5-4.5b-v3-gguf",
+            "pplx-embed-v2-late-0.6b-gguf",
             "d1-omni-2b-gguf",
         ] {
             assert!(

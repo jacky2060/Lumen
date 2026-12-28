@@ -345,7 +345,8 @@ class _SettingsViewState extends State<SettingsView> {
                   ),
                   const SizedBox(height: 6),
                 ],
-                if (s.activeEngineIndex == kEngineColQwen35Gguf) ...[
+                if (s.activeEngineIndex == kEngineColQwen35Gguf ||
+                    s.activeEngineIndex == kEnginePplxEmbedV2LateGguf) ...[
                   Wrap(
                     spacing: 8,
                     runSpacing: 6,
@@ -371,7 +372,8 @@ class _SettingsViewState extends State<SettingsView> {
                     const Text('Processor:', style: TextStyle(fontSize: 12)),
                     for (final (idx, lbl) in (s.isAndroid &&
                             s.activeEngineIndex != kEngineEmbeddingGemma2Gguf &&
-                            s.activeEngineIndex != kEngineColQwen35Gguf)
+                            s.activeEngineIndex != kEngineColQwen35Gguf &&
+                            s.activeEngineIndex != kEnginePplxEmbedV2LateGguf)
                         ? [
                             (kEpAutoOrGpu, 'Auto'),
                             (kEpCpuOnly, 'CPU Only'),
@@ -386,7 +388,8 @@ class _SettingsViewState extends State<SettingsView> {
                         visualDensity: VisualDensity.compact,
                         selected: (idx == kEpAutoOrGpu && s.epPrefIndex == kEpAndroidWebGpu &&
                                 (s.activeEngineIndex == kEngineEmbeddingGemma2Gguf ||
-                                    s.activeEngineIndex == kEngineColQwen35Gguf)) ||
+                                    s.activeEngineIndex == kEngineColQwen35Gguf ||
+                                    s.activeEngineIndex == kEnginePplxEmbedV2LateGguf)) ||
                             s.epPrefIndex == idx,
                         onSelected: (_) => s.setEngineConfig(s.activeEngineIndex, s.eg2MrlIndex, idx),
                       ),

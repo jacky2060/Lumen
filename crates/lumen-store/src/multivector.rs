@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 pub const MULTIVECTOR_QUANT_FORMAT: &str = "rot_2bit_lloyd_v1";
 pub const MULTIVECTOR_ROTATION_SEED: u64 = 20261228;
 pub const COLQWEN35_DIM: usize = 320;
+pub const PPLX_LATE_DIM: usize = 128;
 
 /// Optimal 4-level Lloyd-Max centroids (in units of `sigma = 1/sqrt(dim)`) for `N(0, sigma^2)`.
 const LLOYD_C0: f32 = 0.4528;
@@ -21,6 +22,25 @@ pub fn rotation_matrix_320() -> &'static [f32] {
     static R: OnceLock<Vec<f32>> = OnceLock::new();
     R.get_or_init(|| make_ortho_matrix(COLQWEN35_DIM, MULTIVECTOR_ROTATION_SEED))
         .as_slice()
+}
+
+/// Returns the deterministic Haar-orthogonal `128x128` row-major rotation matrix
+/// generated lazily from `MULTIVECTOR_ROTATION_SEED`.
+pub fn rotation_matrix_128() -> &'static [f32] {
+    static R: OnceLock<Vec<f32>> = OnceLock::new();
+    R.get_or_init(|| make_ortho_matrix(PPLX_LATE_DIM, MULTIVECTOR_ROTATION_SEED))
+        .as_slice()
+}
+
+/// Dispatches to the cached Haar-orthogonal rotation matrix for a supported multi-vector dim.
+pub fn rotation_matrix_for_dim(dim: usize) -> Result<&'static [f32]> {
+    match dim {
+        COLQWEN35_DIM => Ok(rotation_matrix_320()),
+        PPLX_LATE_DIM => Ok(rotation_matrix_128()),
+        other => Err(LumenError::Config(format!(
+            "unsupported multi-vector embedding dimension {other} (expected 128 or 320)"
+        ))),
+    }
 }
 
 /// Generates a deterministic Haar-distributed orthogonal `dim x dim` matrix (row-major `f32`)
@@ -381,18 +401,33 @@ impl MultiVectorIndex {
 /// heatmap sink-skipping stay aligned.
 use lumen_ml_preprocess::COLQWEN35_QUERY_PAD_TOKENS;
 
-/// Computes a normalized `[0, 1]` per-patch heatmap from active non-sink query tokens:
-/// - Multi-token queries (`n_real >= 2`): averages `tok 1..n_real`.
-/// - Single-token queries (`n_real == 1`, e.g. `"hammer"`): averages `tok 1..=3`
-///   (first 3 augmentation tokens immediately following the `tok 0` sink).
-/// - Short synthetic queries (`q_len <= 1`): uses `0..q_len`.
-///
-/// Applies a 3x3 Gaussian blur on `(grid_h, grid_w)` before baseline-subtracted
-/// normalization (`p25 -> max`) to suppress stray single-patch spikes.
+/// Computes a normalized `[0, 1]` per-patch heatmap assuming `ColQwen3.5` query padding
+/// (`COLQWEN35_QUERY_PAD_TOKENS`). Prefer `compute_patch_heatmap_with_pad` for general
+/// multi-vector engines with different query padding counts.
 pub fn compute_patch_heatmap(
     entry: &MultiVectorEntry,
     query_tokens: &[f32],
     rot: &[f32],
+) -> Option<HeatmapData> {
+    compute_patch_heatmap_with_pad(entry, query_tokens, rot, COLQWEN35_QUERY_PAD_TOKENS)
+}
+
+/// Computes a normalized `[0, 1]` per-patch heatmap from active non-sink query tokens:
+/// - When `trailing_pad_tokens > 0` and `q_len > trailing_pad_tokens` (e.g. ColQwen3.5):
+///   - Multi-token queries (`n_real >= 2`): averages `tok 1..n_real`.
+///   - Single-token queries (`n_real == 1`, e.g. `"hammer"`): averages `tok 1..=3`
+///     (first 3 augmentation tokens immediately following the `tok 0` sink).
+/// - When `trailing_pad_tokens == 0` (e.g. `pplx-embed-v2-late` with leading `[Q] ` marker):
+///   - Averages all real tokens `1..q_len` (skipping `tok 0`).
+/// - Short synthetic queries (`q_len <= 1`): uses `0..q_len`.
+///
+/// Applies a 3x3 Gaussian blur on `(grid_h, grid_w)` before baseline-subtracted
+/// normalization (`p25 -> max`) to suppress stray single-patch spikes.
+pub fn compute_patch_heatmap_with_pad(
+    entry: &MultiVectorEntry,
+    query_tokens: &[f32],
+    rot: &[f32],
+    trailing_pad_tokens: usize,
 ) -> Option<HeatmapData> {
     if entry.n_tokens == 0 || query_tokens.is_empty() || entry.dim == 0 {
         return None;
@@ -402,8 +437,8 @@ pub fn compute_patch_heatmap(
         return None;
     }
     let q_len = query_tokens.len() / entry.dim;
-    let (start_q, end_q) = if q_len > COLQWEN35_QUERY_PAD_TOKENS {
-        let n_real = q_len - COLQWEN35_QUERY_PAD_TOKENS;
+    let (start_q, end_q) = if trailing_pad_tokens > 0 && q_len > trailing_pad_tokens {
+        let n_real = q_len - trailing_pad_tokens;
         if n_real >= 2 {
             (1, n_real)
         } else {
@@ -925,6 +960,96 @@ mod tests {
             .is_empty());
         let idx = store.load_multivector_index("colqwen3.5-4.5b-v3", "v1").unwrap();
         assert_eq!(idx.len(), 1);
+        assert_eq!(idx.dim, COLQWEN35_DIM);
         assert_eq!(idx.entries[0].packed_blob, blob);
+
+        // 128-d pplx-late entries coexist cleanly in the same table without interfering with 320-d.
+        let blob128 = vec![0xAAu8; 4 * (PPLX_LATE_DIM / 4)];
+        store
+            .upsert_multivector(
+                asset_id.0,
+                "pplx-embed-v2-late-0.6b-gguf",
+                "v1",
+                2,
+                2,
+                4,
+                PPLX_LATE_DIM,
+                &blob128,
+            )
+            .unwrap();
+        let idx128 = store
+            .load_multivector_index("pplx-embed-v2-late-0.6b-gguf", "v1")
+            .unwrap();
+        assert_eq!(idx128.len(), 1);
+        assert_eq!(idx128.dim, PPLX_LATE_DIM);
+        assert_eq!(idx128.entries[0].packed_blob, blob128);
+        let idx320 = store.load_multivector_index("colqwen3.5-4.5b-v3", "v1").unwrap();
+        assert_eq!(idx320.dim, COLQWEN35_DIM);
+        assert_eq!(idx320.entries[0].packed_blob, blob);
+    }
+
+    #[test]
+    fn dim128_maxsim_and_zero_pad_heatmap_work_for_short_and_long_queries() {
+        let dim = PPLX_LATE_DIM;
+        let rot = rotation_matrix_for_dim(dim).unwrap();
+        assert_eq!(rot.len(), dim * dim);
+        assert!(rotation_matrix_for_dim(256).is_err());
+
+        let make_vec = |seed: u64| -> Vec<f32> {
+            let mut s = seed;
+            let mut v = vec![0.0f32; dim];
+            for x in v.iter_mut() {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                *x = ((s >> 33) as f32 / (u32::MAX as f32)) * 2.0 - 1.0;
+            }
+            l2_normalize_in_place(&mut v);
+            v
+        };
+
+        let mut d_toks = Vec::new();
+        for i in 0..16 {
+            d_toks.extend(make_vec(1000 + i));
+        }
+        let target = make_vec(2000);
+        let marker = make_vec(2001);
+        d_toks[0..dim].copy_from_slice(&marker);
+        d_toks[13 * dim..14 * dim].copy_from_slice(&target);
+
+        let packed = pack_rot_2bit_lloyd(&d_toks, dim, rot);
+        let entry = MultiVectorEntry {
+            asset_id: 7,
+            grid_h: 4,
+            grid_w: 4,
+            n_tokens: 16,
+            dim,
+            packed_blob: packed,
+        };
+
+        // Long 14-token query (> COLQWEN35_QUERY_PAD_TOKENS=10) with trailing_pad_tokens=0:
+        // tok 0 is [Q] marker (matches patch 0), tokens 1..14 match patch 13.
+        let mut q_long = Vec::with_capacity(14 * dim);
+        q_long.extend_from_slice(&marker);
+        for _ in 1..14 {
+            q_long.extend_from_slice(&target);
+        }
+        let hm_long = compute_patch_heatmap_with_pad(&entry, &q_long, rot, 0).unwrap();
+        assert!(
+            hm_long.values[13] > hm_long.values[0] && (hm_long.values[13] - 1.0).abs() < 1e-4,
+            "patch 13 should peak on 14-tok zero-pad query (p13={}, p0={})",
+            hm_long.values[13],
+            hm_long.values[0]
+        );
+
+        // Short 2-token query ([Q] + 1 word) with trailing_pad_tokens=0: skips tok 0.
+        let mut q_short = Vec::with_capacity(2 * dim);
+        q_short.extend_from_slice(&marker);
+        q_short.extend_from_slice(&target);
+        let hm_short = compute_patch_heatmap_with_pad(&entry, &q_short, rot, 0).unwrap();
+        assert!(
+            hm_short.values[13] > hm_short.values[0] && (hm_short.values[13] - 1.0).abs() < 1e-4,
+            "patch 13 should peak on 2-tok zero-pad query (p13={}, p0={})",
+            hm_short.values[13],
+            hm_short.values[0]
+        );
     }
 }

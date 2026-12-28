@@ -149,7 +149,8 @@ class LumenState extends ChangeNotifier {
 
   bool isColQwenSearchHit(int assetId) {
     return (activeEngineIndex == kEngineColQwen35 ||
-            activeEngineIndex == kEngineColQwen35Gguf) &&
+            activeEngineIndex == kEngineColQwen35Gguf ||
+            activeEngineIndex == kEnginePplxEmbedV2LateGguf) &&
         searchQuery.isNotEmpty &&
         searchHits.any((h) => h.asset.id == assetId);
   }

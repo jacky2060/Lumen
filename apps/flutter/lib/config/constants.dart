@@ -11,8 +11,9 @@ const int kEngineSiglip2Naflex = 4;
 const int kEngineColQwen35 = 5;
 const int kEngineEmbeddingGemma2Gguf = 6;
 const int kEngineColQwen35Gguf = 7;
+const int kEnginePplxEmbedV2LateGguf = 8;
 
-// ColQwen3.5 GGUF --image-max-tokens selector options
+// Late-interaction GGUF --image-max-tokens selector options (ColQwen3.5 & pplx-embed-v2-late)
 const List<int> kColQwenTokenOptions = [256, 384, 512, 768, 1024];
 
 // Execution preference indices (matches crates/lumen-service/src/helpers.rs:ep_to_idx)

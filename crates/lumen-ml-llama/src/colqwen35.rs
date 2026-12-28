@@ -61,6 +61,10 @@ impl MultiVectorEmbeddingEngine for LlamaColQwen35Engine {
         &self.descriptor
     }
 
+    fn query_pad_tokens(&self) -> usize {
+        COLQWEN35_QUERY_PAD_TOKENS
+    }
+
     fn embed_image_tokens(&self, rgb: &RgbFrame) -> Result<MultiVectorImageOutput, MlError> {
         let out = self.engine.embed_image(IMG_PREFIX, IMG_SUFFIX, rgb)?;
         let dim = out.n_embd_out;
