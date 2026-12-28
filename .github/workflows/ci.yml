@@ -32,7 +32,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           REPO_LOWER=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
-          HASH=$(sha256sum containers/Containerfile.appimage | awk '{print substr($1,1,16)}')
+          HASH=$(sha256sum containers/Containerfile.appimage | cut -c1-12)
           TAGGED="ghcr.io/${REPO_LOWER}/appimage:${HASH}"
           LATEST="ghcr.io/${REPO_LOWER}/appimage:latest"
           echo "${GH_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin >/dev/null

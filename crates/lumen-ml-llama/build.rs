@@ -139,6 +139,13 @@ fn main() {
             llama_dir.display()
         )
     });
+    if !llama_dir.join("CMakeLists.txt").is_file() {
+        panic!(
+            "llama.cpp source directory at {} is missing CMakeLists.txt \
+             (initialize submodules with: git submodule update --init --recursive)",
+            llama_dir.display()
+        );
+    }
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
