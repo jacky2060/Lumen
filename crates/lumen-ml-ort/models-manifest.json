@@ -176,7 +176,7 @@
       "artifacts": [
         {
           "file_name": "ppocrv6-small-det-f16w.onnx",
-          "url": "https://raw.githubusercontent.com/IacobIonut01/ReFra/refs/heads/main/app/ml-models/catalog/hosted/ocr/ppocrv6-small-det-f16w.onnx",
+          "url": "https://raw.githubusercontent.com/IacobIonut01/ReFra/626ed5d634a3874090b8d27f76c4a8b5bcae729f/app/ml-models/catalog/hosted/ocr/ppocrv6-small-det-f16w.onnx",
           "sha256": "e19af65e52ec531df98beb0c2d1117f41a0ca8419d3ccdc93daab1943a3bbc38",
           "size_bytes": 4985137
         },
@@ -188,7 +188,7 @@
         },
         {
           "file_name": "ppocrv6-small-rec-f16w.onnx",
-          "url": "https://raw.githubusercontent.com/IacobIonut01/ReFra/refs/heads/main/app/ml-models/catalog/hosted/ocr/ppocrv6-small-rec-f16w.onnx",
+          "url": "https://raw.githubusercontent.com/IacobIonut01/ReFra/626ed5d634a3874090b8d27f76c4a8b5bcae729f/app/ml-models/catalog/hosted/ocr/ppocrv6-small-rec-f16w.onnx",
           "sha256": "7f3071930ccf7cec00603438ca8d0b0778ac3f44517273d97619c912ee9728fa",
           "size_bytes": 10637751
         },
@@ -228,6 +228,8 @@
       "category": "search",
       "revision_tag": "colqwen35-v1",
       "license": "Apache-2.0",
+      "is_desktop_heavy": true,
+      "unrolled_pad_len": 832,
       "description": "High-accuracy multilingual late-interaction image & text search with match heatmaps. Requires ~3.4 GB disk and a capable desktop GPU.",
       "artifacts": [
         {
@@ -328,6 +330,8 @@
       "category": "verifier",
       "revision_tag": "d1-2b-v1",
       "license": "LFM Open License v1.0",
+      "is_desktop_heavy": true,
+      "decoder_file": "decoder_q4.onnx",
       "description": "Stage-2 visual search verifier that streams out false positives one by one (~2.14 GB). LFM Open License v1.0 (royalty-free under $10M annual commercial revenue).",
       "artifacts": [
         {

@@ -159,6 +159,8 @@ pub struct LumenConfig {
     pub default_execution_provider: ExecutionPreference,
     pub model_ep_overrides: BTreeMap<String, ExecutionPreference>,
     #[serde(default)]
+    pub intra_op_threads: Option<usize>,
+    #[serde(default)]
     pub near_duplicate_threshold_override: Option<f32>,
     #[serde(default)]
     pub d1_verify_enabled: bool,
@@ -198,6 +200,7 @@ impl Default for LumenConfig {
                 ExecutionPreference::WebGpuThenCpu
             },
             model_ep_overrides: BTreeMap::new(),
+            intra_op_threads: None,
             near_duplicate_threshold_override: None,
             d1_verify_enabled: false,
             d1_threshold: default_d1_threshold(),

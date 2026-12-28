@@ -117,13 +117,27 @@ impl ColQwen35Engine {
                 "'{group}' is not installed. Download or import it in Settings."
             )));
         }
-        Self::load_from_dir(&models.group_dir(group), ep, need_vision)
+        let pad_len = models
+            .manifest()
+            .find_group(group)
+            .and_then(|g| g.unrolled_pad_len)
+            .unwrap_or(UNROLLED13_PAD_LEN);
+        Self::load_from_dir_with_pad(&models.group_dir(group), ep, need_vision, pad_len)
     }
 
     pub fn load_from_dir(
         dir: &Path,
         ep: ExecutionPreference,
         need_vision: bool,
+    ) -> Result<Self, MlError> {
+        Self::load_from_dir_with_pad(dir, ep, need_vision, UNROLLED13_PAD_LEN)
+    }
+
+    fn load_from_dir_with_pad(
+        dir: &Path,
+        ep: ExecutionPreference,
+        need_vision: bool,
+        unrolled_pad_len: usize,
     ) -> Result<Self, MlError> {
         let threads = encoder_thread_count();
         let tok_path = dir.join("tokenizer.json");
@@ -140,7 +154,7 @@ impl ColQwen35Engine {
         };
 
         let vision_path = if effective_ep == ExecutionPreference::CpuOnly && vision_q8.exists() {
-            vision_q8
+            vision_q8.clone()
         } else {
             vision_fp16
         };
@@ -148,14 +162,23 @@ impl ColQwen35Engine {
         let tokenizer = ColQwenTokenizer::from_file(&tok_path)?;
         let embed_table = QuantizedEmbedTable::open(dir)?;
 
-        let (vision, backbone, backbone_padded_len, active_ep) = if need_vision {
-            let (v, v_ep) = create_session(&vision_path, effective_ep, threads)?;
+        let (vision, vision_path, backbone, backbone_padded_len, active_ep) = if need_vision {
+            let (mut v, mut v_ep) = create_session(&vision_path, effective_ep, threads)?;
+            let mut chosen_vis_path = vision_path;
+            // If WebGPU fell back to CPU at runtime, prefer vision_encoder_q8.onnx when present.
+            if v_ep == "cpu" && chosen_vis_path != vision_q8 && vision_q8.exists() {
+                if let Ok((vq, vq_ep)) = create_session(&vision_q8, ExecutionPreference::CpuOnly, threads) {
+                    v = vq;
+                    v_ep = vq_ep;
+                    chosen_vis_path = vision_q8;
+                }
+            }
             let use_unrolled = effective_ep != ExecutionPreference::CpuOnly
                 && v_ep == "webgpu"
                 && backbone_unrolled_path.exists();
             let (bb, b_ep, pad_len) = if use_unrolled {
                 match create_session(&backbone_unrolled_path, effective_ep, threads) {
-                    Ok((s, s_ep)) if s_ep == "webgpu" => (s, s_ep, Some(UNROLLED13_PAD_LEN)),
+                    Ok((s, s_ep)) if s_ep == "webgpu" => (s, s_ep, Some(unrolled_pad_len)),
                     _ => {
                         let (s, s_ep) = create_session(&backbone_path, effective_ep, threads)?;
                         (s, s_ep, None)
@@ -170,10 +193,10 @@ impl ColQwen35Engine {
             } else {
                 b_ep
             };
-            (Some(v), bb, pad_len, active)
+            (Some(v), chosen_vis_path, bb, pad_len, active)
         } else {
             let (bb, b_ep) = create_session(&backbone_path, effective_ep, threads)?;
-            (None, bb, None, b_ep)
+            (None, vision_path, bb, None, b_ep)
         };
 
         Ok(Self {

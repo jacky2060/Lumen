@@ -222,6 +222,12 @@ pub struct ModelGroupSpec {
     pub revision_tag: String,
     pub license: String,
     pub description: String,
+    #[serde(default)]
+    pub is_desktop_heavy: bool,
+    #[serde(default)]
+    pub unrolled_pad_len: Option<usize>,
+    #[serde(default)]
+    pub decoder_file: Option<String>,
     pub artifacts: Vec<ModelArtifactSpec>,
 }
 

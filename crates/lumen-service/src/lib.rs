@@ -33,6 +33,11 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+pub const D1_THRESHOLD_MIN: f32 = 0.05;
+pub const D1_THRESHOLD_MAX: f32 = 0.95;
+pub const D1_MAX_CANDIDATES_MIN: u32 = 5;
+pub const D1_MAX_CANDIDATES_MAX: u32 = 200;
+
 #[derive(Clone, PartialEq, Eq)]
 struct NearDupesCacheKey {
     model_id: String,
@@ -140,7 +145,7 @@ impl LumenService {
         if let Ok(store) = LumenStore::open(&db_path) {
             let _ = ensure_builtin_categories(&store);
         }
-        let workers = 4;
+        let workers = lumen_ml_ort::lightweight_thread_count();
 
         // Self-weak pattern so thumb worker threads can emit LumenEvent::ThumbReady
         // and refresh album/category cover grids once requested covers finish.
@@ -417,6 +422,16 @@ impl LumenService {
 
     /// Lists timeline assets. filter: 0=All, 1=Favorites, 2=Photos, 3=Videos.
     pub fn list_timeline(&self, filter: i32, limit: usize) -> Result<Vec<AssetSummary>, String> {
+        self.list_timeline_paged(filter, limit, 0)
+    }
+
+    /// Lists a paginated slice of timeline assets. filter: 0=All, 1=Favorites, 2=Photos, 3=Videos.
+    pub fn list_timeline_paged(
+        &self,
+        filter: i32,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<AssetSummary>, String> {
         let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
         let (kind, fav_only) = match filter {
             1 => (None, true),
@@ -425,7 +440,7 @@ impl LumenService {
             _ => (None, false),
         };
         let (assets, _) = store
-            .list_assets_filtered(kind, fav_only, limit.max(1), 0)
+            .list_assets_filtered(kind, fav_only, limit.max(1), offset)
             .map_err(|e| e.to_string())?;
         Ok(assets.iter().map(|a| self.asset_to_summary(a)).collect())
     }
@@ -692,6 +707,7 @@ impl LumenService {
         let active_group = engine_group_id(cfg.active_search_engine);
         let search_model_missing = !mgr.is_group_ready(active_group);
         let d1_ready = mgr.is_group_ready("d1-2b-verifier");
+        let d1_active = cfg.d1_verify_enabled && d1_ready;
 
         let hits: Vec<SearchHitDto> =
             if cfg.active_search_engine == lumen_core::SearchEngineKind::ColQwen35
@@ -703,52 +719,39 @@ impl LumenService {
                     .load_multivector_index(&desc.id.0, &desc.revision_tag.0)
                     .map_err(|e| e.to_string())?;
                 let (_, q_tokens) = engine.embed_query_tokens(q_str).map_err(|e| e.to_string())?;
-                let sem_hits = mv_idx.score_maxsim(&q_tokens, 100, rotation_matrix_320());
-                // Also fold in OCR/metadata FTS5 matches via RRF-style union
-                let fts_hits = store
-                    .hybrid_search_rrf(q_str, None, None, f32::NEG_INFINITY, &filters, 100)
-                    .unwrap_or_default();
-                let mut seen = HashSet::new();
-                let mut out = Vec::new();
-                for sh in sem_hits {
-                    if let Some(asset) = store.get_asset(sh.asset_id).ok().flatten() {
-                        if filters.favorites_only && !asset.is_favorite {
-                            continue;
-                        }
-                        if let Some(k) = filters.kind {
-                            if asset.kind != k {
-                                continue;
-                            }
-                        }
-                        let has_ocr = store.has_ocr_text(asset.id).unwrap_or(false);
-                        if filters.has_text_only && !has_ocr {
-                            continue;
-                        }
-                        seen.insert(asset.id.0);
-                        out.push(SearchHitDto {
-                            asset: self.asset_to_summary(&asset),
-                            semantic_score: Some(sh.score),
-                            channels: "COL".into(),
-                        });
-                    }
-                }
-                for fh in fts_hits {
-                    if seen.insert(fh.asset.id.0) {
+                let min_sem_score = if d1_active {
+                    f32::NEG_INFINITY
+                } else {
+                    desc.default_threshold
+                };
+                let sem_hits: Vec<(AssetId, f32)> = mv_idx
+                    .score_maxsim(&q_tokens, mv_idx.len().max(400), rotation_matrix_320())
+                    .into_iter()
+                    .filter(|sh| sh.score >= min_sem_score)
+                    .map(|sh| (sh.asset_id, sh.score))
+                    .collect();
+                let raw = store
+                    .fuse_hybrid_rrf(q_str, sem_hits, &filters, 100)
+                    .map_err(|e| e.to_string())?;
+                raw.into_iter()
+                    .map(|h| {
                         let mut tags = Vec::new();
-                        if fh.ocr_match {
+                        if h.semantic_score.is_some() {
+                            tags.push("COL");
+                        }
+                        if h.ocr_match {
                             tags.push("OCR");
                         }
-                        if fh.metadata_match {
+                        if h.metadata_match {
                             tags.push("META");
                         }
-                        out.push(SearchHitDto {
-                            asset: self.asset_to_summary(&fh.asset),
-                            semantic_score: None,
+                        SearchHitDto {
+                            asset: self.asset_to_summary(&h.asset),
+                            semantic_score: h.semantic_score,
                             channels: tags.join(" "),
-                        });
-                    }
-                }
-                out
+                        }
+                    })
+                    .collect()
             } else {
                 let eng = open_embedding_engine(
                     &mgr,
@@ -758,6 +761,14 @@ impl LumenService {
                     false,
                 )
                 .ok();
+
+                let min_sem_score = if d1_active {
+                    f32::NEG_INFINITY
+                } else {
+                    eng.as_ref()
+                        .map(|e| e.descriptor().default_threshold)
+                        .unwrap_or(f32::NEG_INFINITY)
+                };
 
                 let (idx_opt, qv_opt) = if let Some(ref e) = eng {
                     let d = e.descriptor();
@@ -790,7 +801,7 @@ impl LumenService {
                         q_str,
                         idx_opt.as_ref(),
                         qv_opt.as_deref(),
-                        f32::NEG_INFINITY,
+                        min_sem_score,
                         &filters,
                         100,
                     )
@@ -829,8 +840,11 @@ impl LumenService {
 
         // Optional Stage-2 streaming verification via LiquidAI/d1-2B-ONNX.
         // Accepted hits stream in Stage-1 order (zero grid jumping, no re-sort).
-        if cfg.d1_verify_enabled && d1_ready && !hits.is_empty() {
-            let max_cand = cfg.d1_max_candidates.clamp(1, 200);
+        if d1_active && !hits.is_empty() {
+            let max_cand = cfg.d1_max_candidates.clamp(
+                D1_MAX_CANDIDATES_MIN as usize,
+                D1_MAX_CANDIDATES_MAX as usize,
+            );
             let candidates: Vec<SearchHitDto> = hits.iter().take(max_cand).cloned().collect();
             let total = candidates.len() as u32;
             let threshold = cfg.d1_threshold;
@@ -1095,7 +1109,7 @@ impl LumenService {
     pub fn list_merge_suggestions(&self) -> Result<Vec<PersonMergeSuggestionDto>, String> {
         let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
         let raw = store
-            .list_merge_suggestions(0.52, 80, 20)
+            .list_merge_suggestions(0.52, 250, 30)
             .map_err(|e| e.to_string())?;
         if raw.is_empty() {
             return Ok(Vec::new());
@@ -1532,25 +1546,47 @@ impl LumenService {
                     })
                     .collect();
 
-                // Lightweight perceptual dHash check on existing cached thumbnails to drop
-                // semantically similar but visually distinct photos (e.g. different rabbit shots).
-                let keeper_hash = compute_dhash_from_thumb(Path::new(&summarized[0].1.thumb_path));
+                // Perceptual dHash check on thumbnails (generating 256px thumbs on demand when
+                // missing) so near-duplicate results stay deterministic even without prior scrolling.
+                let resolve_dhash = |a: &Asset, s: &mut AssetSummary| -> Option<u64> {
+                    if let Some(h) = compute_dhash_from_thumb(Path::new(&s.thumb_path)) {
+                        return Some(h);
+                    }
+                    let job = ThumbJob {
+                        asset_id: a.id.0,
+                        path: a.path.clone(),
+                        sha256: a.sha256.clone(),
+                        size_bytes: a.size_bytes,
+                        mtime_ms: a.mtime_ms,
+                        kind: a.kind,
+                        orientation: a.orientation,
+                        max_edge: GRID_THUMB_EDGE,
+                    };
+                    let generated = thumbs::ensure_thumb_file(&self.thumb_root, &job)?;
+                    s.thumb_path = generated.to_string_lossy().into_owned();
+                    compute_dhash_from_thumb(&generated)
+                };
+
+                let mut summarized = summarized;
+                let keeper_hash = {
+                    let (a0, s0) = &mut summarized[0];
+                    resolve_dhash(a0, s0)
+                };
 
                 let filtered: Vec<(Asset, AssetSummary)> = if let Some(kh) = keeper_hash {
                     summarized
                         .into_iter()
                         .enumerate()
-                        .filter(|(i, (_, s))| {
-                            if *i == 0 {
-                                return true;
+                        .filter_map(|(i, (a, mut s))| {
+                            if i == 0 {
+                                return Some((a, s));
                             }
-                            match compute_dhash_from_thumb(Path::new(&s.thumb_path)) {
+                            let keep = match resolve_dhash(&a, &mut s) {
                                 Some(h) => (kh ^ h).count_ones() <= DHASH_MAX_HAMMING,
-                                // Keep candidate if thumbnail isn't cached yet.
                                 None => true,
-                            }
+                            };
+                            keep.then_some((a, s))
                         })
-                        .map(|(_, pair)| pair)
                         .collect()
                 } else {
                     summarized
@@ -1603,17 +1639,17 @@ impl LumenService {
             .groups
             .iter()
             .map(|g| {
-                let engine_index = match g.id.as_str() {
-                    "embeddinggemma-2" => 2,
-                    "clip-vit-b32" => 3,
-                    "siglip2-naflex-base-int8" => 4,
-                    "colqwen3.5-4.5b-v3" => 5,
-                    _ => -1,
-                };
-                let is_desktop_heavy = matches!(
-                    g.id.as_str(),
-                    "colqwen3.5-4.5b-v3" | "d1-2b-verifier"
-                );
+                let engine_index = [
+                    lumen_core::SearchEngineKind::EmbeddingGemma2,
+                    lumen_core::SearchEngineKind::ClipVitB32,
+                    lumen_core::SearchEngineKind::Siglip2NaflexBaseInt8,
+                    lumen_core::SearchEngineKind::ColQwen35,
+                ]
+                .into_iter()
+                .find(|k| engine_group_id(*k) == g.id.as_str())
+                .map(engine_to_idx)
+                .unwrap_or(-1);
+                let is_desktop_heavy = g.is_desktop_heavy;
                 let total_bytes: u64 = g.artifacts.iter().filter_map(|a| a.size_bytes).sum();
                 let size_label = if total_bytes > 0 {
                     format_bytes(total_bytes)
@@ -1827,6 +1863,11 @@ impl LumenService {
             while self.scan_running.load(Ordering::Acquire) && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(25));
             }
+            if self.scan_running.load(Ordering::Acquire) {
+                return Err(
+                    "Scan is still stopping; try removing the folder again in a moment".into(),
+                );
+            }
         }
 
         let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
@@ -1873,8 +1914,9 @@ impl LumenService {
     ) -> Result<(), String> {
         let mut cfg = self.config.lock();
         cfg.d1_verify_enabled = enabled;
-        cfg.d1_threshold = threshold.clamp(0.05, 0.95);
-        cfg.d1_max_candidates = max_candidates.clamp(5, 200) as usize;
+        cfg.d1_threshold = threshold.clamp(D1_THRESHOLD_MIN, D1_THRESHOLD_MAX);
+        cfg.d1_max_candidates = max_candidates
+            .clamp(D1_MAX_CANDIDATES_MIN, D1_MAX_CANDIDATES_MAX) as usize;
         cfg.save(&self.config_path).map_err(|e| e.to_string())?;
         drop(cfg);
         if !enabled {
@@ -1988,7 +2030,10 @@ fn load_rgb_for_d1(asset: &AssetSummary) -> Option<RgbFrame> {
         }
     }
     if asset.kind_is_video {
-        return None;
+        let img = lumen_media::extract_video_poster(Path::new(&asset.path), 512).ok()?;
+        let rgb = img.to_rgb8();
+        let (w, h) = rgb.dimensions();
+        return RgbFrame::new(w, h, rgb.into_raw()).ok();
     }
     let dec = decode_image(Path::new(&asset.path), asset.orientation).ok()?;
     let resized = dec.into_thumbnail(512);

@@ -18,6 +18,7 @@ pub use colqwen35::{
     smart_resize_qwen2vl, ColQwenImagePreprocessed, ColQwenTokenizer, COLQWEN35_EMBED_DIM,
     COLQWEN35_HIDDEN_SIZE, COLQWEN35_IMAGE_TOKEN_ID, COLQWEN35_MAX_PIXELS, COLQWEN35_MERGE_SIZE,
     COLQWEN35_MIN_PIXELS, COLQWEN35_NUM_GRID_PER_SIDE, COLQWEN35_PATCH_DIM, COLQWEN35_PATCH_SIZE,
+    COLQWEN35_QUERY_PAD_TOKENS,
 };
 pub use d1::{
     preprocess_d1_image, D1Calibration, D1ImagePreprocessed, D1PackedPrompt, D1Tokenizer,

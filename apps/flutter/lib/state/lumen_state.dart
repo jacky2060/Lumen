@@ -4,6 +4,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart' show
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../config/constants.dart';
 import '../services/platform_bridge.dart';
 import '../src/rust/api.dart' as rust;
 
@@ -51,9 +52,9 @@ class LumenState extends ChangeNotifier {
 
   // Config & Stats
   int themeMode = 0; // 0=System, 1=Dark, 2=Light, 3=AMOLED
-  int activeEngineIndex = 2; // 2=EG2, 3=CLIP, 4=SigLIP2 INT8, 5=ColQwen3.5
+  int activeEngineIndex = kEngineEmbeddingGemma2;
   int eg2MrlIndex = 0;
-  int epPrefIndex = 0;
+  int epPrefIndex = kEpAutoOrGpu;
   String activeFaceModel = 'face-balanced';
   bool d1VerifyEnabled = false;
   double d1Threshold = 0.30;
@@ -113,7 +114,8 @@ class LumenState extends ChangeNotifier {
   bool timelineGridMode = true;
   int timelineCompactCols = 4; // 2..6
   int? timelineDesktopCols; // null = auto M-equivalent until user zooms/steps
-  int timelineLimit = 500;
+  bool timelineHasMore = false;
+  bool timelineLoadingMore = false;
   List<rust.FrbAsset> timelineAssets = [];
   final Map<int, int> _timelineIndexById = {};
 
@@ -139,7 +141,7 @@ class LumenState extends ChangeNotifier {
   List<rust.FrbSearchHit> searchHits = [];
 
   bool isColQwenSearchHit(int assetId) {
-    return activeEngineIndex == 5 &&
+    return activeEngineIndex == kEngineColQwen35 &&
         searchQuery.isNotEmpty &&
         searchHits.any((h) => h.asset.id == assetId);
   }
@@ -694,37 +696,24 @@ class LumenState extends ChangeNotifier {
   Future<void> refreshTimeline({bool notify = true}) async {
     final gen = ++_timelineGen;
     final filter = timelineFilter;
-    // Fast initial paint (500 items), then seamlessly load the full library in background.
-    final initial = await rust.listTimeline(
+    final pageLimit = timelineAssets.length > kTimelinePageSize
+        ? timelineAssets.length
+        : kTimelinePageSize;
+    timelineLoadingMore = false;
+    final page = await rust.listTimeline(
       filter: filter,
-      limit: timelineLimit,
+      limit: pageLimit,
+      offset: 0,
     );
     if (gen != _timelineGen) return;
-    timelineAssets = initial;
+    timelineAssets = page;
+    timelineHasMore = page.length >= pageLimit;
     _timelineIndexById
       ..clear()
       ..addEntries(
-        List.generate(initial.length, (i) => MapEntry(initial[i].id, i)),
+        List.generate(page.length, (i) => MapEntry(page[i].id, i)),
       );
     if (notify) notifyListeners();
-
-    if (initial.length >= timelineLimit && timelineLimit < 100000) {
-      unawaited(() async {
-        final full = await rust.listTimeline(
-          filter: filter,
-          limit: 100000,
-        );
-        if (gen != _timelineGen) return;
-        timelineLimit = full.length > timelineLimit ? full.length : timelineLimit;
-        timelineAssets = full;
-        _timelineIndexById
-          ..clear()
-          ..addEntries(
-            List.generate(full.length, (i) => MapEntry(full[i].id, i)),
-          );
-        notifyListeners();
-      }());
-    }
   }
 
   void requestThumbsFor(List<rust.FrbAsset> assets) {
@@ -739,7 +728,7 @@ class LumenState extends ChangeNotifier {
             mtimeMs: a.mtimeMs,
             isVideo: a.isVideo,
             orientation: a.orientation,
-            maxEdge: 256,
+            maxEdge: kGridThumbEdge,
           ),
         )
         .toList();
@@ -1121,6 +1110,9 @@ class LumenState extends ChangeNotifier {
   Future<void> setTimelineFilter(int filter) async {
     clearSelection(notify: false);
     timelineFilter = filter;
+    timelineAssets = [];
+    _timelineIndexById.clear();
+    timelineHasMore = false;
     await refreshTimeline();
   }
 
@@ -1263,8 +1255,31 @@ class LumenState extends ChangeNotifier {
   }
 
   Future<void> loadMoreTimeline() async {
-    timelineLimit += 500;
-    await refreshTimeline();
+    if (timelineLoadingMore || !timelineHasMore) return;
+    final gen = _timelineGen;
+    final filter = timelineFilter;
+    final offset = timelineAssets.length;
+    timelineLoadingMore = true;
+    try {
+      final page = await rust.listTimeline(
+        filter: filter,
+        limit: kTimelinePageSize,
+        offset: offset,
+      );
+      if (gen != _timelineGen) return;
+      for (final asset in page) {
+        if (!_timelineIndexById.containsKey(asset.id)) {
+          _timelineIndexById[asset.id] = timelineAssets.length;
+          timelineAssets.add(asset);
+        }
+      }
+      timelineHasMore = page.length >= kTimelinePageSize;
+      notifyListeners();
+    } finally {
+      if (gen == _timelineGen) {
+        timelineLoadingMore = false;
+      }
+    }
   }
 
   // ---- Search ----

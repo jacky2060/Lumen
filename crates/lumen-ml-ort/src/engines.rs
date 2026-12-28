@@ -95,10 +95,17 @@ pub fn open_embedding_engine(
         )));
     }
     let ep = lumen_ml_api::resolve_ep(group_id, default_ep, overrides);
+    let has_override = overrides.contains_key(group_id);
     let threads = encoder_thread_count();
 
     match kind {
-        SearchEngineKind::ClipVitB32 => Ok(Box::new(ClipEngine::load(models, ep, threads, need_vision)?)),
+        SearchEngineKind::ClipVitB32 => Ok(Box::new(ClipEngine::load(
+            models,
+            ep,
+            has_override,
+            threads,
+            need_vision,
+        )?)),
         SearchEngineKind::EmbeddingGemma2 => {
             Ok(Box::new(EmbeddingGemma2Engine::load(models, ep, threads, need_vision)?))
         }
@@ -129,6 +136,7 @@ impl ClipEngine {
     pub fn load(
         models: &ModelManager,
         ep: ExecutionPreference,
+        explicit_override: bool,
         threads: usize,
         need_vision: bool,
     ) -> Result<Self, MlError> {
@@ -140,8 +148,8 @@ impl ClipEngine {
 
         let tokenizer = ClipTokenizer::from_files(&vocab_path, &merges_path)?;
         // Quantized INT8 CLIP runs ~1.7-1.9x faster on CPU at B=1 (confirmed on Intel Arc and RX 570)
-        // when default ep is WebGpuThenCpu.
-        let effective_ep = if ep == ExecutionPreference::WebGpuThenCpu {
+        // when default ep is WebGpuThenCpu, unless the user explicitly overrides this model.
+        let effective_ep = if !explicit_override && ep == ExecutionPreference::WebGpuThenCpu {
             ExecutionPreference::CpuOnly
         } else {
             ep

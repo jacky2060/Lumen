@@ -8,13 +8,18 @@ use lumen_core::{AssetKind, MediaMetadata, ScanPhase, ScanStatus};
 use lumen_indexer::{ensure_builtin_categories, SmartScanDag};
 use lumen_media::{decode_image, extract_video_frames};
 #[cfg(not(target_os = "android"))]
-use lumen_media::{MediaWatchEvent, MediaWatcher, ThumbnailCache};
-use lumen_ml_api::{FaceDetector, FaceEmbedder, MultiVectorEmbeddingEngine, OcrEngine, RgbFrame};
+use lumen_media::{MediaWatchEvent, MediaWatcher};
+use lumen_ml_api::{
+    FaceDetector, FaceEmbedder, MultiVectorEmbeddingEngine, OcrEngine, OcrLine, RgbFrame,
+};
 use lumen_ml_ort::{
     engine_descriptor, engine_group_id, open_embedding_engine, ColQwen35Engine, FaceTier,
     ModelManager, PpOcrEngine, SFaceEmbedder, YuNetFaceDetector,
 };
-use lumen_ml_preprocess::{align_face_arcface, YUNET_DEFAULT_SCORE_THRESHOLD};
+use lumen_ml_preprocess::{
+    align_face_arcface, plan_ocr_tiles, OcrTileKind, OCR_OVERVIEW_MAX_DIM,
+    YUNET_DEFAULT_SCORE_THRESHOLD,
+};
 use lumen_store::{pack_rot_2bit_lloyd, rotation_matrix_320, AssetUpsert, LumenStore};
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
@@ -136,12 +141,10 @@ pub fn start_scan_all(svc: Arc<LumenService>, is_startup: bool) {
                         let emb_pending = if emb_installed {
                             if cfg.active_search_engine == lumen_core::SearchEngineKind::ColQwen35 {
                                 store
-                                    .assets_needing_multivector(
+                                    .count_assets_needing_multivector(
                                         &emb_desc.id.0,
                                         &emb_desc.revision_tag.0,
-                                        100_000,
                                     )
-                                    .map(|v| v.len())
                                     .unwrap_or(0)
                             } else {
                                 store
@@ -567,10 +570,9 @@ fn run_colqwen_embed_phase(
     let engine = ColQwen35Engine::load_from_models(mgr, ep, true).map_err(|e| e.to_string())?;
     let desc = engine.descriptor().clone();
     let store = LumenStore::open(&svc.db_path).map_err(|e| e.to_string())?;
-    let pending = store
-        .assets_needing_multivector(&desc.id.0, &desc.revision_tag.0, 100_000)
+    let total = store
+        .count_assets_needing_multivector(&desc.id.0, &desc.revision_tag.0)
         .map_err(|e| e.to_string())?;
-    let total = pending.len();
     if total == 0 {
         return Ok((format!("All images already embedded ({})", desc.id.0), false));
     }
@@ -581,75 +583,88 @@ fn run_colqwen_embed_phase(
     let mut cancelled_early = false;
     let mut consecutive_failures = 0usize;
     let mut first_error: Option<String> = None;
+    let mut last_id = 0i64;
+    let mut seen_count = 0usize;
+    const BATCH_LIMIT: usize = 256;
 
-    for (i, (asset_id, path_str, _kind)) in pending.iter().enumerate() {
-        if cancel.load(Ordering::Relaxed) {
-            cancelled_early = true;
+    'outer: loop {
+        let batch = store
+            .assets_needing_multivector_after(&desc.id.0, &desc.revision_tag.0, last_id, BATCH_LIMIT)
+            .map_err(|e| e.to_string())?;
+        if batch.is_empty() {
             break;
         }
-        let path = Path::new(path_str);
-        let fname = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        emit_scan_progress(svc, true, "Indexing", i + 1, total, &fname);
+        for (asset_id, path_str, _kind) in &batch {
+            last_id = *asset_id;
+            seen_count += 1;
+            if cancel.load(Ordering::Relaxed) {
+                cancelled_early = true;
+                break 'outer;
+            }
+            let path = Path::new(path_str);
+            let fname = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            emit_scan_progress(svc, true, "Indexing", seen_count, total, &fname);
 
-        let orientation = store
-            .get_asset(lumen_core::AssetId(*asset_id))
-            .ok()
-            .flatten()
-            .and_then(|a| a.orientation);
+            let orientation = store
+                .get_asset(lumen_core::AssetId(*asset_id))
+                .ok()
+                .flatten()
+                .and_then(|a| a.orientation);
 
-        let res = decode_image(path, orientation)
-            .map_err(|e| e.to_string())
-            .and_then(|dec| {
-                let rgb = dec.image.to_rgb8();
-                let (w, h) = rgb.dimensions();
-                RgbFrame::new(w, h, rgb.into_raw())
-                    .map_err(|e| e.to_string())
-                    .and_then(|f| engine.embed_image_tokens(&f).map_err(|e| e.to_string()))
-            });
+            let res = decode_image(path, orientation)
+                .map_err(|e| e.to_string())
+                .and_then(|dec| {
+                    let rgb = dec.image.to_rgb8();
+                    let (w, h) = rgb.dimensions();
+                    RgbFrame::new(w, h, rgb.into_raw())
+                        .map_err(|e| e.to_string())
+                        .and_then(|f| engine.embed_image_tokens(&f).map_err(|e| e.to_string()))
+                });
 
-        let step_err = match res {
-            Ok(out) => {
-                let n_tokens = (out.grid_h * out.grid_w) as usize;
-                let packed = pack_rot_2bit_lloyd(&out.tokens, out.dim, rot);
-                match store.upsert_multivector(
-                    *asset_id,
-                    &desc.id.0,
-                    &desc.revision_tag.0,
-                    out.grid_h,
-                    out.grid_w,
-                    n_tokens,
-                    out.dim,
-                    &packed,
-                ) {
-                    Ok(()) => {
-                        indexed += 1;
-                        consecutive_failures = 0;
-                        None
+            let step_err = match res {
+                Ok(out) => {
+                    let n_tokens = (out.grid_h * out.grid_w) as usize;
+                    let packed = pack_rot_2bit_lloyd(&out.tokens, out.dim, rot);
+                    match store.upsert_multivector(
+                        *asset_id,
+                        &desc.id.0,
+                        &desc.revision_tag.0,
+                        out.grid_h,
+                        out.grid_w,
+                        n_tokens,
+                        out.dim,
+                        &packed,
+                    ) {
+                        Ok(()) => {
+                            indexed += 1;
+                            consecutive_failures = 0;
+                            None
+                        }
+                        Err(e) => Some(format!("DB write failed: {e}")),
                     }
-                    Err(e) => Some(format!("DB write failed: {e}")),
+                }
+                Err(e) => Some(e),
+            };
+
+            if let Some(err) = step_err {
+                tracing::warn!(path = %path.display(), error = %err, "colqwen embedding failed");
+                failed += 1;
+                consecutive_failures += 1;
+                if first_error.is_none() {
+                    first_error = Some(err.clone());
+                }
+                if should_abort_after_error(&err, consecutive_failures) {
+                    return Err(format!(
+                        "ColQwen3.5 indexing stopped on '{fname}' ({indexed} saved, {failed} failed): {err}"
+                    ));
                 }
             }
-            Err(e) => Some(e),
-        };
-
-        if let Some(err) = step_err {
-            tracing::warn!(path = %path.display(), error = %err, "colqwen embedding failed");
-            failed += 1;
-            consecutive_failures += 1;
-            if first_error.is_none() {
-                first_error = Some(err.clone());
+            if seen_count % 5 == 0 {
+                svc.emit_stats();
             }
-            if should_abort_after_error(&err, consecutive_failures) {
-                return Err(format!(
-                    "ColQwen3.5 indexing stopped on '{fname}' ({indexed} saved, {failed} failed): {err}"
-                ));
-            }
-        }
-        if (i + 1) % 5 == 0 {
-            svc.emit_stats();
         }
     }
 
@@ -984,10 +999,7 @@ fn run_ocr_phase(svc: &Arc<LumenService>, cancel: &Arc<AtomicBool>) -> Result<(S
         let step_res: Result<bool, String> = decode_image(&asset.path, asset.orientation)
             .map_err(|e| e.to_string())
             .and_then(|dec| {
-                let rgb = dec.image.to_rgb8();
-                let (w, h) = rgb.dimensions();
-                let frame = RgbFrame::new(w, h, rgb.into_raw()).map_err(|e| e.to_string())?;
-                let lines = engine.recognize_tile(&frame, &[]).map_err(|e| e.to_string())?;
+                let lines = recognize_image_with_tiles(&engine, &dec.image)?;
                 let plain_text = lines
                     .iter()
                     .map(|l| l.text.trim())
@@ -1044,6 +1056,208 @@ fn run_ocr_phase(svc: &Arc<LumenService>, cancel: &Arc<AtomicBool>) -> Result<(S
     Ok((msg, cancelled_early))
 }
 
+const OCR_MAX_FINE_TILES: usize = 4;
+
+fn image_to_rgb_frame(img: &image::DynamicImage) -> Result<RgbFrame, String> {
+    let rgb = img.to_rgb8();
+    let (w, h) = rgb.dimensions();
+    RgbFrame::new(w, h, rgb.into_raw()).map_err(|e| e.to_string())
+}
+
+fn remap_quad(
+    quad: [(f32, f32); 4],
+    left: u32,
+    top: u32,
+    tile_w: u32,
+    tile_h: u32,
+    src_w: u32,
+    src_h: u32,
+) -> [(f32, f32); 4] {
+    let sw = src_w.max(1) as f32;
+    let sh = src_h.max(1) as f32;
+    let ox = left as f32;
+    let oy = top as f32;
+    let tw = tile_w as f32;
+    let th = tile_h as f32;
+    quad.map(|(x, y)| (((ox + x * tw) / sw).clamp(0.0, 1.0), ((oy + y * th) / sh).clamp(0.0, 1.0)))
+}
+
+fn quad_bounds(quad: &[(f32, f32); 4]) -> (f32, f32, f32, f32) {
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for &(x, y) in quad {
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+    (min_x, min_y, max_x, max_y)
+}
+
+fn quad_iou(a: &[(f32, f32); 4], b: &[(f32, f32); 4]) -> f32 {
+    let (ax0, ay0, ax1, ay1) = quad_bounds(a);
+    let (bx0, by0, bx1, by1) = quad_bounds(b);
+    let ix0 = ax0.max(bx0);
+    let iy0 = ay0.max(by0);
+    let ix1 = ax1.min(bx1);
+    let iy1 = ay1.min(by1);
+    let iw = (ix1 - ix0).max(0.0);
+    let ih = (iy1 - iy0).max(0.0);
+    let inter = iw * ih;
+    if inter <= 0.0 {
+        return 0.0;
+    }
+    let area_a = (ax1 - ax0).max(0.0) * (ay1 - ay0).max(0.0);
+    let area_b = (bx1 - bx0).max(0.0) * (by1 - by0).max(0.0);
+    let union = area_a + area_b - inter;
+    if union <= 1e-9 {
+        0.0
+    } else {
+        inter / union
+    }
+}
+
+fn normalize_ocr_text(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+pub(crate) fn dedupe_ocr_lines(mut lines: Vec<OcrLine>) -> Vec<OcrLine> {
+    lines.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
+    let mut kept: Vec<(OcrLine, String)> = Vec::with_capacity(lines.len());
+    for line in lines {
+        let norm = normalize_ocr_text(&line.text);
+        if norm.is_empty() {
+            continue;
+        }
+        let is_dup = kept.iter().any(|(existing, ex_norm)| {
+            let iou = quad_iou(&line.quad, &existing.quad);
+            if iou >= 0.70 {
+                return true;
+            }
+            if iou >= 0.45 && (norm == *ex_norm || ex_norm.contains(&norm) || norm.contains(ex_norm))
+            {
+                return true;
+            }
+            false
+        });
+        if !is_dup {
+            kept.push((line, norm));
+        }
+    }
+    let mut out: Vec<OcrLine> = kept.into_iter().map(|(l, _)| l).collect();
+    out.sort_by(|a, b| {
+        let (_, ay0, _, _) = quad_bounds(&a.quad);
+        let (_, by0, _, _) = quad_bounds(&b.quad);
+        let (ax0, _, _, _) = quad_bounds(&a.quad);
+        let (bx0, _, _, _) = quad_bounds(&b.quad);
+        ay0.total_cmp(&by0).then_with(|| ax0.total_cmp(&bx0))
+    });
+    out
+}
+
+fn recognize_image_with_tiles(
+    engine: &PpOcrEngine,
+    image: &image::DynamicImage,
+) -> Result<Vec<OcrLine>, String> {
+    let src_w = image.width();
+    let src_h = image.height();
+    if src_w.max(src_h) <= OCR_OVERVIEW_MAX_DIM {
+        let frame = image_to_rgb_frame(image)?;
+        return engine.recognize_tile(&frame, &[]).map_err(|e| e.to_string());
+    }
+
+    let Some(plan) = plan_ocr_tiles(src_w, src_h, true, OCR_OVERVIEW_MAX_DIM) else {
+        let frame = image_to_rgb_frame(image)?;
+        return engine.recognize_tile(&frame, &[]).map_err(|e| e.to_string());
+    };
+
+    let Some(overview) = plan.tiles.iter().find(|t| t.kind == OcrTileKind::Overview) else {
+        let frame = image_to_rgb_frame(image)?;
+        return engine.recognize_tile(&frame, &[]).map_err(|e| e.to_string());
+    };
+    let ov_img = if src_w > overview.decode_width || src_h > overview.decode_height {
+        image.resize_exact(
+            overview.decode_width,
+            overview.decode_height,
+            image::imageops::FilterType::Triangle,
+        )
+    } else {
+        image.clone()
+    };
+    let ov_frame = image_to_rgb_frame(&ov_img)?;
+    let mut all_lines = engine.recognize_tile(&ov_frame, &[]).map_err(|e| e.to_string())?;
+    if all_lines.is_empty() {
+        return Ok(all_lines);
+    }
+
+    for tile in plan
+        .tiles
+        .iter()
+        .filter(|t| t.kind == OcrTileKind::Fine)
+        .take(OCR_MAX_FINE_TILES)
+    {
+        let r = tile.source;
+        let tw = r.width();
+        let th = r.height();
+        if tw == 0 || th == 0 {
+            continue;
+        }
+        let crop = image.crop_imm(r.left, r.top, tw, th);
+        let tile_img = if tw > tile.decode_width || th > tile.decode_height {
+            crop.resize_exact(
+                tile.decode_width,
+                tile.decode_height,
+                image::imageops::FilterType::Triangle,
+            )
+        } else {
+            crop
+        };
+        let frame = image_to_rgb_frame(&tile_img)?;
+        if let Ok(lines) = engine.recognize_tile(&frame, &[]) {
+            for mut line in lines {
+                line.quad = remap_quad(line.quad, r.left, r.top, tw, th, src_w, src_h);
+                for w in &mut line.words {
+                    w.quad = remap_quad(w.quad, r.left, r.top, tw, th, src_w, src_h);
+                }
+                all_lines.push(line);
+            }
+        }
+    }
+
+    Ok(dedupe_ocr_lines(all_lines))
+}
+
+#[cfg(test)]
+mod ocr_tile_tests {
+    use super::*;
+    use lumen_ml_api::ScriptPack;
+
+    #[test]
+    fn dedupe_ocr_lines_merges_overlapping_duplicates_and_keeps_distinct() {
+        let mk = |text: &str, x0: f32, y0: f32, x1: f32, y1: f32, conf: f32| OcrLine {
+            text: text.into(),
+            quad: [(x0, y0), (x1, y0), (x1, y1), (x0, y1)],
+            confidence: conf,
+            words: Vec::new(),
+            script: ScriptPack("latin".into()),
+        };
+        let lines = vec![
+            mk("Hello World", 0.10, 0.10, 0.50, 0.20, 0.80),
+            mk("hello  world", 0.11, 0.10, 0.51, 0.20, 0.95),
+            mk("Hello World", 0.60, 0.70, 0.90, 0.80, 0.85),
+        ];
+        let deduped = dedupe_ocr_lines(lines);
+        assert_eq!(deduped.len(), 2);
+        assert!((deduped[0].confidence - 0.95).abs() < 1e-6);
+        assert_eq!(deduped[1].text, "Hello World");
+    }
+}
+
 #[cfg(not(target_os = "android"))]
 pub fn restart_watcher(svc: Arc<LumenService>) {
     if let Some(prev) = svc.watcher_stop.lock().take() {
@@ -1070,9 +1284,6 @@ pub fn restart_watcher(svc: Arc<LumenService>) {
             }
         };
         let Ok(store) = LumenStore::open(&svc.db_path) else {
-            return;
-        };
-        let Ok(_tc) = ThumbnailCache::new(svc.cache_dir.join("thumbs"), 64) else {
             return;
         };
         let mut pending: Vec<MediaWatchEvent> = Vec::new();

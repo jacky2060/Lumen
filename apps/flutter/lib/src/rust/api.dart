@@ -43,7 +43,12 @@ Future<FrbLibraryStats> getLibraryStats() =>
 Future<List<FrbAsset>> listTimeline({
   required int filter,
   required int limit,
-}) => RustLib.instance.api.crateApiListTimeline(filter: filter, limit: limit);
+  int? offset,
+}) => RustLib.instance.api.crateApiListTimeline(
+  filter: filter,
+  limit: limit,
+  offset: offset,
+);
 
 Future<void> requestVisibleThumbs({required List<FrbThumbRequest> requests}) =>
     RustLib.instance.api.crateApiRequestVisibleThumbs(requests: requests);
@@ -280,6 +285,9 @@ Future<String> desktopShareFiles({required List<String> paths}) =>
 
 Future<void> desktopOpenExternal({required String path}) =>
     RustLib.instance.api.crateApiDesktopOpenExternal(path: path);
+
+Future<void> desktopOpenUrl({required String url}) =>
+    RustLib.instance.api.crateApiDesktopOpenUrl(url: url);
 
 Future<void> desktopTrashFile({required String path}) =>
     RustLib.instance.api.crateApiDesktopTrashFile(path: path);

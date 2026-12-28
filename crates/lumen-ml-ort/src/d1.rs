@@ -42,9 +42,14 @@ impl D1Verifier {
             )));
         }
         let dir = models.group_dir(group);
+        let decoder_name = models
+            .manifest()
+            .find_group(group)
+            .and_then(|g| g.decoder_file.as_deref())
+            .unwrap_or("decoder_q4.onnx");
         Self::load_from_paths(
             &dir.join("vision_encoder_fp16.onnx"),
-            &dir.join("decoder_q4.onnx"),
+            &dir.join(decoder_name),
             &dir.join("tokenizer.json"),
             Some(&dir.join("calibration.json")),
             ep,

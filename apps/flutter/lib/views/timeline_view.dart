@@ -280,8 +280,17 @@ class _TimelineViewState extends State<TimelineView> {
                                 onLongPressSelect: (a, _) => s.toggleAssetSelection(a.id),
                                 onTapAsset: s.openViewer,
                                 onRequestThumbs: s.requestThumbsFor,
+                                onNearEnd: s.loadMoreTimeline,
                               )
-                            : ListView.separated(
+                            : NotificationListener<ScrollNotification>(
+                                onNotification: (n) {
+                                  if (n.metrics.maxScrollExtent > 0 &&
+                                      n.metrics.extentAfter < 800) {
+                                    s.loadMoreTimeline();
+                                  }
+                                  return false;
+                                },
+                                child: ListView.separated(
                                 key: const PageStorageKey('timeline_list'),
                                 padding: EdgeInsets.only(bottom: widget.bottomClearance),
                                 itemCount: s.timelineAssets.length,
@@ -368,6 +377,7 @@ class _TimelineViewState extends State<TimelineView> {
                                   );
                                 },
                               ),
+                            ),
                   ),
                 ],
               ),

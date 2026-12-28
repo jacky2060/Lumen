@@ -10,9 +10,34 @@ pub const MUTUAL_K: usize = 5;
 /// Members below this similarity to their component centroid get ejected.
 pub const COHESION_MIN: f32 = 0.50;
 /// Minimum normalized-box-area * confidence for a face to enter clustering.
-pub const MIN_FACE_QUALITY: f32 = 0.004;
+/// Tuned so ~60x60 faces in 1080p group shots are retained instead of dropped.
+pub const MIN_FACE_QUALITY: f32 = 0.0015;
 /// IoU at which a stored assertion/suppression box matches a live face box.
 pub const LINK_MATCH_IOU: f32 = 0.50;
+
+/// Tunable clustering thresholds (defaults match module-level constants).
+#[derive(Debug, Clone, Copy)]
+pub struct FaceClusterConfig {
+    pub link_threshold: f32,
+    pub strong_link_threshold: f32,
+    pub mutual_k: usize,
+    pub cohesion_min: f32,
+    pub min_face_quality: f32,
+    pub link_match_iou: f32,
+}
+
+impl Default for FaceClusterConfig {
+    fn default() -> Self {
+        Self {
+            link_threshold: LINK_THRESHOLD,
+            strong_link_threshold: STRONG_LINK_THRESHOLD,
+            mutual_k: MUTUAL_K,
+            cohesion_min: COHESION_MIN,
+            min_face_quality: MIN_FACE_QUALITY,
+            link_match_iou: LINK_MATCH_IOU,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct FaceInput {

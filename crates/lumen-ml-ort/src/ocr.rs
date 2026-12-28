@@ -21,6 +21,9 @@ pub struct PpOcrEngine {
 }
 
 const OCR_ORI_MAX_BATCH: usize = 32;
+#[cfg(target_os = "android")]
+const OCR_REC_MAX_BATCH: usize = 8;
+#[cfg(not(target_os = "android"))]
 const OCR_REC_MAX_BATCH: usize = 16;
 
 impl PpOcrEngine {
@@ -317,20 +320,63 @@ fn rotate_180(rgb: &RgbFrame) -> RgbFrame {
     }
 }
 
+fn char_visual_weight(ch: char) -> f32 {
+    let cp = ch as u32;
+    // Combining diacritical marks contribute zero advance width.
+    if matches!(cp, 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F) {
+        return 0.0;
+    }
+    if is_cjk_or_fullwidth(ch) {
+        return 1.9;
+    }
+    if matches!(ch, 'i' | 'l' | 'I' | 'j' | 't' | 'f' | 'r' | '.' | ',' | ':' | ';' | '!' | '|' | '\'' | '`' | '1' | ' ') {
+        return 0.5;
+    }
+    if matches!(ch, 'm' | 'w' | 'M' | 'W' | '%' | '@' | '&') {
+        return 1.35;
+    }
+    1.0
+}
+
+fn is_cjk_or_fullwidth(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3000..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFF00..=0xFF60
+    )
+}
+
+fn is_no_space_script(ch: char) -> bool {
+    is_cjk_or_fullwidth(ch) || matches!(ch as u32, 0x0E00..=0x0EFF | 0x1780..=0x17FF)
+}
+
 fn split_words_proportional(text: &str, l: f32, t: f32, r: f32, b: f32, conf: f32) -> Vec<OcrWord> {
-    let total_chars = text.chars().count().max(1) as f32;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    // Space-less scripts (CJK, Thai, Lao, Khmer) cannot be split accurately on whitespace.
+    if !trimmed.chars().any(char::is_whitespace) && trimmed.chars().any(is_no_space_script) {
+        return vec![OcrWord {
+            text: trimmed.to_string(),
+            quad: [(l, t), (r, t), (r, b), (l, b)],
+            confidence: conf,
+        }];
+    }
+
+    let total_w: f32 = text.chars().map(char_visual_weight).sum::<f32>().max(1e-3);
     let width = r - l;
     let mut words = Vec::new();
     let mut in_word = false;
     let mut word_start_byte = 0usize;
-    let mut word_start_char = 0usize;
-    let mut char_idx = 0usize;
+    let mut word_start_w = 0.0f32;
+    let mut cur_w = 0.0f32;
 
     for (byte_idx, ch) in text.char_indices() {
+        let cw = char_visual_weight(ch);
         if ch.is_whitespace() {
             if in_word {
-                let wl = l + width * (word_start_char as f32 / total_chars);
-                let wr = l + width * (char_idx as f32 / total_chars);
+                let wl = l + width * (word_start_w / total_w);
+                let wr = l + width * (cur_w / total_w);
                 words.push(OcrWord {
                     text: text[word_start_byte..byte_idx].to_string(),
                     quad: [(wl, t), (wr, t), (wr, b), (wl, b)],
@@ -340,15 +386,15 @@ fn split_words_proportional(text: &str, l: f32, t: f32, r: f32, b: f32, conf: f3
             }
         } else if !in_word {
             word_start_byte = byte_idx;
-            word_start_char = char_idx;
+            word_start_w = cur_w;
             in_word = true;
         }
-        char_idx += 1;
+        cur_w += cw;
     }
 
     if in_word {
-        let wl = l + width * (word_start_char as f32 / total_chars);
-        let wr = l + width * (char_idx as f32 / total_chars);
+        let wl = l + width * (word_start_w / total_w);
+        let wr = l + width * (cur_w / total_w);
         words.push(OcrWord {
             text: text[word_start_byte..].to_string(),
             quad: [(wl, t), (wr, t), (wr, b), (wl, b)],
@@ -414,6 +460,21 @@ mod tests {
         }
         assert!(split_words_proportional("", 0.0, 0.0, 10.0, 10.0, 1.0).is_empty());
         assert!(split_words_proportional("   \t  ", 0.0, 0.0, 10.0, 10.0, 1.0).is_empty());
+        // Narrow vs wide proportional weighting: "iii" is narrower than "WWW".
+        let pw = split_words_proportional("iii WWW", 0.0, 0.0, 100.0, 10.0, 1.0);
+        assert_eq!(pw.len(), 2);
+        let w_narrow = pw[0].quad[1].0 - pw[0].quad[0].0;
+        let w_wide = pw[1].quad[1].0 - pw[1].quad[0].0;
+        assert!(w_wide > w_narrow * 2.0);
+        // Combining marks stay attached and add zero width.
+        let comb = split_words_proportional("e\u{0301} ok", 0.0, 0.0, 100.0, 10.0, 1.0);
+        assert_eq!(comb.len(), 2);
+        assert_eq!(comb[0].text, "e\u{0301}");
+        // Space-less CJK stays as one line-spanning word.
+        let cjk = split_words_proportional("日本語テスト", 5.0, 0.0, 105.0, 10.0, 1.0);
+        assert_eq!(cjk.len(), 1);
+        assert_eq!(cjk[0].quad[0].0, 5.0);
+        assert_eq!(cjk[0].quad[1].0, 105.0);
     }
 
     #[test]

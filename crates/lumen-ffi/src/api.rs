@@ -653,9 +653,9 @@ pub fn get_library_stats() -> Result<FrbLibraryStats, String> {
     Ok(svc()?.library_stats()?.into())
 }
 
-pub fn list_timeline(filter: i32, limit: u32) -> Result<Vec<FrbAsset>, String> {
+pub fn list_timeline(filter: i32, limit: u32, offset: Option<u32>) -> Result<Vec<FrbAsset>, String> {
     Ok(svc()?
-        .list_timeline(filter, limit as usize)?
+        .list_timeline_paged(filter, limit as usize, offset.unwrap_or(0) as usize)?
         .into_iter()
         .map(Into::into)
         .collect())
@@ -995,6 +995,18 @@ pub fn desktop_open_external(path: String) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
         let _ = path;
+        Err("Use Android intent".into())
+    }
+}
+
+pub fn desktop_open_url(url: String) -> Result<(), String> {
+    #[cfg(not(target_os = "android"))]
+    {
+        crate::desktop_platform::open_url(&url)
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = url;
         Err("Use Android intent".into())
     }
 }

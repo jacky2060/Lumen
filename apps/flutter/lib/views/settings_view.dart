@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../config/constants.dart';
 import '../src/rust/api.dart' as rust;
 import '../state/lumen_state.dart';
 
@@ -315,7 +316,7 @@ class _SettingsViewState extends State<SettingsView> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (s.activeEngineIndex == 2) ...[
+                if (s.activeEngineIndex == kEngineEmbeddingGemma2) ...[
                   Wrap(
                     spacing: 8,
                     runSpacing: 6,
@@ -340,8 +341,15 @@ class _SettingsViewState extends State<SettingsView> {
                   children: [
                     const Text('Processor:', style: TextStyle(fontSize: 12)),
                     for (final (idx, lbl) in s.isAndroid
-                        ? [(0, 'Auto'), (1, 'CPU Only'), (2, 'WebGPU (Experimental)')]
-                        : [(0, 'Auto / GPU'), (1, 'CPU Only')])
+                        ? [
+                            (kEpAutoOrGpu, 'Auto'),
+                            (kEpCpuOnly, 'CPU Only'),
+                            (kEpAndroidWebGpu, 'WebGPU (Experimental)'),
+                          ]
+                        : [
+                            (kEpAutoOrGpu, 'Auto / GPU'),
+                            (kEpCpuOnly, 'CPU Only'),
+                          ])
                       ChoiceChip(
                         label: Text(lbl),
                         visualDensity: VisualDensity.compact,
@@ -388,10 +396,10 @@ class _SettingsViewState extends State<SettingsView> {
                       const Text('Strictness:', style: TextStyle(fontSize: 12)),
                       Expanded(
                         child: Slider(
-                          value: s.d1Threshold.clamp(0.10, 0.70),
-                          min: 0.10,
-                          max: 0.70,
-                          divisions: 12,
+                          value: s.d1Threshold.clamp(kD1ThresholdMin, kD1ThresholdMax),
+                          min: kD1ThresholdMin,
+                          max: kD1ThresholdMax,
+                          divisions: kD1ThresholdDivisions,
                           label: s.d1Threshold.toStringAsFixed(2),
                           onChanged: s.d1ModelInstalled
                               ? (v) => s.setD1Config(
@@ -530,9 +538,8 @@ class _SettingsViewState extends State<SettingsView> {
                 subtitle: const Text('github.com/jacky2060/Lumen'),
                 trailing: const Icon(Icons.open_in_new_rounded, size: 18),
                 onTap: () async {
-                  const url = 'https://github.com/jacky2060/Lumen';
                   try {
-                    await s.platform.openUrl(url);
+                    await s.platform.openUrl(kRepoUrl);
                   } catch (e) {
                     s.showError('Could not open link: $e');
                   }

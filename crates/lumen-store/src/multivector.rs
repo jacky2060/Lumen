@@ -377,10 +377,9 @@ impl MultiVectorIndex {
 }
 
 /// Number of trailing `<|endoftext|>` padding tokens appended to ColQwen3.5 queries.
-/// Keeping them helps MaxSim retrieval quality, while selecting non-sink active tokens
-/// for heatmaps avoids the `tok 0` attention sink (Qwen3.5 has no BOS token, so `tok 0`
-/// peaks on row 0 in ~92% of images).
-const COLQWEN_QUERY_PAD_TOKENS: usize = 10;
+/// Shared via `lumen_ml_preprocess::COLQWEN35_QUERY_PAD_TOKENS` so query encoding and
+/// heatmap sink-skipping stay aligned.
+use lumen_ml_preprocess::COLQWEN35_QUERY_PAD_TOKENS;
 
 /// Computes a normalized `[0, 1]` per-patch heatmap from active non-sink query tokens:
 /// - Multi-token queries (`n_real >= 2`): averages `tok 1..n_real`.
@@ -403,8 +402,8 @@ pub fn compute_patch_heatmap(
         return None;
     }
     let q_len = query_tokens.len() / entry.dim;
-    let (start_q, end_q) = if q_len > COLQWEN_QUERY_PAD_TOKENS {
-        let n_real = q_len - COLQWEN_QUERY_PAD_TOKENS;
+    let (start_q, end_q) = if q_len > COLQWEN35_QUERY_PAD_TOKENS {
+        let n_real = q_len - COLQWEN35_QUERY_PAD_TOKENS;
         if n_real >= 2 {
             (1, n_real)
         } else {
@@ -537,6 +536,79 @@ impl LumenStore {
                     revision_tag,
                     MULTIVECTOR_QUANT_FORMAT,
                     MULTIVECTOR_ROTATION_SEED as i64,
+                    limit as i64
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| LumenError::Database(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    /// Counts image assets still missing a multi-vector embedding for the given model.
+    pub fn count_assets_needing_multivector(
+        &self,
+        model_id: &str,
+        revision_tag: &str,
+    ) -> Result<usize> {
+        let count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM assets a
+                 LEFT JOIN multivector_embeddings m
+                   ON m.asset_id = a.id
+                  AND m.model_id = ?1
+                  AND m.revision_tag = ?2
+                  AND m.quant_format = ?3
+                  AND m.rotation_seed = ?4
+                 WHERE a.is_corrupt = 0 AND a.kind = 'image' AND m.asset_id IS NULL",
+                params![
+                    model_id,
+                    revision_tag,
+                    MULTIVECTOR_QUANT_FORMAT,
+                    MULTIVECTOR_ROTATION_SEED as i64
+                ],
+                |r| r.get(0),
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        Ok(count.max(0) as usize)
+    }
+
+    /// Cursor-paginated batch of image assets needing a multi-vector embedding (`a.id > after_id`).
+    pub fn assets_needing_multivector_after(
+        &self,
+        model_id: &str,
+        revision_tag: &str,
+        after_id: i64,
+        limit: usize,
+    ) -> Result<Vec<(i64, String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT a.id, a.path, a.kind FROM assets a
+                 LEFT JOIN multivector_embeddings m
+                   ON m.asset_id = a.id
+                  AND m.model_id = ?1
+                  AND m.revision_tag = ?2
+                  AND m.quant_format = ?3
+                  AND m.rotation_seed = ?4
+                 WHERE a.is_corrupt = 0 AND a.kind = 'image' AND m.asset_id IS NULL
+                   AND a.id > ?5
+                 ORDER BY a.id ASC
+                 LIMIT ?6",
+            )
+            .map_err(|e| LumenError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map(
+                params![
+                    model_id,
+                    revision_tag,
+                    MULTIVECTOR_QUANT_FORMAT,
+                    MULTIVECTOR_ROTATION_SEED as i64,
+                    after_id,
                     limit as i64
                 ],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),

@@ -213,25 +213,11 @@ fn f32_to_u8(v: f32) -> u8 {
 }
 
 fn decode_heic_fallback(path: &Path) -> Result<DynamicImage> {
-    #[cfg(feature = "heif")]
-    {
-        return decode_via_ffmpeg_image(path);
-    }
-    #[cfg(not(feature = "heif"))]
-    {
-        decode_via_ffmpeg_image(path)
-    }
+    decode_via_ffmpeg_image(path)
 }
 
 fn decode_raw_fallback(path: &Path) -> Result<DynamicImage> {
-    #[cfg(feature = "raw")]
-    {
-        return decode_via_ffmpeg_image(path);
-    }
-    #[cfg(not(feature = "raw"))]
-    {
-        decode_via_ffmpeg_image(path)
-    }
+    decode_via_ffmpeg_image(path)
 }
 
 /// Decodes an exotic still image via registered platform hooks (Android `ImageDecoder`)
@@ -240,15 +226,15 @@ fn decode_via_ffmpeg_image(path: &Path) -> Result<DynamicImage> {
     if let Some(res) = crate::hooks::media_hooks().and_then(|h| h.decode_image_fallback(path)) {
         return res;
     }
-    let output = std::process::Command::new("ffmpeg")
-        .args(["-v", "error", "-protocol_whitelist", "file,pipe", "-i"])
+    let mut cmd = std::process::Command::new("ffmpeg");
+    cmd.args(["-v", "error", "-protocol_whitelist", "file,pipe", "-i"])
         .arg(path)
-        .args(["-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"])
-        .output()
-        .map_err(|e| LumenError::ExternalTool {
-            tool: "ffmpeg",
-            message: format!("failed to spawn ffmpeg for {}: {e}", path.display()),
-        })?;
+        .args(["-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"]);
+    let output = crate::video::run_command_with_timeout(
+        &mut cmd,
+        "ffmpeg",
+        crate::video::IMAGE_DECODE_TIMEOUT,
+    )?;
 
     if !output.status.success() || output.stdout.is_empty() {
         return Err(LumenError::MediaDecode {

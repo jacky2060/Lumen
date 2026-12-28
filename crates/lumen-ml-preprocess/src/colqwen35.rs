@@ -13,6 +13,7 @@ pub const COLQWEN35_IMAGE_TOKEN_ID: i64 = 248_056;
 pub const COLQWEN35_PATCH_DIM: usize = 3 * COLQWEN35_TEMPORAL_PATCH_SIZE * COLQWEN35_PATCH_SIZE * COLQWEN35_PATCH_SIZE; // 1536
 pub const COLQWEN35_EMBED_DIM: usize = 320;
 pub const COLQWEN35_HIDDEN_SIZE: usize = 2560;
+pub const COLQWEN35_QUERY_PAD_TOKENS: usize = 10;
 
 /// Exact Qwen2VL `smart_resize` matching `transformers`.
 pub fn smart_resize_qwen2vl(
@@ -303,11 +304,11 @@ impl ColQwenTokenizer {
         &self.suffix_ids
     }
 
-    /// Renders `query + "<|endoftext|>" * 10` per `sentence_transformers.jinja`.
+    /// Renders `query + "<|endoftext|>" * COLQWEN35_QUERY_PAD_TOKENS` per `sentence_transformers.jinja`.
     pub fn encode_query(&self, query: &str) -> Result<Vec<i64>, MlError> {
-        let mut rendered = String::with_capacity(query.len() + 140);
+        let mut rendered = String::with_capacity(query.len() + 14 * COLQWEN35_QUERY_PAD_TOKENS);
         rendered.push_str(query);
-        for _ in 0..10 {
+        for _ in 0..COLQWEN35_QUERY_PAD_TOKENS {
             rendered.push_str("<|endoftext|>");
         }
         let batch = self

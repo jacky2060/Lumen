@@ -264,14 +264,10 @@ pub fn is_fatal_inference_error(err: &str) -> bool {
         "engine reset",
         "gpu reset",
         "out of memory",
-        "failed to map",
-        "command buffer",
         "invalid session",
         "ort session",
-        "webgpu",
-        "wgpu",
-        "dawn",
-        "hung",
+        "command buffer failed",
+        "failed to map buffer",
         "timed out",
         "timedout",
     ];
@@ -453,5 +449,19 @@ mod tests {
         let h_inv = compute_dhash_from_image(&make(true, 256, 256));
         assert!((h_orig ^ h_small).count_ones() <= DHASH_MAX_HAMMING);
         assert!((h_orig ^ h_inv).count_ones() > DHASH_MAX_HAMMING);
+    }
+
+    #[test]
+    fn fatal_inference_error_ignores_transient_backend_mentions() {
+        assert!(!is_fatal_inference_error(
+            "WebGPU unsupported op on single image, retrying on CPU"
+        ));
+        assert!(!is_fatal_inference_error("corrupt jpeg header in dawn_photo.jpg"));
+        assert!(!is_fatal_inference_error("wgpu buffer too small for thumbnail"));
+        assert!(!is_fatal_inference_error("image hung off edge? no, decode error"));
+        assert!(is_fatal_inference_error("vk_error_device_lost during dispatch"));
+        assert!(is_fatal_inference_error("ORT session invalidated"));
+        assert!(is_fatal_inference_error("CUDA out of memory"));
+        assert!(is_fatal_inference_error("inference timed out after 30s"));
     }
 }

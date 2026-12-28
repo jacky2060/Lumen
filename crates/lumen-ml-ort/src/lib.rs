@@ -17,4 +17,6 @@ pub use face::{FaceTier, SFaceEmbedder, YuNetFaceDetector};
 pub use model_manager::{default_manifest, sha256_file, ModelManager};
 pub use ocr::PpOcrEngine;
 pub use sam::MobileSamCutoutEngine;
-pub use session::{create_session, encoder_thread_count};
+pub use session::{
+    create_session, encoder_thread_count, lightweight_thread_count, resolve_intra_threads,
+};

@@ -193,17 +193,18 @@ fn builtin_calibration(kind: SearchEngineKind, cat: &StoredCategory) -> Option<B
         return None;
     }
     match (kind, cat.id.as_str(), cat.name.as_str()) {
+        // Per-engine thresholds calibrated via bank-subtracted sweep on dist/wikimedia-demo.
         // Nature
         (SearchEngineKind::ClipVitB32, "cat-nature", _)
         | (SearchEngineKind::ClipVitB32, _, "Nature") => Some(BuiltinCalibration {
             bank_key: Some("Nature"),
-            base_threshold: 0.010_687_383,
+            base_threshold: 0.0107,
             confusers: &["Food", "Art"],
         }),
         (SearchEngineKind::EmbeddingGemma2, "cat-nature", _)
         | (SearchEngineKind::EmbeddingGemma2, _, "Nature") => Some(BuiltinCalibration {
             bank_key: Some("Nature"),
-            base_threshold: 0.018_439_656,
+            base_threshold: 0.0184,
             confusers: &["Animals", "Food"],
         }),
         (SearchEngineKind::Siglip2NaflexBaseInt8, "cat-nature", _)
@@ -217,13 +218,13 @@ fn builtin_calibration(kind: SearchEngineKind, cat: &StoredCategory) -> Option<B
         (SearchEngineKind::ClipVitB32, "cat-animals", _)
         | (SearchEngineKind::ClipVitB32, _, "Animals") => Some(BuiltinCalibration {
             bank_key: Some("Animals"),
-            base_threshold: 0.005_364_747,
+            base_threshold: 0.0054,
             confusers: &["Food", "Nature"],
         }),
         (SearchEngineKind::EmbeddingGemma2, "cat-animals", _)
         | (SearchEngineKind::EmbeddingGemma2, _, "Animals") => Some(BuiltinCalibration {
             bank_key: Some("Animals"),
-            base_threshold: 0.018_551_25,
+            base_threshold: 0.0186,
             confusers: &["Food", "Nature"],
         }),
         (SearchEngineKind::Siglip2NaflexBaseInt8, "cat-animals", _)
@@ -237,13 +238,13 @@ fn builtin_calibration(kind: SearchEngineKind, cat: &StoredCategory) -> Option<B
         (SearchEngineKind::ClipVitB32, "cat-food", _)
         | (SearchEngineKind::ClipVitB32, _, "Food") => Some(BuiltinCalibration {
             bank_key: Some("Food"),
-            base_threshold: 0.034_604_47,
+            base_threshold: 0.0346,
             confusers: &["Animals", "Architecture"],
         }),
         (SearchEngineKind::EmbeddingGemma2, "cat-food", _)
         | (SearchEngineKind::EmbeddingGemma2, _, "Food") => Some(BuiltinCalibration {
             bank_key: Some("Food"),
-            base_threshold: 0.020_704_845,
+            base_threshold: 0.0207,
             confusers: &["Documents", "Architecture"],
         }),
         (SearchEngineKind::Siglip2NaflexBaseInt8, "cat-food", _)
@@ -257,13 +258,13 @@ fn builtin_calibration(kind: SearchEngineKind, cat: &StoredCategory) -> Option<B
         (SearchEngineKind::ClipVitB32, "cat-documents", _)
         | (SearchEngineKind::ClipVitB32, _, "Documents") => Some(BuiltinCalibration {
             bank_key: Some("Documents"),
-            base_threshold: 0.040_829_57,
+            base_threshold: 0.0408,
             confusers: &["Art", "People"],
         }),
         (SearchEngineKind::EmbeddingGemma2, "cat-documents", _)
         | (SearchEngineKind::EmbeddingGemma2, _, "Documents") => Some(BuiltinCalibration {
             bank_key: Some("Documents"),
-            base_threshold: 0.042_351_946,
+            base_threshold: 0.0424,
             confusers: &["Art", "People"],
         }),
         (SearchEngineKind::Siglip2NaflexBaseInt8, "cat-documents", _)
@@ -277,13 +278,13 @@ fn builtin_calibration(kind: SearchEngineKind, cat: &StoredCategory) -> Option<B
         (SearchEngineKind::ClipVitB32, "cat-vehicles", _)
         | (SearchEngineKind::ClipVitB32, _, "Vehicles") => Some(BuiltinCalibration {
             bank_key: Some("Vehicles"),
-            base_threshold: 0.017_466_27,
+            base_threshold: 0.0175,
             confusers: &["Animals", "Architecture"],
         }),
         (SearchEngineKind::EmbeddingGemma2, "cat-vehicles", _)
         | (SearchEngineKind::EmbeddingGemma2, _, "Vehicles") => Some(BuiltinCalibration {
             bank_key: Some("Vehicles"),
-            base_threshold: 0.010_219_819,
+            base_threshold: 0.0102,
             confusers: &["Architecture", "Art"],
         }),
         (SearchEngineKind::Siglip2NaflexBaseInt8, "cat-vehicles", _)
@@ -297,13 +298,13 @@ fn builtin_calibration(kind: SearchEngineKind, cat: &StoredCategory) -> Option<B
         (SearchEngineKind::ClipVitB32, "cat-night", _)
         | (SearchEngineKind::ClipVitB32, _, "Night") => Some(BuiltinCalibration {
             bank_key: Some("Night"),
-            base_threshold: 0.047_079_45,
+            base_threshold: 0.0471,
             confusers: &["Animals", "Vehicles"],
         }),
         (SearchEngineKind::EmbeddingGemma2, "cat-night", _)
         | (SearchEngineKind::EmbeddingGemma2, _, "Night") => Some(BuiltinCalibration {
             bank_key: Some("Night"),
-            base_threshold: 0.042_684_186,
+            base_threshold: 0.0427,
             confusers: &["Vehicles", "Animals"],
         }),
         (SearchEngineKind::Siglip2NaflexBaseInt8, "cat-night", _)
@@ -317,13 +318,13 @@ fn builtin_calibration(kind: SearchEngineKind, cat: &StoredCategory) -> Option<B
         (SearchEngineKind::ClipVitB32, "cat-screenshots", _)
         | (SearchEngineKind::ClipVitB32, _, "Screenshots") => Some(BuiltinCalibration {
             bank_key: None,
-            base_threshold: 0.040_541_467,
+            base_threshold: 0.0405,
             confusers: &["Nature", "Animals", "Food"],
         }),
         (SearchEngineKind::EmbeddingGemma2, "cat-screenshots", _)
         | (SearchEngineKind::EmbeddingGemma2, _, "Screenshots") => Some(BuiltinCalibration {
             bank_key: None,
-            base_threshold: 0.048_195_645,
+            base_threshold: 0.0482,
             confusers: &["Nature", "Animals", "Food"],
         }),
         (SearchEngineKind::Siglip2NaflexBaseInt8, "cat-screenshots", _)
@@ -459,9 +460,14 @@ fn embed_ensemble(
     let terms = split_terms(search_terms);
     let mut vecs = Vec::with_capacity(terms.len() * CATEGORY_PROMPT_TEMPLATES.len());
     for term in terms {
-        for tmpl in CATEGORY_PROMPT_TEMPLATES {
-            let prompt = tmpl.replace("{}", term);
-            vecs.push(embed_fitted(engine, &prompt, target_dim)?);
+        if term.is_ascii() {
+            for tmpl in CATEGORY_PROMPT_TEMPLATES {
+                let prompt = tmpl.replace("{}", term);
+                vecs.push(embed_fitted(engine, &prompt, target_dim)?);
+            }
+        } else {
+            // Avoid wrapping non-English custom terms in English prompt templates.
+            vecs.push(embed_fitted(engine, term, target_dim)?);
         }
     }
     if vecs.is_empty() {

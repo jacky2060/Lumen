@@ -170,7 +170,9 @@ impl HandoverClient {
             .filter_map(|c| reqwest::Certificate::from_der(c.as_ref()).ok())
             .collect();
         let http = reqwest::blocking::Client::builder()
-            .user_agent("lumen-gallery/0.1")
+            .user_agent(concat!("lumen/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .timeout(std::time::Duration::from_secs(120))
             .tls_certs_only(roots)
             .build()
             .map_err(|e| MlError::Runtime(e.to_string()))?;

@@ -20,11 +20,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  resolve-container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      image: ${{ steps.resolve.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          REPO_LOWER=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          HASH=$(sha256sum containers/Containerfile.appimage | awk '{print substr($1,1,16)}')
+          TAGGED="ghcr.io/${REPO_LOWER}/appimage:${HASH}"
+          LATEST="ghcr.io/${REPO_LOWER}/appimage:latest"
+          echo "${GH_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin >/dev/null
+          if docker manifest inspect "${TAGGED}" >/dev/null 2>&1; then
+            echo "image=${TAGGED}" >> "$GITHUB_OUTPUT"
+          else
+            echo "image=${LATEST}" >> "$GITHUB_OUTPUT"
+          fi
+
   rust-test:
+    needs: resolve-container
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     container:
-      image: ghcr.io/jacky2060/lumen/appimage:latest
+      image: ${{ needs.resolve-container.outputs.image }}
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -53,10 +76,11 @@ jobs:
           flutter test
 
   linux-build:
+    needs: resolve-container
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     container:
-      image: ghcr.io/jacky2060/lumen/appimage:latest
+      image: ${{ needs.resolve-container.outputs.image }}
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -120,7 +144,8 @@ jobs:
           cargo ndk -t arm64-v8a --platform 29 \
             -o apps/flutter/android/app/src/main/jniLibs \
             build --release -p lumen-ffi --no-default-features --features android
-          "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -D --defined-only \
+          LLVM_NM=$(ls "${ANDROID_NDK_HOME}"/toolchains/llvm/prebuilt/*/bin/llvm-nm | head -n 1)
+          "${LLVM_NM}" -D --defined-only \
             apps/flutter/android/app/src/main/jniLibs/arm64-v8a/liblumen_ffi.so | grep -q nativeInitHooks
           cd apps/flutter
           flutter pub get

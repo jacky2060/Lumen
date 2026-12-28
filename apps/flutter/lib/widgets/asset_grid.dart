@@ -131,6 +131,7 @@ class AssetGrid extends StatefulWidget {
     required this.storageKey,
     required this.onTapAsset,
     required this.onRequestThumbs,
+    this.onNearEnd,
     this.bottomPadding = 16,
     this.columnCount,
     this.onColumnCountChanged,
@@ -150,6 +151,7 @@ class AssetGrid extends StatefulWidget {
   final String storageKey;
   final void Function(List<rust.FrbAsset> list, int index) onTapAsset;
   final void Function(List<rust.FrbAsset> visible) onRequestThumbs;
+  final VoidCallback? onNearEnd;
   final double bottomPadding;
   final int? columnCount;
   final ValueChanged<int>? onColumnCountChanged;
@@ -307,7 +309,7 @@ class _AssetGridState extends State<AssetGrid> {
               );
         final scheme = Theme.of(context).colorScheme;
 
-        final scrollView = CustomScrollView(
+        final rawScrollView = CustomScrollView(
           key: PageStorageKey<String>(widget.storageKey),
           physics: (_isPinching || (canZoom && _ctrlHeld))
               ? const NeverScrollableScrollPhysics()
@@ -407,6 +409,18 @@ class _AssetGridState extends State<AssetGrid> {
             SliverToBoxAdapter(child: SizedBox(height: widget.bottomPadding)),
           ],
         );
+
+        final scrollView = widget.onNearEnd == null
+            ? rawScrollView
+            : NotificationListener<ScrollNotification>(
+                onNotification: (n) {
+                  if (n.metrics.maxScrollExtent > 0 && n.metrics.extentAfter < 1200) {
+                    widget.onNearEnd!();
+                  }
+                  return false;
+                },
+                child: rawScrollView,
+              );
 
         if (!canZoom) return scrollView;
 

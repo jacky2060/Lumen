@@ -227,14 +227,22 @@ fn linux_physical_core_count() -> Option<usize> {
     (!cores.is_empty()).then_some(cores.len())
 }
 
-/// Recommended intra-op thread count for heavy encoders (`physical_cores.clamp(2, 8)`).
+/// Recommended intra-op thread count for heavy encoders (`physical_cores.clamp(1, 8)`).
 pub fn encoder_thread_count() -> usize {
-    physical_core_count().clamp(2, 8)
+    physical_core_count().clamp(1, 8)
 }
 
-/// Recommended intra-op thread count for lightweight models (`physical_cores.clamp(2, 4)`).
+/// Recommended intra-op thread count for lightweight models (`physical_cores.clamp(1, 4)`).
 pub fn lightweight_thread_count() -> usize {
-    physical_core_count().clamp(2, 4)
+    physical_core_count().clamp(1, 4)
+}
+
+/// Resolves an optional user thread override, falling back to `default_fn`.
+pub fn resolve_intra_threads(user_override: Option<usize>, max_threads: usize) -> usize {
+    match user_override {
+        Some(n) if n > 0 => n.clamp(1, 16),
+        _ => physical_core_count().clamp(1, max_threads),
+    }
 }
 
 #[cfg(test)]
@@ -247,8 +255,10 @@ mod tests {
         assert!(phys >= 1);
         let enc = encoder_thread_count();
         let light = lightweight_thread_count();
-        assert!((2..=8).contains(&enc));
-        assert!((2..=4).contains(&light));
+        assert!((1..=8).contains(&enc));
+        assert!((1..=4).contains(&light));
         assert!(light <= enc);
+        assert_eq!(resolve_intra_threads(Some(3), 8), 3);
+        assert_eq!(resolve_intra_threads(Some(0), 8), enc);
     }
 }
