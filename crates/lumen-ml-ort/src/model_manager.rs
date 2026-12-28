@@ -429,6 +429,7 @@ mod tests {
             "embeddinggemma-2",
             "embeddinggemma-2-gguf",
             "siglip2-naflex-base-int8",
+            "siglip2-patch32-256-w8a8",
             "clip-vit-b32",
             "colqwen3.5-4.5b-v3-gguf",
             "pplx-embed-v2-late-0.6b-gguf",

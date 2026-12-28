@@ -50,11 +50,11 @@
     },
     {
       "id": "siglip2-naflex-base-int8",
-      "display_name": "SigLIP 2",
+      "display_name": "SigLIP 2 (NaFlex)",
       "category": "search",
       "revision_tag": "siglip2-naflex-base-int8-v1",
       "license": "Apache-2.0",
-      "description": "Strong photo search that keeps the full image shape without cropping. Larger download.",
+      "description": "Optional and slow aspect-preserving variant (keeps full image shape without cropping). Prefer SigLIP 2 Fast for most libraries.",
       "artifacts": [
         {
           "file_name": "vision_model_int8.onnx",
@@ -85,6 +85,34 @@
           "url": "https://huggingface.co/coalaura/siglip2-base-patch16-naflex-ONNX/resolve/2e7cf45ce66dc35949ca44d61207826641ed5827/tokenizer.json",
           "sha256": "58a1696e79c9d97937389ed116f552a15c84811d7b8023918b86f4bc5775b1b0",
           "size_bytes": 34356304
+        }
+      ]
+    },
+    {
+      "id": "siglip2-patch32-256-w8a8",
+      "display_name": "SigLIP 2 Fast (patch32-256)",
+      "category": "search",
+      "revision_tag": "siglip2-patch32-256-w8a8-v1",
+      "license": "Apache-2.0",
+      "description": "Modern, better CLIP alternative with fast multilingual photo and video search on phones and desktop CPU.",
+      "artifacts": [
+        {
+          "file_name": "vision_model_static.onnx",
+          "url": "https://huggingface.co/raonigabriel/siglip2-base-patch32-256-static-w8a8/resolve/bb80898d7d1a3de341d50ba53447a86dff99d688/onnx/vision_model_static.onnx",
+          "sha256": "621d57ff769e21d1efc23017e72f4a094f8671cdadfdd702212df30166efbd4a",
+          "size_bytes": 96327179
+        },
+        {
+          "file_name": "text_model_static.onnx",
+          "url": "https://huggingface.co/raonigabriel/siglip2-base-patch32-256-static-w8a8/resolve/bb80898d7d1a3de341d50ba53447a86dff99d688/onnx/text_model_static.onnx",
+          "sha256": "e7ea948fb8cd3652f07b030975c3af5c1650c8ac445fc8be2efe8b469744055b",
+          "size_bytes": 284984187
+        },
+        {
+          "file_name": "tokenizer.json",
+          "url": "https://huggingface.co/raonigabriel/siglip2-base-patch32-256-static-w8a8/resolve/bb80898d7d1a3de341d50ba53447a86dff99d688/tokenizer.json",
+          "sha256": "cb9140fae3ac5122c972d37adf83e1248471a38147ad76f8215c8872c6fd8322",
+          "size_bytes": 34363039
         }
       ]
     },

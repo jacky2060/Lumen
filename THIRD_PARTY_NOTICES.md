@@ -47,6 +47,7 @@ ML model weights are **never bundled** in Lumen binaries or this repository. Use
 
 - **EmbeddingGemma 2:** `Apache-2.0` (ungated open weights; its model card separately asks deployments to follow Google's **Gemma Prohibited Use Policy**)
 - **SigLIP 2 NaFlex INT8:** `Apache-2.0`
+- **SigLIP 2 Fast (patch32-256) W8A8:** `Apache-2.0` (`raonigabriel/siglip2-base-patch32-256-static-w8a8`, quantized from `google/siglip2-base-patch32-256`)
 - **CLIP ViT-B/32 INT8:** `MIT`
 - **YuNet / SFace:** `MIT` / `Apache-2.0`
 - **PP-OCRv6:** `Apache-2.0`

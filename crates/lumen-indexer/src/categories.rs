@@ -152,12 +152,14 @@ fn engine_calibration(kind: SearchEngineKind) -> EngineCalibration {
             user_slope: 0.057_794_23,
             use_joined_for_user: true,
         },
-        SearchEngineKind::Siglip2NaflexBaseInt8 => EngineCalibration {
-            default_slope: 0.035,
-            user_base_threshold: 0.035,
-            user_slope: 0.045,
-            use_joined_for_user: false,
-        },
+        SearchEngineKind::Siglip2NaflexBaseInt8 | SearchEngineKind::Siglip2Patch32W8A8 => {
+            EngineCalibration {
+                default_slope: 0.035,
+                user_base_threshold: 0.035,
+                user_slope: 0.045,
+                use_joined_for_user: false,
+            }
+        }
         SearchEngineKind::ColQwen35
         | SearchEngineKind::ColQwen35Gguf
         | SearchEngineKind::PplxEmbedV2LateGguf => EngineCalibration {
@@ -194,10 +196,10 @@ fn builtin_calibration(kind: SearchEngineKind, cat: &StoredCategory) -> Option<B
     if cat.is_custom {
         return None;
     }
-    let kind = if kind == SearchEngineKind::EmbeddingGemma2Gguf {
-        SearchEngineKind::EmbeddingGemma2
-    } else {
-        kind
+    let kind = match kind {
+        SearchEngineKind::EmbeddingGemma2Gguf => SearchEngineKind::EmbeddingGemma2,
+        SearchEngineKind::Siglip2Patch32W8A8 => SearchEngineKind::Siglip2NaflexBaseInt8,
+        other => other,
     };
     match (kind, cat.id.as_str(), cat.name.as_str()) {
         // Per-engine thresholds calibrated via bank-subtracted sweep on dist/wikimedia-demo.
@@ -672,7 +674,8 @@ mod tests {
                         SearchEngineKind::ClipVitB32 => "clip-test".into(),
                         SearchEngineKind::EmbeddingGemma2
                         | SearchEngineKind::EmbeddingGemma2Gguf => "eg2-test".into(),
-                        SearchEngineKind::Siglip2NaflexBaseInt8 => "siglip2-test".into(),
+                        SearchEngineKind::Siglip2NaflexBaseInt8
+                        | SearchEngineKind::Siglip2Patch32W8A8 => "siglip2-test".into(),
                         SearchEngineKind::ColQwen35
                         | SearchEngineKind::ColQwen35Gguf
                         | SearchEngineKind::PplxEmbedV2LateGguf => {
@@ -762,6 +765,7 @@ mod tests {
             SearchEngineKind::ClipVitB32,
             SearchEngineKind::EmbeddingGemma2,
             SearchEngineKind::Siglip2NaflexBaseInt8,
+            SearchEngineKind::Siglip2Patch32W8A8,
         ] {
             let store = LumenStore::open_in_memory().unwrap();
             ensure_builtin_categories(&store).unwrap();

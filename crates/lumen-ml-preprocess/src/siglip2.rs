@@ -6,7 +6,22 @@ use tokenizers::{EncodeOptions, Tokenizer};
 pub const SIGLIP2_PATCH_SIZE: usize = 16;
 pub const SIGLIP2_PATCH_DIM: usize = SIGLIP2_PATCH_SIZE * SIGLIP2_PATCH_SIZE * 3; // 768
 pub const SIGLIP2_DEFAULT_MAX_PATCHES: usize = 256;
+pub const SIGLIP2_P32_256_INPUT_SIZE: u32 = 256;
 pub const SIGLIP2_TEXT_MAX_LEN: usize = 64;
+
+/// Fixed-resolution bilinear CHW preprocessor for SigLIP 2 patch32-256 (`mean=0.5, std=0.5`).
+pub fn preprocess_siglip2_fixed(rgb: &RgbFrame, size: u32) -> Vec<f32> {
+    let scaled = resize_bilinear(rgb, size, size);
+    let n = (size * size) as usize;
+    let mut chw = vec![0.0f32; 3 * n];
+    for i in 0..n {
+        for c in 0..3 {
+            let v = scaled.data[i * 3 + c] as f32 / 255.0;
+            chw[c * n + i] = (v - 0.5) / 0.5;
+        }
+    }
+    chw
+}
 
 /// Computes aspect-ratio-preserving patch grid `(patch_h, patch_w)` fitting `max_num_patches`.
 pub fn target_size_naflex(height: u32, width: u32, max_num_patches: usize) -> (usize, usize) {
@@ -156,5 +171,25 @@ mod tests {
         );
         // 0 normalized with mean=0.5, std=0.5 => -1.0
         assert!((p.pixel_values[0] - (-1.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fixed_preprocessor_outputs_chw_normalized_bounds() {
+        let mut data = vec![0u8; 4 * 4 * 3];
+        // Set pixel (0,0) = black, (3,0) = white, (0,3) = mid-gray (128).
+        for c in 0..3 {
+            data[3 * 3 + c] = 255;
+            data[(3 * 4) * 3 + c] = 128;
+        }
+        let frame = RgbFrame::new(4, 4, data).unwrap();
+        let chw = preprocess_siglip2_fixed(&frame, SIGLIP2_P32_256_INPUT_SIZE);
+        let n = (SIGLIP2_P32_256_INPUT_SIZE * SIGLIP2_P32_256_INPUT_SIZE) as usize;
+        assert_eq!(chw.len(), 3 * n);
+        assert!((chw[0] - (-1.0)).abs() < 1e-5);
+        assert!((chw[255] - 1.0).abs() < 1e-5);
+        let bot_left = (255 * 256) as usize;
+        assert!((chw[bot_left] - ((128.0 / 255.0 - 0.5) / 0.5)).abs() < 1e-4);
+        assert!((chw[n] - chw[0]).abs() < 1e-5);
+        assert!((chw[2 * n] - chw[0]).abs() < 1e-5);
     }
 }

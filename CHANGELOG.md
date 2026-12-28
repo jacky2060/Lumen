@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-29
+
+### Added
+- **`pplx-embed-v2-late-0.6b` (GGUF / Vulkan)** late-interaction search engine (`pplx-embed-v2-late-0.6b-gguf`, `engine_index = 8`, MIT): compact `~652 MB` multilingual multi-vector model (`128`-d per patch, `Q8_0` + `mmproj-Q8_0`, `[D] ` / `[Q] ` prefixes) with match heatmaps and shared **Image tokens** budget selector (`256`–`1024`).
+- `128`-d rotation matrix and zero-pad patch heatmap support (`rotation_matrix_128`, `rotation_matrix_for_dim`, `compute_patch_heatmap_with_pad`, `MultiVectorEmbeddingEngine::query_pad_tokens`) preserving bit-exact `320`-d `ColQwen3.5` indexes and heatmaps.
+- **`SigLIP 2 Fast (patch32-256)`** search engine (`siglip2-patch32-256-w8a8`, `engine_index = 9`, Apache-2.0): SmoothQuant static W8A8 build (`~396 MB`, `768`-d, `supports_video: true`) from `raonigabriel/siglip2-base-patch32-256-static-w8a8` with fixed `256×256` bilinear CHW preprocessing — ~21× faster than `NaFlex` on mobile CPUs (`190 ms` vs `4,061 ms` on Snapdragon 680) and stronger retrieval on both English and multilingual queries.
+- Ignored smoke tests: `smoke_pplx_late_gguf_parity` (`lumen-ml-llama`) and `smoke_siglip2_patch32_w8a8` (`lumen-ml-ort`).
+
+### Changed
+- Renamed existing `siglip2-naflex-base-int8` card to **`SigLIP 2 (NaFlex)`** with clearer descriptions distinguishing it (optional and slow, aspect-preserving) from **`SigLIP 2 Fast (patch32-256)`** (modern, better CLIP alternative).
+- Pointed the onboarding `SigLIP 2` chip to `siglip2-patch32-256-w8a8`.
+- Hid the Android `WebGPU (Experimental)` chip for `pplx-embed-v2-late-0.6b` alongside other GGUF engines.
+
 ## [0.4.1] - 2026-12-28
 
 ### Added

@@ -1947,6 +1947,7 @@ impl LumenService {
                     lumen_core::SearchEngineKind::EmbeddingGemma2Gguf,
                     lumen_core::SearchEngineKind::ClipVitB32,
                     lumen_core::SearchEngineKind::Siglip2NaflexBaseInt8,
+                    lumen_core::SearchEngineKind::Siglip2Patch32W8A8,
                     lumen_core::SearchEngineKind::ColQwen35,
                     lumen_core::SearchEngineKind::ColQwen35Gguf,
                     lumen_core::SearchEngineKind::PplxEmbedV2LateGguf,

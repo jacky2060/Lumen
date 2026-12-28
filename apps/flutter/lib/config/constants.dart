@@ -12,6 +12,7 @@ const int kEngineColQwen35 = 5;
 const int kEngineEmbeddingGemma2Gguf = 6;
 const int kEngineColQwen35Gguf = 7;
 const int kEnginePplxEmbedV2LateGguf = 8;
+const int kEngineSiglip2Patch32W8A8 = 9;
 
 // Late-interaction GGUF --image-max-tokens selector options (ColQwen3.5 & pplx-embed-v2-late)
 const List<int> kColQwenTokenOptions = [256, 384, 512, 768, 1024];

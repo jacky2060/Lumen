@@ -32,6 +32,8 @@ pub enum SearchEngineKind {
     #[serde(rename = "embeddinggemma2-gguf")]
     EmbeddingGemma2Gguf,
     Siglip2NaflexBaseInt8,
+    #[serde(rename = "siglip2-patch32-w8a8")]
+    Siglip2Patch32W8A8,
     ClipVitB32,
     #[serde(rename = "colqwen35")]
     ColQwen35,

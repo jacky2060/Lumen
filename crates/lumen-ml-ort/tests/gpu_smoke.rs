@@ -6,9 +6,10 @@
 //!   LUMEN_DEMO_DIR=/path/to/wikimedia-demo \
 //!   cargo test -p lumen-ml-ort --test gpu_smoke -- --ignored --nocapture
 
-use lumen_core::ExecutionPreference;
+use lumen_core::{ExecutionPreference, SearchEngineKind};
 use lumen_ml_api::{MultiVectorEmbeddingEngine, RgbFrame, SearchVerifier};
-use lumen_ml_ort::{ColQwen35Engine, D1Verifier};
+use lumen_ml_ort::{open_embedding_engine, ColQwen35Engine, D1Verifier, ModelManager};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -173,4 +174,53 @@ fn smoke_colqwen35_webgpu_intel_arc() {
         sc_cake > sc_bridge,
         "cake ({sc_cake}) should outscore bridge ({sc_bridge}) for 'yummy food'"
     );
+}
+
+#[test]
+#[ignore]
+fn smoke_siglip2_patch32_w8a8() {
+    let models_dir = env_path("LUMEN_MODELS_DIR");
+    let demo = demo_dir();
+    let mgr = ModelManager::new(models_dir).expect("ModelManager init failed");
+    let engine = open_embedding_engine(
+        &mgr,
+        SearchEngineKind::Siglip2Patch32W8A8,
+        ExecutionPreference::WebGpuThenCpu,
+        &BTreeMap::new(),
+        true,
+    )
+    .expect("Siglip2Patch32Engine load failed");
+
+    assert_eq!(engine.descriptor().stored_dim, 768);
+    assert_eq!(engine.descriptor().active_ep, "cpu");
+
+    let cake = load_rgb(&demo.join("Food/Apple_cake_with_vanilla_ice_cream_2.jpg"));
+    let sign = load_rgb(&demo.join("Signs/Light-sign-typography-lighting_24298939656_cropped_2_.jpg"));
+
+    let q_en = engine.embed_text("yummy food").unwrap();
+    let q_uk = engine.embed_text("смачна їжа").unwrap();
+    let d_cake = engine.embed_image(&cake).unwrap();
+    let d_sign = engine.embed_image(&sign).unwrap();
+    let v_cake = engine.embed_video(&[cake.clone(), cake]).unwrap();
+
+    for (name, vec) in [
+        ("q_en", &q_en),
+        ("q_uk", &q_uk),
+        ("d_cake", &d_cake),
+        ("d_sign", &d_sign),
+        ("v_cake", &v_cake),
+    ] {
+        assert_eq!(vec.len(), 768, "{name} dim mismatch");
+        let norm: f32 = vec.iter().map(|x| x * x).sum::<f32>().sqrt();
+        assert!((norm - 1.0).abs() < 1e-4, "{name} not normalized: {norm}");
+    }
+
+    let dot = |a: &[f32], b: &[f32]| -> f32 { a.iter().zip(b.iter()).map(|(x, y)| x * y).sum() };
+    let en_cake = dot(&q_en, &d_cake);
+    let en_sign = dot(&q_en, &d_sign);
+    let uk_cake = dot(&q_uk, &d_cake);
+    let uk_sign = dot(&q_uk, &d_sign);
+    println!("SigLIP2 p32-256 w8a8 (ep={}): EN cake={en_cake:.4} sign={en_sign:.4} | UK cake={uk_cake:.4} sign={uk_sign:.4}", engine.descriptor().active_ep);
+    assert!(en_cake > en_sign, "EN cake ({en_cake}) should outscore sign ({en_sign})");
+    assert!(uk_cake > uk_sign, "UK cake ({uk_cake}) should outscore sign ({uk_sign})");
 }

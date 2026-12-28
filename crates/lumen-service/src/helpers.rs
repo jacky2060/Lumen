@@ -305,6 +305,7 @@ pub fn engine_to_idx(k: SearchEngineKind) -> i32 {
         SearchEngineKind::EmbeddingGemma2Gguf => 6,
         SearchEngineKind::ColQwen35Gguf => 7,
         SearchEngineKind::PplxEmbedV2LateGguf => 8,
+        SearchEngineKind::Siglip2Patch32W8A8 => 9,
     }
 }
 
@@ -316,6 +317,7 @@ pub fn idx_to_engine(i: i32) -> SearchEngineKind {
         6 => SearchEngineKind::EmbeddingGemma2Gguf,
         7 => SearchEngineKind::ColQwen35Gguf,
         8 => SearchEngineKind::PplxEmbedV2LateGguf,
+        9 => SearchEngineKind::Siglip2Patch32W8A8,
         _ => SearchEngineKind::EmbeddingGemma2,
     }
 }

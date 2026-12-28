@@ -47,6 +47,7 @@ pub use ocr::{
 };
 pub use sam::{composite_cutout_rgba, preprocess_sam_image, SAM_INPUT_SIZE};
 pub use siglip2::{
-    patchify_siglip2_naflex, target_size_naflex, Siglip2Patchified, Siglip2TextTokenizer,
-    SIGLIP2_DEFAULT_MAX_PATCHES, SIGLIP2_PATCH_DIM, SIGLIP2_PATCH_SIZE, SIGLIP2_TEXT_MAX_LEN,
+    patchify_siglip2_naflex, preprocess_siglip2_fixed, target_size_naflex, Siglip2Patchified,
+    Siglip2TextTokenizer, SIGLIP2_DEFAULT_MAX_PATCHES, SIGLIP2_P32_256_INPUT_SIZE,
+    SIGLIP2_PATCH_DIM, SIGLIP2_PATCH_SIZE, SIGLIP2_TEXT_MAX_LEN,
 };

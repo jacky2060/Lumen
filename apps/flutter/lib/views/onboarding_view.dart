@@ -493,7 +493,7 @@ class _OnboardingViewState extends State<OnboardingView> {
               children: [
                 for (final (id, label) in [
                   ('embeddinggemma-2', 'EG2 (Best)'),
-                  ('siglip2-naflex-base-int8', 'SigLIP 2'),
+                  ('siglip2-patch32-256-w8a8', 'SigLIP 2'),
                   ('clip-vit-b32', 'CLIP (Tiny)'),
                 ])
                   ChoiceChip(

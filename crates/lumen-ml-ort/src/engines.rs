@@ -4,10 +4,10 @@ use lumen_core::{ExecutionPreference, ModelId, RevisionTag, SearchEngineKind};
 use lumen_ml_api::{EmbeddingEngine, MlError, ModelDescriptor, RgbFrame};
 use lumen_ml_preprocess::{
     l2_normalize, media_token_ids, patchify_eg2, patchify_siglip2_naflex, preprocess_clip_image,
-    video_token_ids, ClipTokenizer, GemmaTextTokenizer, Siglip2TextTokenizer, CLIP_INPUT_SIZE,
-    CLIP_MAX_LEN, EG2_AUDIO_FEATURE_DIM, EG2_BOI_ID, EG2_EOI_ID, EG2_IMAGE_MAX_SOFT_TOKENS,
-    EG2_IMAGE_TOKEN_ID, EG2_PATCH_DIM, EG2_VIDEO_MAX_SOFT_TOKENS, SIGLIP2_PATCH_DIM,
-    SIGLIP2_TEXT_MAX_LEN,
+    preprocess_siglip2_fixed, video_token_ids, ClipTokenizer, GemmaTextTokenizer,
+    Siglip2TextTokenizer, CLIP_INPUT_SIZE, CLIP_MAX_LEN, EG2_AUDIO_FEATURE_DIM, EG2_BOI_ID,
+    EG2_EOI_ID, EG2_IMAGE_MAX_SOFT_TOKENS, EG2_IMAGE_TOKEN_ID, EG2_PATCH_DIM,
+    EG2_VIDEO_MAX_SOFT_TOKENS, SIGLIP2_P32_256_INPUT_SIZE, SIGLIP2_PATCH_DIM, SIGLIP2_TEXT_MAX_LEN,
 };
 use ort::session::Session;
 use ort::value::Tensor;
@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 pub fn engine_group_id(kind: SearchEngineKind) -> &'static str {
     match kind {
         SearchEngineKind::Siglip2NaflexBaseInt8 => "siglip2-naflex-base-int8",
+        SearchEngineKind::Siglip2Patch32W8A8 => "siglip2-patch32-256-w8a8",
         SearchEngineKind::EmbeddingGemma2 => "embeddinggemma-2",
         SearchEngineKind::EmbeddingGemma2Gguf => "embeddinggemma-2-gguf",
         SearchEngineKind::ClipVitB32 => "clip-vit-b32",
@@ -33,7 +34,7 @@ pub fn default_near_duplicate_threshold(kind: SearchEngineKind) -> f32 {
     match kind {
         SearchEngineKind::ClipVitB32 => 0.985,
         SearchEngineKind::EmbeddingGemma2 | SearchEngineKind::EmbeddingGemma2Gguf => 0.965,
-        SearchEngineKind::Siglip2NaflexBaseInt8 => 0.970,
+        SearchEngineKind::Siglip2NaflexBaseInt8 | SearchEngineKind::Siglip2Patch32W8A8 => 0.970,
         SearchEngineKind::ColQwen35
         | SearchEngineKind::ColQwen35Gguf
         | SearchEngineKind::PplxEmbedV2LateGguf => 0.965,
@@ -45,6 +46,16 @@ pub fn engine_descriptor(kind: SearchEngineKind, active_ep: &str) -> ModelDescri
         SearchEngineKind::Siglip2NaflexBaseInt8 => ModelDescriptor {
             id: ModelId("siglip2-naflex-base-int8".into()),
             revision_tag: RevisionTag("siglip2-naflex-base-int8-v1".into()),
+            engine_kind: kind,
+            stored_dim: 768,
+            supports_video: true,
+            supports_mrl: false,
+            default_threshold: 0.04,
+            active_ep: active_ep.to_string(),
+        },
+        SearchEngineKind::Siglip2Patch32W8A8 => ModelDescriptor {
+            id: ModelId("siglip2-patch32-256-w8a8".into()),
+            revision_tag: RevisionTag("siglip2-patch32-256-w8a8-v1".into()),
             engine_kind: kind,
             stored_dim: 768,
             supports_video: true,
@@ -147,6 +158,14 @@ pub fn open_embedding_engine(
         SearchEngineKind::Siglip2NaflexBaseInt8 => {
             Ok(Box::new(Siglip2NaflexEngine::load(models, kind, ep, threads, need_vision)?))
         }
+        SearchEngineKind::Siglip2Patch32W8A8 => Ok(Box::new(Siglip2Patch32Engine::load(
+            models,
+            kind,
+            ep,
+            has_override,
+            threads,
+            need_vision,
+        )?)),
         SearchEngineKind::EmbeddingGemma2Gguf => Err(MlError::InvalidInput(
             "EmbeddingGemma 2 GGUF is handled by lumen-ml-llama".into(),
         )),
@@ -534,6 +553,139 @@ impl EmbeddingEngine for Siglip2NaflexEngine {
                 "pixel_attention_mask" => mask_t,
                 "spatial_shapes" => shape_t
             ])
+            .map_err(|e| MlError::Runtime(e.to_string()))?;
+
+        let val = outputs
+            .get("embeddings")
+            .or_else(|| outputs.get("image_embeds"))
+            .or_else(|| outputs.get("pooler_output"))
+            .unwrap_or(&outputs[0]);
+        let (_, slice) = val
+            .try_extract_tensor::<f32>()
+            .map_err(|e| MlError::Runtime(e.to_string()))?;
+        let dim = self.descriptor.stored_dim.min(slice.len());
+        Ok(l2_normalize(&slice[..dim]))
+    }
+
+    fn embed_video(&self, frames: &[RgbFrame]) -> Result<Vec<f32>, MlError> {
+        if frames.is_empty() {
+            return Err(MlError::InvalidInput("video has no frames".into()));
+        }
+        let dim = self.descriptor.stored_dim;
+        let mut acc = vec![0.0f32; dim];
+        for frame in frames {
+            let v = self.embed_image(frame)?;
+            for (a, &b) in acc.iter_mut().zip(v.iter()) {
+                *a += b;
+            }
+        }
+        Ok(l2_normalize(&acc))
+    }
+
+    fn embed_text(&self, query: &str) -> Result<Vec<f32>, MlError> {
+        let ids = self.tokenizer.encode(query, SIGLIP2_TEXT_MAX_LEN)?;
+        let id_t = Tensor::from_array(([1usize, SIGLIP2_TEXT_MAX_LEN], ids))
+            .map_err(|e| MlError::Runtime(e.to_string()))?;
+
+        let mut session = self.text.lock();
+        let outputs = session
+            .run(ort::inputs!["input_ids" => id_t])
+            .map_err(|e| MlError::Runtime(e.to_string()))?;
+
+        let val = outputs
+            .get("embeddings")
+            .or_else(|| outputs.get("text_embeds"))
+            .or_else(|| outputs.get("pooler_output"))
+            .unwrap_or(&outputs[0]);
+        let (_, slice) = val
+            .try_extract_tensor::<f32>()
+            .map_err(|e| MlError::Runtime(e.to_string()))?;
+        let dim = self.descriptor.stored_dim.min(slice.len());
+        Ok(l2_normalize(&slice[..dim]))
+    }
+}
+
+// ============================================================================
+// SigLIP 2 Fast (patch32-256 static W8A8, 768-d)
+// ============================================================================
+
+pub struct Siglip2Patch32Engine {
+    descriptor: ModelDescriptor,
+    text: Mutex<Session>,
+    vision: Mutex<Option<Session>>,
+    tokenizer: Siglip2TextTokenizer,
+    vision_path: std::path::PathBuf,
+    ep: ExecutionPreference,
+    threads: usize,
+}
+
+impl Siglip2Patch32Engine {
+    pub fn load(
+        models: &ModelManager,
+        kind: SearchEngineKind,
+        ep: ExecutionPreference,
+        explicit_override: bool,
+        threads: usize,
+        need_vision: bool,
+    ) -> Result<Self, MlError> {
+        let group = engine_group_id(kind);
+        let text_path = models.file_path(group, "text_model_static.onnx");
+        let vision_path = models.file_path(group, "vision_model_static.onnx");
+        let tok_path = models.file_path(group, "tokenizer.json");
+
+        // Static QDQ W8A8 runs fastest on CPU at B=1 on both desktop and ARMv8.0-A Android
+        // unless the user explicitly overrides this model's execution preference.
+        let effective_ep = if !explicit_override && ep == ExecutionPreference::WebGpuThenCpu {
+            ExecutionPreference::CpuOnly
+        } else {
+            ep
+        };
+
+        let tokenizer = Siglip2TextTokenizer::from_file(&tok_path)?;
+        let (text, active_ep) = create_session(&text_path, effective_ep, threads)?;
+        let vision = if need_vision {
+            Some(create_session(&vision_path, effective_ep, threads)?.0)
+        } else {
+            None
+        };
+
+        Ok(Self {
+            descriptor: engine_descriptor(kind, active_ep),
+            text: Mutex::new(text),
+            vision: Mutex::new(vision),
+            tokenizer,
+            vision_path,
+            ep: effective_ep,
+            threads,
+        })
+    }
+
+    fn ensure_vision(&self) -> Result<(), MlError> {
+        let mut guard = self.vision.lock();
+        if guard.is_none() {
+            let (s, _) = create_session(&self.vision_path, self.ep, self.threads)?;
+            *guard = Some(s);
+        }
+        Ok(())
+    }
+}
+
+impl EmbeddingEngine for Siglip2Patch32Engine {
+    fn descriptor(&self) -> &ModelDescriptor {
+        &self.descriptor
+    }
+
+    fn embed_image(&self, rgb: &RgbFrame) -> Result<Vec<f32>, MlError> {
+        self.ensure_vision()?;
+        let data = preprocess_siglip2_fixed(rgb, SIGLIP2_P32_256_INPUT_SIZE);
+        let size = SIGLIP2_P32_256_INPUT_SIZE as usize;
+        let pixel_t = Tensor::from_array(([1usize, 3, size, size], data))
+            .map_err(|e| MlError::Runtime(e.to_string()))?;
+
+        let mut guard = self.vision.lock();
+        let vision = guard.as_mut().unwrap();
+        let outputs = vision
+            .run(ort::inputs!["pixel_values" => pixel_t])
             .map_err(|e| MlError::Runtime(e.to_string()))?;
 
         let val = outputs
