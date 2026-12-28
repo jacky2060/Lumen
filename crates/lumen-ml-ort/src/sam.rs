@@ -1,5 +1,5 @@
 use crate::model_manager::ModelManager;
-use crate::session::create_session;
+use crate::session::{create_session, encoder_thread_count};
 use lumen_core::ExecutionPreference;
 use lumen_ml_api::{CutoutEngine, EncodedImageHandle, MaskBitmap, MlError, PromptPoint, RgbFrame};
 use lumen_ml_preprocess::{preprocess_sam_image, SAM_INPUT_SIZE};
@@ -20,9 +20,7 @@ impl MobileSamCutoutEngine {
                 "'{group}' is not installed. Download it in Settings."
             )));
         }
-        let threads = std::thread::available_parallelism()
-            .map(|n| n.get().clamp(4, 8))
-            .unwrap_or(4);
+        let threads = encoder_thread_count();
         let (encoder, _) = create_session(&models.file_path(group, "vision_encoder.onnx"), ep, threads)?;
         let (decoder, _) = create_session(&models.file_path(group, "prompt_encoder_mask_decoder.onnx"), ep, threads)?;
         Ok(Self {

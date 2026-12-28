@@ -1,5 +1,5 @@
 use crate::model_manager::ModelManager;
-use crate::session::create_session;
+use crate::session::{create_session, lightweight_thread_count};
 use lumen_core::ExecutionPreference;
 use lumen_ml_api::{DetectedFace, FaceDetector, FaceEmbedder, MlError, RgbFrame};
 use lumen_ml_preprocess::{
@@ -55,9 +55,7 @@ impl YuNetFaceDetector {
     pub fn load(models: &ModelManager, tier: FaceTier, ep: ExecutionPreference) -> Result<Self, MlError> {
         let group = tier.group_id();
         let path = models.file_path(group, "face_detection_yunet_2023mar_int8.onnx");
-        let threads = std::thread::available_parallelism()
-            .map(|n| n.get().clamp(2, 4))
-            .unwrap_or(2);
+        let threads = lightweight_thread_count();
         let (session, _) = create_session(&path, ep, threads)?;
         Ok(Self {
             session: Mutex::new(session),
@@ -119,9 +117,7 @@ impl SFaceEmbedder {
     pub fn load(models: &ModelManager, tier: FaceTier, ep: ExecutionPreference) -> Result<Self, MlError> {
         let group = tier.group_id();
         let path = models.file_path(group, tier.sface_file());
-        let threads = std::thread::available_parallelism()
-            .map(|n| n.get().clamp(2, 4))
-            .unwrap_or(2);
+        let threads = lightweight_thread_count();
         let (session, _) = create_session(&path, ep, threads)?;
         Ok(Self {
             session: Mutex::new(session),

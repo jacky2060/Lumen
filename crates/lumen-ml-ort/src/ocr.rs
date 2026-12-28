@@ -1,5 +1,5 @@
 use crate::model_manager::ModelManager;
-use crate::session::create_session;
+use crate::session::{create_session, lightweight_thread_count};
 use lumen_core::ExecutionPreference;
 use lumen_ml_api::{MlError, OcrEngine, OcrLine, OcrWord, RgbFrame, ScriptPack};
 use lumen_ml_preprocess::image_ops::resize_bilinear;
@@ -20,6 +20,9 @@ pub struct PpOcrEngine {
     dict: Vec<String>,
 }
 
+const OCR_ORI_MAX_BATCH: usize = 32;
+const OCR_REC_MAX_BATCH: usize = 16;
+
 impl PpOcrEngine {
     pub fn load(models: &ModelManager, ep: ExecutionPreference) -> Result<Self, MlError> {
         let group = "ocr-core";
@@ -28,9 +31,7 @@ impl PpOcrEngine {
                 "model group '{group}' is not installed"
             )));
         }
-        let threads = std::thread::available_parallelism()
-            .map(|n| n.get().clamp(2, 4))
-            .unwrap_or(2);
+        let threads = lightweight_thread_count();
         let (det, _) = create_session(&models.file_path(group, "ppocrv6-small-det-f16w.onnx"), ep, threads)?;
         let (ori, _) = create_session(&models.file_path(group, "inference.onnx"), ep, threads)?;
         let (rec, _) = create_session(&models.file_path(group, "ppocrv6-small-rec-f16w.onnx"), ep, threads)?;
@@ -43,53 +44,167 @@ impl PpOcrEngine {
         })
     }
 
-    fn is_upside_down(&self, crop: &RgbFrame) -> Result<bool, MlError> {
-        let data = preprocess_ocr_ori(crop);
-        let tensor = Tensor::from_array(([1usize, 3, OCR_ORI_H as usize, OCR_ORI_W as usize], data))
-            .map_err(|e| MlError::Runtime(e.to_string()))?;
-        let mut session = self.ori.lock();
-        let outputs = session
-            .run(ort::inputs!["x" => tensor])
-            .map_err(|e| MlError::Runtime(e.to_string()))?;
-        let (_, probs) = outputs[0]
-            .try_extract_tensor::<f32>()
-            .map_err(|e| MlError::Runtime(e.to_string()))?;
-        Ok(probs.len() >= 2 && probs[1] >= OCR_ORI_FLIP_THRESHOLD)
-    }
+    fn classify_orientations(&self, crops: &[RgbFrame]) -> Result<Vec<bool>, MlError> {
+        if crops.is_empty() {
+            return Ok(Vec::new());
+        }
+        let h = OCR_ORI_H as usize;
+        let w = OCR_ORI_W as usize;
+        let sample_len = 3 * h * w;
+        let mut flags = Vec::with_capacity(crops.len());
 
-    fn recognize_crop(&self, crop: &RgbFrame) -> Result<(String, f32), MlError> {
-        let rec_h = 48u32;
-        let rec_w = ((crop.width as f32 * (rec_h as f32 / crop.height.max(1) as f32)).round() as u32)
-            .clamp(32, 1280);
-        let resized = resize_bilinear(crop, rec_w, rec_h);
-        let plane = rec_w as usize * rec_h as usize;
-        let mut data = vec![0.0f32; 3 * plane];
-        for y in 0..rec_h as usize {
-            for x in 0..rec_w as usize {
-                let p = (y * rec_w as usize + x) * 3;
-                let idx = y * rec_w as usize + x;
-                // Paddle rec expects BGR normalized to [-1, 1].
-                data[idx] = (resized.data[p + 2] as f32 / 255.0 - 0.5) / 0.5;
-                data[plane + idx] = (resized.data[p + 1] as f32 / 255.0 - 0.5) / 0.5;
-                data[2 * plane + idx] = (resized.data[p] as f32 / 255.0 - 0.5) / 0.5;
+        for chunk in crops.chunks(OCR_ORI_MAX_BATCH) {
+            let b_len = chunk.len();
+            let mut batch = Vec::with_capacity(b_len * sample_len);
+            for crop in chunk {
+                batch.extend_from_slice(&preprocess_ocr_ori(crop));
+            }
+            let tensor = Tensor::from_array(([b_len, 3, h, w], batch))
+                .map_err(|e| MlError::Runtime(e.to_string()))?;
+            let mut session = self.ori.lock();
+            let outputs = session
+                .run(ort::inputs!["x" => tensor])
+                .map_err(|e| MlError::Runtime(e.to_string()))?;
+            let (shape, probs) = outputs[0]
+                .try_extract_tensor::<f32>()
+                .map_err(|e| MlError::Runtime(e.to_string()))?;
+            let classes = shape.last().copied().unwrap_or(2) as usize;
+            for b in 0..b_len {
+                let start = b * classes;
+                let flip = classes >= 2
+                    && probs.get(start + 1).copied().unwrap_or(0.0) >= OCR_ORI_FLIP_THRESHOLD;
+                flags.push(flip);
             }
         }
-        let tensor = Tensor::from_array(([1usize, 3, rec_h as usize, rec_w as usize], data))
-            .map_err(|e| MlError::Runtime(e.to_string()))?;
-        let mut session = self.rec.lock();
-        let outputs = session
-            .run(ort::inputs!["x" => tensor])
-            .map_err(|e| MlError::Runtime(e.to_string()))?;
-        let (shape, logits) = outputs[0]
-            .try_extract_tensor::<f32>()
-            .map_err(|e| MlError::Runtime(e.to_string()))?;
-        if shape.len() != 3 {
-            return Err(MlError::Runtime(format!("unexpected OCR rec output shape: {shape:?}")));
-        }
-        let timesteps = shape[1] as usize;
-        let classes = shape[2] as usize;
-        Ok(ctc_greedy_decode(logits, timesteps, classes, &self.dict))
+        Ok(flags)
     }
+
+    fn recognize_crops_batch(&self, crops: &[RgbFrame]) -> Result<Vec<(String, f32)>, MlError> {
+        if crops.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rec_h = 48usize;
+        let mut prepped: Vec<(usize, Vec<f32>)> = Vec::with_capacity(crops.len());
+        let mut widths: Vec<u32> = Vec::with_capacity(crops.len());
+        for crop in crops {
+            let rec_w = ((crop.width as f32 * (rec_h as f32 / crop.height.max(1) as f32)).round() as u32)
+                .clamp(32, 1280);
+            let resized = resize_bilinear(crop, rec_w, rec_h as u32);
+            let rw = rec_w as usize;
+            let plane = rw * rec_h;
+            let mut data = vec![0.0f32; 3 * plane];
+            for y in 0..rec_h {
+                for x in 0..rw {
+                    let p = (y * rw + x) * 3;
+                    let idx = y * rw + x;
+                    // Paddle rec expects BGR normalized to [-1, 1].
+                    data[idx] = (resized.data[p + 2] as f32 / 255.0 - 0.5) / 0.5;
+                    data[plane + idx] = (resized.data[p + 1] as f32 / 255.0 - 0.5) / 0.5;
+                    data[2 * plane + idx] = (resized.data[p] as f32 / 255.0 - 0.5) / 0.5;
+                }
+            }
+            widths.push(rec_w);
+            prepped.push((rw, data));
+        }
+
+        let batches = plan_rec_batches(&widths, OCR_REC_MAX_BATCH);
+        let mut results: Vec<(String, f32)> = vec![(String::new(), 0.0); crops.len()];
+
+        for batch_idxs in batches {
+            let b_len = batch_idxs.len();
+            let max_w = batch_idxs.iter().map(|&i| prepped[i].0).max().unwrap_or(32);
+            let batch_buf = pack_rec_batch(&prepped, &batch_idxs, rec_h, max_w);
+
+            let tensor = Tensor::from_array(([b_len, 3, rec_h, max_w], batch_buf))
+                .map_err(|e| MlError::Runtime(e.to_string()))?;
+            let mut session = self.rec.lock();
+            let outputs = session
+                .run(ort::inputs!["x" => tensor])
+                .map_err(|e| MlError::Runtime(e.to_string()))?;
+            let (shape, logits) = outputs[0]
+                .try_extract_tensor::<f32>()
+                .map_err(|e| MlError::Runtime(e.to_string()))?;
+            if shape.len() != 3 {
+                return Err(MlError::Runtime(format!("unexpected OCR rec output shape: {shape:?}")));
+            }
+            let timesteps = shape[1] as usize;
+            let classes = shape[2] as usize;
+            let row_stride = timesteps * classes;
+
+            for (bi, &orig_idx) in batch_idxs.iter().enumerate() {
+                let w = prepped[orig_idx].0;
+                let valid_t = if b_len == 1 || w == max_w {
+                    timesteps
+                } else {
+                    ((w as f32 / max_w as f32) * timesteps as f32)
+                        .ceil()
+                        .clamp(1.0, timesteps as f32) as usize
+                };
+                let start = bi * row_stride;
+                let end = start + row_stride;
+                if end > logits.len() {
+                    return Err(MlError::Runtime(format!(
+                        "OCR rec output too short: {} < {end}",
+                        logits.len()
+                    )));
+                }
+                results[orig_idx] = ctc_greedy_decode(&logits[start..end], valid_t, classes, &self.dict);
+            }
+        }
+        Ok(results)
+    }
+}
+
+/// Groups indices into width-similar batches sorted by width ascending so short words are not
+/// padded out to very wide lines.
+fn plan_rec_batches(widths: &[u32], max_batch: usize) -> Vec<Vec<usize>> {
+    let mut order: Vec<usize> = (0..widths.len()).collect();
+    order.sort_by_key(|&i| (widths[i], i));
+
+    let mut batches: Vec<Vec<usize>> = Vec::new();
+    let mut current: Vec<usize> = Vec::new();
+    let mut min_w = 0u32;
+
+    for idx in order {
+        let w = widths[idx];
+        let exceeds_width = !current.is_empty() && w > min_w.saturating_mul(2);
+        if current.len() >= max_batch || exceeds_width {
+            batches.push(std::mem::take(&mut current));
+        }
+        if current.is_empty() {
+            min_w = w;
+        }
+        current.push(idx);
+    }
+    if !current.is_empty() {
+        batches.push(current);
+    }
+    batches
+}
+
+fn pack_rec_batch(
+    prepped: &[(usize, Vec<f32>)],
+    batch_idxs: &[usize],
+    rec_h: usize,
+    max_w: usize,
+) -> Vec<f32> {
+    let dst_plane = rec_h * max_w;
+    let mut buf = vec![0.0f32; batch_idxs.len() * 3 * dst_plane];
+    for (bi, &orig_idx) in batch_idxs.iter().enumerate() {
+        let (src_w, ref src) = prepped[orig_idx];
+        let src_plane = rec_h * src_w;
+        let sample_off = bi * 3 * dst_plane;
+        for c in 0..3 {
+            let s_chan = c * src_plane;
+            let d_chan = sample_off + c * dst_plane;
+            for y in 0..rec_h {
+                let s_row = s_chan + y * src_w;
+                let d_row = d_chan + y * max_w;
+                buf[d_row..d_row + src_w].copy_from_slice(&src[s_row..s_row + src_w]);
+            }
+        }
+    }
+    buf
 }
 
 impl OcrEngine for PpOcrEngine {
@@ -119,16 +234,30 @@ impl OcrEngine for PpOcrEngine {
             )
         };
 
-        let mut lines = Vec::new();
+        let mut valid_boxes = Vec::with_capacity(boxes.len());
+        let mut crops = Vec::with_capacity(boxes.len());
         for b in boxes {
-            let mut crop = crop_rgb_rect(tile, b.left, b.top, b.right, b.bottom);
+            let crop = crop_rgb_rect(tile, b.left, b.top, b.right, b.bottom);
             if crop.width < 4 || crop.height < 4 {
                 continue;
             }
-            if self.is_upside_down(&crop)? {
-                crop = rotate_180(&crop);
+            valid_boxes.push(b);
+            crops.push(crop);
+        }
+        if crops.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let flips = self.classify_orientations(&crops)?;
+        for (crop, flip) in crops.iter_mut().zip(flips.into_iter()) {
+            if flip {
+                *crop = rotate_180(crop);
             }
-            let (text, conf) = self.recognize_crop(&crop)?;
+        }
+
+        let recognized = self.recognize_crops_batch(&crops)?;
+        let mut lines = Vec::new();
+        for (b, (text, conf)) in valid_boxes.into_iter().zip(recognized.into_iter()) {
             if text.is_empty() {
                 continue;
             }
@@ -301,5 +430,26 @@ mod tests {
         assert!(dict.len() == 4);
         assert_eq!(dict[0], "a");
         assert_eq!(dict[1], "b");
+    }
+
+    #[test]
+    fn plan_and_pack_rec_batches_groups_widths_and_pads_right() {
+        let widths = [320u32, 64, 1280, 96, 350, 70];
+        let batches = plan_rec_batches(&widths, 3);
+        // Sorted order: 64(1), 70(5), 96(3) | 320(0), 350(4) | 1280(2)
+        assert_eq!(batches, vec![vec![1, 5, 3], vec![0, 4], vec![2]]);
+
+        let prepped = vec![
+            (2usize, vec![1.0f32; 3 * 2 * 2]),
+            (4usize, vec![2.0f32; 3 * 2 * 4]),
+        ];
+        let buf = pack_rec_batch(&prepped, &[0, 1], 2, 4);
+        assert_eq!(buf.len(), 2 * 3 * 2 * 4);
+        // First sample row 0, channel 0: [1, 1, 0, 0]
+        assert_eq!(&buf[0..4], &[1.0, 1.0, 0.0, 0.0]);
+        // First sample row 1, channel 2: [1, 1, 0, 0]
+        assert_eq!(&buf[2 * 8 + 4..2 * 8 + 8], &[1.0, 1.0, 0.0, 0.0]);
+        // Second sample row 0, channel 0: [2, 2, 2, 2]
+        assert_eq!(&buf[24..28], &[2.0, 2.0, 2.0, 2.0]);
     }
 }

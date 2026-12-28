@@ -1,0 +1,175 @@
+# Changelog
+
+All notable changes to Lumen will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.3.2] - 2026-12-28
+
+### Changed
+- Load a single ColQwen3.5 backbone session on the configured execution provider instead of duplicate CPU and GPU copies, cutting memory usage by ~2.08 GB, speeding up model load, and avoiding forcing ColQwen queries onto CPU.
+- Run SigLIP 2 in hybrid mode by default, executing the text encoder on WebGPU while keeping the vision encoder on CPU (which uses antialiased resize not supported by ONNX Runtime WebGPU).
+- Size ONNX Runtime CPU threads by physical core count rather than logical threads, avoiding Hyper-Threading oversubscription on CPUs such as 6c/12t.
+
+### Fixed
+- Probe WebGPU `shader-f16` support automatically and fall back gracefully on GPUs without `f16` shaders: `d1-2B` runs its vision encoder on CPU with the decoder on GPU, and ColQwen3.5 falls back to CPU instead of crashing.
+
+### Performance
+- Batch PP-OCRv6 line orientation classification and width-grouped text recognition instead of running one line crop at a time.
+
+### Known Limitations
+- Prebuilt Linux `ort-sys` (`1.31.0+webgpu`) binaries require BMI2 / Haswell+ CPUs (`mulx`) and will not launch on older CPUs such as Ivy Bridge-E.
+
+## [0.3.1] - 2026-12-28
+
+### Performance
+- Use the unrolled-13 ColQwen3.5 backbone graph on WebGPU when available, eliminating `Scan` loop host-GPU synchronization overhead during image indexing.
+
+## [0.3.0] - 2026-12-28
+
+### Added
+- Opt-in ColQwen3.5 late-interaction visual search with match heatmaps in the viewer.
+- Opt-in streaming `d1-2B` search verifier with a toggleable `Verify (d1)` chip in Smart Search.
+
+### Changed
+- Improved ColQwen3.5 match heatmap rendering and persisted category anchor caches across sessions.
+- Simplified and updated the README.
+
+### Fixed
+- Support importing local model bundles whose ONNX files live inside a nested `onnx/` subdirectory (fixes `d1-2B` offline import).
+- Cleaned up the `Verify (d1)` filter chip styling in Smart Search.
+
+## [0.2.6] - 2026-12-26
+
+### Added
+- Calibrated bank-subtracted scoring for smart categories to improve relevance and reduce false matches.
+
+### Fixed
+- Use the correct fixed 640×640 YuNet detector input size for the High Accuracy face tier (recognition accuracy still comes from the FP32 SFace embedder).
+
+## [0.2.5] - 2026-12-26
+
+### Fixed
+- Eliminated near-duplicate false positives using model-calibrated similarity thresholds and 64-bit thumbnail dHash verification.
+- Fixed near-duplicate caching, missing thumbnail previews, and missing image dimension metadata.
+
+## [0.2.4] - 2026-12-26
+
+### Changed
+- Sort Categories by date.
+- Upgraded the Library Smart Index tile and Stop button presentation.
+
+### Fixed
+- Reset the Timeline filter when navigating back.
+
+## [0.2.3] - 2026-12-26
+
+### Added
+- AppImage zsync update metadata for automatic updates via Gear Lever.
+
+## [0.2.2] - 2026-12-26
+
+### Added
+- Undo support after merging face groups.
+- Copy video files directly to the clipboard from the viewer and multi-selection bar.
+
+### Changed
+- Tightened face clustering thresholds to reduce incorrect groupings.
+- Removed the pause delay when canceling background indexing.
+
+## [0.2.1] - 2026-12-26
+
+### Fixed
+- Fixed video replay, Linux animated GIF playback, viewer keyboard focus handling, and `libmpv` playback switching.
+
+## [0.2.0] - 2026-12-26
+
+### Added
+- Timeline column zoom control and multi-selection with a batch action bar.
+- ReFra-style face group merging and a possible duplicate people review flow.
+- Expanded regression tests across Flutter widgets and Rust crates.
+
+### Changed
+- Updated Rust dependencies, Flutter packages, and codegen dev tooling.
+
+### Fixed
+- Resolved code review and audit issues across face clustering, OCR word splitting, thumbnail handling, file operations, and Android/desktop platform integration.
+- Improved model-not-installed messages, search result thumbnails, and cleanup of stale deleted items.
+
+## [0.1.5] - 2026-12-26
+
+### Changed
+- Adjusted mobile grid density presets to 5 / 4 / 3 columns.
+- Raised the consecutive indexing failure limit to 20 so occasional unreadable files do not stop a scan early.
+
+### Fixed
+- Fixed Timeline header layout and grid densities on narrow desktop windows.
+- Fixed an infinite loop when encountering unreadable videos and capped CLIP video frame extraction to 1 frame.
+
+## [0.1.4] - 2026-12-26
+
+### Changed
+- Exposed the Android WebGPU execution provider selector in Settings.
+- Switched CI Linux builds and Rust tests to a prebuilt GHCR container and removed slow Android SDK caching.
+
+## [0.1.3] - 2026-12-26
+
+### Added
+- Opt-in experimental WebGPU execution provider on Android (default remains Auto/XNNPACK).
+
+### Changed
+- Store Android ML models in `no_backup/models` instead of `cacheDir` so the OS does not evict downloaded models.
+
+### Fixed
+- Serialized SQLite WAL migration and added busy-error retries when opening the database concurrently.
+
+## [0.1.2] - 2026-12-26
+
+### Fixed
+- Disabled WebGPU on Android by default for stability.
+- Fixed the Android "Grant Media Access" permission flow.
+
+## [0.1.1] - 2026-12-25
+
+### Fixed
+- Fixed a fresh-install SQLite initialization race, initial Albums refresh, and face cover cache collisions.
+
+### Changed
+- Updated README screenshots with Timeline and Smart Search previews.
+
+## [0.1.0] - 2026-12-25
+
+### Added
+- Initial public release of Lumen, a local-first AI photo and video gallery for **Linux (`x86_64` AppImage)** and **Android (`arm64-v8a` APK)** built with Rust (ONNX Runtime) and Flutter (Material 3).
+- Full-library Timeline with fast metadata discovery, viewport-prioritized thumbnails, and adaptive grid density controls.
+- On-device semantic Smart Search (**EmbeddingGemma 2**, **SigLIP 2**, and **CLIP ViT-B/32 INT8**) fused with local **PP-OCRv6** text search via SQLite FTS5 and Reciprocal Rank Fusion.
+- Directory-based **Albums**, smart and custom prompt **Categories** (with exclude support), and **People** face detection/grouping (YuNet + SFace) with high-resolution face covers and rename support.
+- Background exact (SHA-256) and near-duplicate (cosine similarity) detection.
+- Smart startup scanning with toggleable `Embeddings`, `Faces`, and `OCR` pipelines, plus optional ReFra Handover sync.
+- Immersive media viewer with full-screen chrome toggle, focal double-tap and one-handed drag zoom, pinch/pan, pull-down dismiss, 90° rotation, Copy Image, Share, Move to Trash, and live QR/barcode scanning.
+- Native video playback via direct **`libmpv` (VAAPI)** on Linux and **Media3 ExoPlayer** on Android, plus animated GIF/WebP playback with grid badges.
+- First-setup welcome guide, adaptive Material 3 theming (System / Dark / Light / AMOLED and Android 12+ dynamic colors), offline model import, and Settings GitHub support link.
+- Headless `lumen` CLI covering scanning, search, duplicates, model management, indexing, albums, people, categories, QR scanning, favorites, stats, watching, handover testing, and benchmarks.
+- Linux AppImage bundling minimal `libmpv` + `FFmpeg` plus `libjpeg`, `libbz2`, and `liblcms2` for Fedora/Arch compatibility.
+- Pruning of removed folders, deleted MediaStore assets, and orphan face entries.
+
+[Unreleased]: https://github.com/jacky2060/Lumen/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/jacky2060/Lumen/compare/v0.3.1...v0.3.2
+[0.3.1]: https://github.com/jacky2060/Lumen/compare/v0.3.0...v0.3.1
+[0.3.0]: https://github.com/jacky2060/Lumen/compare/v0.2.6...v0.3.0
+[0.2.6]: https://github.com/jacky2060/Lumen/compare/v0.2.5...v0.2.6
+[0.2.5]: https://github.com/jacky2060/Lumen/compare/v0.2.4...v0.2.5
+[0.2.4]: https://github.com/jacky2060/Lumen/compare/v0.2.3...v0.2.4
+[0.2.3]: https://github.com/jacky2060/Lumen/compare/v0.2.2...v0.2.3
+[0.2.2]: https://github.com/jacky2060/Lumen/compare/v0.2.1...v0.2.2
+[0.2.1]: https://github.com/jacky2060/Lumen/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/jacky2060/Lumen/compare/v0.1.5...v0.2.0
+[0.1.5]: https://github.com/jacky2060/Lumen/compare/v0.1.4...v0.1.5
+[0.1.4]: https://github.com/jacky2060/Lumen/compare/v0.1.3...v0.1.4
+[0.1.3]: https://github.com/jacky2060/Lumen/compare/v0.1.2...v0.1.3
+[0.1.2]: https://github.com/jacky2060/Lumen/compare/v0.1.1...v0.1.2
+[0.1.1]: https://github.com/jacky2060/Lumen/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/jacky2060/Lumen/releases/tag/v0.1.0

@@ -126,9 +126,129 @@ fn build_cpu_only(model_path: &Path, threads: usize) -> Result<Session, MlError>
         .map_err(|e| MlError::Runtime(e.to_string()))
 }
 
-/// Recommended intra-op thread count (`4..=8` for encoders, `2..=4` for lightweight models).
-pub fn encoder_thread_count() -> usize {
+/// Probes whether the WebGPU execution provider can execute `f16` kernels on the active GPU.
+/// Cached process-wide so the check runs at most once per process when an `f16` graph is loaded.
+#[cfg(feature = "webgpu")]
+pub fn webgpu_supports_f16() -> bool {
+    static SUPPORTS_F16: OnceLock<bool> = OnceLock::new();
+    *SUPPORTS_F16.get_or_init(|| {
+        use ort::ep::WebGPU;
+        use ort::value::Tensor;
+
+        const PROBE_ONNX: &[u8] = include_bytes!("../assets/probe_f16.onnx");
+        let run_probe = || -> Result<(), MlError> {
+            let env = shared_env()?;
+            let mut session = Session::builder(env)
+                .map_err(|e| MlError::Runtime(e.to_string()))?
+                .with_optimization_level(GraphOptimizationLevel::Level1)
+                .map_err(|e| MlError::Runtime(e.to_string()))?
+                .with_intra_threads(1)
+                .map_err(|e| MlError::Runtime(e.to_string()))?
+                .with_execution_providers([WebGPU::default().build()])
+                .map_err(|e| MlError::Runtime(e.to_string()))?
+                .commit_from_memory(PROBE_ONNX)
+                .map_err(|e| MlError::Runtime(e.to_string()))?;
+            let x = Tensor::from_array(([1usize], vec![1.0f32]))
+                .map_err(|e| MlError::Runtime(e.to_string()))?;
+            let _ = session
+                .run(ort::inputs!["x" => x])
+                .map_err(|e| MlError::Runtime(e.to_string()))?;
+            Ok(())
+        };
+
+        match run_probe() {
+            Ok(()) => {
+                tracing::info!("WebGPU f16 probe succeeded");
+                true
+            }
+            Err(err) => {
+                if cfg!(target_os = "linux") {
+                    tracing::warn!(
+                        error = %err,
+                        "WebGPU device lacks shader-f16 support; fp16 graphs will run on CPU (AMD Polaris/GCN4 users can opt into radv_enable_float16_gfx8=true)"
+                    );
+                } else {
+                    tracing::warn!(
+                        error = %err,
+                        "WebGPU device lacks shader-f16 support; fp16 graphs will run on CPU"
+                    );
+                }
+                false
+            }
+        }
+    })
+}
+
+/// Fallback when compiled without the `webgpu` feature.
+#[cfg(not(feature = "webgpu"))]
+pub fn webgpu_supports_f16() -> bool {
+    false
+}
+
+/// Best-effort physical CPU core count (deduplicating SMT/Hyper-Threading siblings on Linux).
+pub fn physical_core_count() -> usize {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if let Some(count) = linux_physical_core_count() {
+        return count.max(1);
+    }
     std::thread::available_parallelism()
-        .map(|n| n.get().clamp(4, 8))
+        .map(|n| n.get())
         .unwrap_or(4)
+        .max(1)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn linux_physical_core_count() -> Option<usize> {
+    use std::collections::HashSet;
+    let mut cores = HashSet::new();
+    let entries = std::fs::read_dir("/sys/devices/system/cpu").ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else { continue };
+        let Some(rest) = name_str.strip_prefix("cpu") else { continue };
+        if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let path = entry.path();
+        if let Ok(online) = std::fs::read_to_string(path.join("online")) {
+            if online.trim() == "0" {
+                continue;
+            }
+        }
+        let topo = path.join("topology");
+        let pkg = std::fs::read_to_string(topo.join("physical_package_id"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())?;
+        let core = std::fs::read_to_string(topo.join("core_id"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())?;
+        cores.insert((pkg, core));
+    }
+    (!cores.is_empty()).then_some(cores.len())
+}
+
+/// Recommended intra-op thread count for heavy encoders (`physical_cores.clamp(2, 8)`).
+pub fn encoder_thread_count() -> usize {
+    physical_core_count().clamp(2, 8)
+}
+
+/// Recommended intra-op thread count for lightweight models (`physical_cores.clamp(2, 4)`).
+pub fn lightweight_thread_count() -> usize {
+    physical_core_count().clamp(2, 4)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thread_counts_respect_physical_bounds() {
+        let phys = physical_core_count();
+        assert!(phys >= 1);
+        let enc = encoder_thread_count();
+        let light = lightweight_thread_count();
+        assert!((2..=8).contains(&enc));
+        assert!((2..=4).contains(&light));
+        assert!(light <= enc);
+    }
 }

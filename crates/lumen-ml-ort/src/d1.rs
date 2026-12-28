@@ -1,5 +1,5 @@
 use crate::model_manager::ModelManager;
-use crate::session::{create_session, encoder_thread_count};
+use crate::session::{create_session, encoder_thread_count, webgpu_supports_f16};
 use lru::LruCache;
 use lumen_core::ExecutionPreference;
 use lumen_ml_api::{MlError, RgbFrame, SearchVerifier, VerifyScore};
@@ -71,7 +71,13 @@ impl D1Verifier {
     ) -> Result<Self, MlError> {
         let threads = encoder_thread_count();
         let tokenizer = D1Tokenizer::from_files(tokenizer_path, calibration_path)?;
-        let (vision, v_ep) = create_session(vision_path, ep, threads)?;
+        // vision_encoder_fp16.onnx requires WebGPU shader-f16; keep decoder_q4.onnx (fp32 act) on GPU.
+        let vision_ep = if ep != ExecutionPreference::CpuOnly && !webgpu_supports_f16() {
+            ExecutionPreference::CpuOnly
+        } else {
+            ep
+        };
+        let (vision, v_ep) = create_session(vision_path, vision_ep, threads)?;
         let (decoder, d_ep) = create_session(decoder_path, ep, threads)?;
         let active_ep = if v_ep == d_ep {
             v_ep.to_string()

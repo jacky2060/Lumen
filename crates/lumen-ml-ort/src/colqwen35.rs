@@ -1,6 +1,6 @@
 use crate::engines::engine_descriptor;
 use crate::model_manager::ModelManager;
-use crate::session::{create_session, encoder_thread_count};
+use crate::session::{create_session, encoder_thread_count, webgpu_supports_f16};
 use half::f16;
 use lumen_core::{ExecutionPreference, SearchEngineKind};
 use lumen_ml_api::{MlError, ModelDescriptor, MultiVectorEmbeddingEngine, MultiVectorImageOutput, RgbFrame};
@@ -132,7 +132,14 @@ impl ColQwen35Engine {
         let backbone_path = dir.join("backbone_q4f16.onnx");
         let backbone_unrolled_path = dir.join("backbone_q4f16_unrolled13.onnx");
 
-        let vision_path = if ep == ExecutionPreference::CpuOnly && vision_q8.exists() {
+        // ColQwen backbone_q4f16 and vision_encoder_fp16 both require WebGPU shader-f16.
+        let effective_ep = if ep != ExecutionPreference::CpuOnly && !webgpu_supports_f16() {
+            ExecutionPreference::CpuOnly
+        } else {
+            ep
+        };
+
+        let vision_path = if effective_ep == ExecutionPreference::CpuOnly && vision_q8.exists() {
             vision_q8
         } else {
             vision_fp16
@@ -142,19 +149,20 @@ impl ColQwen35Engine {
         let embed_table = QuantizedEmbedTable::open(dir)?;
 
         let (vision, backbone, backbone_padded_len, active_ep) = if need_vision {
-            let (v, v_ep) = create_session(&vision_path, ep, threads)?;
-            let use_unrolled =
-                ep != ExecutionPreference::CpuOnly && v_ep == "webgpu" && backbone_unrolled_path.exists();
+            let (v, v_ep) = create_session(&vision_path, effective_ep, threads)?;
+            let use_unrolled = effective_ep != ExecutionPreference::CpuOnly
+                && v_ep == "webgpu"
+                && backbone_unrolled_path.exists();
             let (bb, b_ep, pad_len) = if use_unrolled {
-                match create_session(&backbone_unrolled_path, ep, threads) {
+                match create_session(&backbone_unrolled_path, effective_ep, threads) {
                     Ok((s, s_ep)) if s_ep == "webgpu" => (s, s_ep, Some(UNROLLED13_PAD_LEN)),
                     _ => {
-                        let (s, s_ep) = create_session(&backbone_path, ep, threads)?;
+                        let (s, s_ep) = create_session(&backbone_path, effective_ep, threads)?;
                         (s, s_ep, None)
                     }
                 }
             } else {
-                let (s, s_ep) = create_session(&backbone_path, ep, threads)?;
+                let (s, s_ep) = create_session(&backbone_path, effective_ep, threads)?;
                 (s, s_ep, None)
             };
             let active = if b_ep == "webgpu" || v_ep == "webgpu" {
@@ -164,7 +172,7 @@ impl ColQwen35Engine {
             };
             (Some(v), bb, pad_len, active)
         } else {
-            let (bb, b_ep) = create_session(&backbone_path, ep, threads)?;
+            let (bb, b_ep) = create_session(&backbone_path, effective_ep, threads)?;
             (None, bb, None, b_ep)
         };
 
@@ -176,7 +184,7 @@ impl ColQwen35Engine {
             backbone_padded_len,
             vision: Mutex::new(vision),
             vision_path,
-            ep,
+            ep: effective_ep,
             threads,
         })
     }
