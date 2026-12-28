@@ -86,22 +86,21 @@ const UNROLLED13_PAD_LEN: usize = 832; // 13 chunks * 64 (covers max 768 vis + 1
 
 /// Late-interaction `ColQwen3.5-4.5B-v3-ONNX` engine.
 ///
-/// Hybrid execution strategy:
-/// - **Images:** `vision_encoder_fp16.onnx` + `backbone_q4f16_unrolled13.onnx` (when present,
-///   eliminating 24 `ai.onnx::Scan` loops / 144 host↔GPU memcpys) or `backbone_q4f16.onnx`
-///   on WebGPU (CPU fallback).
-/// - **Queries:** `backbone_q4f16.onnx` on CPU (faster at tiny `S ≈ 12`).
+/// Loads a single backbone session on the requested execution provider (`WebGPU` when available,
+/// otherwise `CPU`) so weights are never duplicated in memory:
+/// - **With vision (`need_vision = true`):** `vision_encoder_fp16.onnx` +
+///   `backbone_q4f16_unrolled13.onnx` (when present on WebGPU, eliminating 24 `ai.onnx::Scan`
+///   loops / 144 host↔GPU memcpys) or `backbone_q4f16.onnx`.
+/// - **Query-only (`need_vision = false`):** `backbone_q4f16.onnx` (dynamic sequence length)
+///   on the requested execution provider.
 pub struct ColQwen35Engine {
     descriptor: ModelDescriptor,
     tokenizer: ColQwenTokenizer,
     embed_table: QuantizedEmbedTable,
-    bb_cpu: Mutex<Session>,
+    backbone: Mutex<Session>,
+    backbone_padded_len: Option<usize>,
     vision: Mutex<Option<Session>>,
-    bb_gpu: Mutex<Option<Session>>,
-    bb_gpu_padded_len: Mutex<Option<usize>>,
     vision_path: PathBuf,
-    backbone_path: PathBuf,
-    backbone_unrolled_path: PathBuf,
     ep: ExecutionPreference,
     threads: usize,
 }
@@ -142,42 +141,41 @@ impl ColQwen35Engine {
         let tokenizer = ColQwenTokenizer::from_file(&tok_path)?;
         let embed_table = QuantizedEmbedTable::open(dir)?;
 
-        // Always keep a fast CPU backbone for tiny queries (~0.35s).
-        let (bb_cpu, _) = create_session(&backbone_path, ExecutionPreference::CpuOnly, threads)?;
-
-        let mut active_ep = "cpu";
-        let (vision, bb_gpu, bb_gpu_padded_len) = if need_vision {
+        let (vision, backbone, backbone_padded_len, active_ep) = if need_vision {
             let (v, v_ep) = create_session(&vision_path, ep, threads)?;
-            active_ep = v_ep;
-            let (b_gpu, pad_len) = if ep != ExecutionPreference::CpuOnly && v_ep == "webgpu" {
-                let (chosen, pad) = if backbone_unrolled_path.exists() {
-                    (&backbone_unrolled_path, Some(UNROLLED13_PAD_LEN))
-                } else {
-                    (&backbone_path, None)
-                };
-                match create_session(chosen, ep, threads) {
-                    Ok((s, b_ep)) if b_ep == "webgpu" => (Some(s), pad),
-                    _ => (None, None),
+            let use_unrolled =
+                ep != ExecutionPreference::CpuOnly && v_ep == "webgpu" && backbone_unrolled_path.exists();
+            let (bb, b_ep, pad_len) = if use_unrolled {
+                match create_session(&backbone_unrolled_path, ep, threads) {
+                    Ok((s, s_ep)) if s_ep == "webgpu" => (s, s_ep, Some(UNROLLED13_PAD_LEN)),
+                    _ => {
+                        let (s, s_ep) = create_session(&backbone_path, ep, threads)?;
+                        (s, s_ep, None)
+                    }
                 }
             } else {
-                (None, None)
+                let (s, s_ep) = create_session(&backbone_path, ep, threads)?;
+                (s, s_ep, None)
             };
-            (Some(v), b_gpu, pad_len)
+            let active = if b_ep == "webgpu" || v_ep == "webgpu" {
+                "webgpu"
+            } else {
+                b_ep
+            };
+            (Some(v), bb, pad_len, active)
         } else {
-            (None, None, None)
+            let (bb, b_ep) = create_session(&backbone_path, ep, threads)?;
+            (None, bb, None, b_ep)
         };
 
         Ok(Self {
             descriptor: engine_descriptor(SearchEngineKind::ColQwen35, active_ep),
             tokenizer,
             embed_table,
-            bb_cpu: Mutex::new(bb_cpu),
+            backbone: Mutex::new(backbone),
+            backbone_padded_len,
             vision: Mutex::new(vision),
-            bb_gpu: Mutex::new(bb_gpu),
-            bb_gpu_padded_len: Mutex::new(bb_gpu_padded_len),
             vision_path,
-            backbone_path,
-            backbone_unrolled_path,
             ep,
             threads,
         })
@@ -186,26 +184,66 @@ impl ColQwen35Engine {
     fn ensure_vision(&self) -> Result<(), MlError> {
         let mut vg = self.vision.lock();
         if vg.is_none() {
-            let (v, v_ep) = create_session(&self.vision_path, self.ep, self.threads)?;
+            let (v, _) = create_session(&self.vision_path, self.ep, self.threads)?;
             *vg = Some(v);
-            if self.ep != ExecutionPreference::CpuOnly && v_ep == "webgpu" {
-                let mut bg = self.bb_gpu.lock();
-                if bg.is_none() {
-                    let (chosen, pad) = if self.backbone_unrolled_path.exists() {
-                        (&self.backbone_unrolled_path, Some(UNROLLED13_PAD_LEN))
-                    } else {
-                        (&self.backbone_path, None)
-                    };
-                    if let Ok((s, b_ep)) = create_session(chosen, self.ep, self.threads) {
-                        if b_ep == "webgpu" {
-                            *bg = Some(s);
-                            *self.bb_gpu_padded_len.lock() = pad;
-                        }
-                    }
-                }
-            }
         }
         Ok(())
+    }
+
+    fn run_backbone(
+        &self,
+        inputs_embeds: Vec<f16>,
+        attn_mask: Vec<i64>,
+        pos_ids: Vec<i64>,
+        seq_len: usize,
+    ) -> Result<Vec<f32>, MlError> {
+        let hidden = COLQWEN35_HIDDEN_SIZE;
+        let (run_len, emb_buf, mask_buf, pos_buf) = match self.backbone_padded_len {
+            Some(tlen) if seq_len < tlen => {
+                let pad = tlen - seq_len;
+                let mut eb = inputs_embeds;
+                eb.resize(tlen * hidden, f16::ZERO);
+                let mut mb = attn_mask;
+                mb.resize(tlen, 0);
+                let mut pb = vec![0i64; 3 * tlen];
+                for d in 0..3 {
+                    let src = &pos_ids[d * seq_len..(d + 1) * seq_len];
+                    let dst = &mut pb[d * tlen..d * tlen + seq_len];
+                    dst.copy_from_slice(src);
+                    let last = src.last().copied().unwrap_or(0);
+                    pb[d * tlen + seq_len..d * tlen + seq_len + pad].fill(last);
+                }
+                (tlen, eb, mb, pb)
+            }
+            _ => (seq_len, inputs_embeds, attn_mask, pos_ids),
+        };
+
+        let emb_t = Tensor::from_array(([1usize, run_len, hidden], emb_buf))
+            .map_err(|e| MlError::Runtime(e.to_string()))?;
+        let mask_t = Tensor::from_array(([1usize, run_len], mask_buf))
+            .map_err(|e| MlError::Runtime(e.to_string()))?;
+        let pos_t = Tensor::from_array(([3usize, 1, run_len], pos_buf))
+            .map_err(|e| MlError::Runtime(e.to_string()))?;
+
+        let mut bb = self.backbone.lock();
+        let outs = bb
+            .run(ort::inputs![
+                "inputs_embeds" => emb_t,
+                "attention_mask" => mask_t,
+                "position_ids" => pos_t,
+            ])
+            .map_err(|e| MlError::Runtime(e.to_string()))?;
+        let (_, slice) = outs[0]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| MlError::Runtime(e.to_string()))?;
+        let need = seq_len * COLQWEN35_EMBED_DIM;
+        if slice.len() < need {
+            return Err(MlError::Runtime(format!(
+                "colqwen backbone output len {} too short for {need}",
+                slice.len()
+            )));
+        }
+        Ok(slice[..need].to_vec())
     }
 }
 
@@ -268,66 +306,13 @@ impl MultiVectorEmbeddingEngine for ColQwen35Engine {
         let attn_mask = vec![1i64; seq_len];
         let pos_ids = build_image_mrope(prefix_len, suffix_len, pre.gh_m, pre.gw_m);
 
-        // Run image backbone on WebGPU when available (padding to fixed chunk count for
-        // the unrolled-Scan graph), otherwise CPU fallback.
-        let tokens = {
-            let mut bg = self.bb_gpu.lock();
-            let pad_len = *self.bb_gpu_padded_len.lock();
-            let run_on = |sess: &mut Session, target_len: Option<usize>| -> Result<Vec<f32>, MlError> {
-                let (run_len, emb_buf, mask_buf, pos_buf) = match target_len {
-                    Some(tlen) if seq_len < tlen => {
-                        let pad = tlen - seq_len;
-                        let mut eb = inputs_embeds.clone();
-                        eb.resize(tlen * hidden, f16::ZERO);
-                        let mut mb = attn_mask.clone();
-                        mb.resize(tlen, 0);
-                        let mut pb = vec![0i64; 3 * tlen];
-                        for d in 0..3 {
-                            let src = &pos_ids[d * seq_len..(d + 1) * seq_len];
-                            let dst = &mut pb[d * tlen..d * tlen + seq_len];
-                            dst.copy_from_slice(src);
-                            let last = src.last().copied().unwrap_or(0);
-                            pb[d * tlen + seq_len..d * tlen + seq_len + pad].fill(last);
-                        }
-                        (tlen, eb, mb, pb)
-                    }
-                    _ => (seq_len, inputs_embeds.clone(), attn_mask.clone(), pos_ids.clone()),
-                };
-                let emb_t = Tensor::from_array(([1usize, run_len, hidden], emb_buf))
-                    .map_err(|e| MlError::Runtime(e.to_string()))?;
-                let mask_t = Tensor::from_array(([1usize, run_len], mask_buf))
-                    .map_err(|e| MlError::Runtime(e.to_string()))?;
-                let pos_t = Tensor::from_array(([3usize, 1, run_len], pos_buf))
-                    .map_err(|e| MlError::Runtime(e.to_string()))?;
-                let outs = sess
-                    .run(ort::inputs![
-                        "inputs_embeds" => emb_t,
-                        "attention_mask" => mask_t,
-                        "position_ids" => pos_t,
-                    ])
-                    .map_err(|e| MlError::Runtime(e.to_string()))?;
-                let (_, slice) = outs[0]
-                    .try_extract_tensor::<f32>()
-                    .map_err(|e| MlError::Runtime(e.to_string()))?;
-                let dim = COLQWEN35_EMBED_DIM;
-                let start = prefix_len * dim;
-                let end = (prefix_len + n_vis) * dim;
-                if end > slice.len() {
-                    return Err(MlError::Runtime(format!(
-                        "colqwen backbone output len {} too short for {end}",
-                        slice.len()
-                    )));
-                }
-                Ok(slice[start..end].to_vec())
-            };
-            if let Some(sess) = bg.as_mut() {
-                run_on(sess, pad_len)?
-            } else {
-                drop(bg);
-                let mut bc = self.bb_cpu.lock();
-                run_on(&mut bc, None)?
-            }
-        };
+        // Run image backbone on the single configured session (padding to fixed chunk count
+        // for the unrolled-Scan graph on WebGPU).
+        let out = self.run_backbone(inputs_embeds, attn_mask, pos_ids, seq_len)?;
+        let dim = COLQWEN35_EMBED_DIM;
+        let start = prefix_len * dim;
+        let end = (prefix_len + n_vis) * dim;
+        let tokens = out[start..end].to_vec();
 
         Ok(MultiVectorImageOutput {
             grid_h: pre.gh_m as u32,
@@ -344,24 +329,7 @@ impl MultiVectorEmbeddingEngine for ColQwen35Engine {
         let attn_mask = vec![1i64; seq_len];
         let pos_ids = build_query_mrope(seq_len);
 
-        let emb_t = Tensor::from_array(([1usize, seq_len, COLQWEN35_HIDDEN_SIZE], inputs_embeds))
-            .map_err(|e| MlError::Runtime(e.to_string()))?;
-        let mask_t = Tensor::from_array(([1usize, seq_len], attn_mask))
-            .map_err(|e| MlError::Runtime(e.to_string()))?;
-        let pos_t = Tensor::from_array(([3usize, 1, seq_len], pos_ids))
-            .map_err(|e| MlError::Runtime(e.to_string()))?;
-
-        let mut bc = self.bb_cpu.lock();
-        let outs = bc
-            .run(ort::inputs![
-                "inputs_embeds" => emb_t,
-                "attention_mask" => mask_t,
-                "position_ids" => pos_t,
-            ])
-            .map_err(|e| MlError::Runtime(e.to_string()))?;
-        let (_, slice) = outs[0]
-            .try_extract_tensor::<f32>()
-            .map_err(|e| MlError::Runtime(e.to_string()))?;
-        Ok((COLQWEN35_EMBED_DIM, slice.to_vec()))
+        let out = self.run_backbone(inputs_embeds, attn_mask, pos_ids, seq_len)?;
+        Ok((COLQWEN35_EMBED_DIM, out))
     }
 }

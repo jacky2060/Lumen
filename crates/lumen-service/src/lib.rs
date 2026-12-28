@@ -983,13 +983,15 @@ impl LumenService {
                 return Ok(e.clone());
             }
         }
+        let cfg = self.config.lock().clone();
+        let ep = lumen_ml_api::resolve_ep(
+            "colqwen3.5-4.5b-v3",
+            cfg.default_execution_provider,
+            &cfg.model_ep_overrides,
+        );
         let e = Arc::new(
-            ColQwen35Engine::load_from_models(
-                mgr,
-                lumen_core::ExecutionPreference::CpuOnly,
-                false,
-            )
-            .map_err(|err| err.to_string())?,
+            ColQwen35Engine::load_from_models(mgr, ep, false)
+                .map_err(|err| err.to_string())?,
         );
         *self.colqwen_query_engine.lock() = Some(e.clone());
         Ok(e)
