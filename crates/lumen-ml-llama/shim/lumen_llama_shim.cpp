@@ -142,6 +142,13 @@ struct scoped_batch_ext {
     }
 };
 
+struct scoped_mtmd_batch {
+    mtmd_batch * ptr = nullptr;
+    ~scoped_mtmd_batch() {
+        if (ptr) mtmd_batch_free(ptr);
+    }
+};
+
 } // namespace
 
 struct lumen_llama_engine {
@@ -159,13 +166,84 @@ struct lumen_llama_engine {
     std::vector<llama_token> d1_no_tokens;
 };
 
-static bool build_and_decode_multimodal(
+static bool encode_single_image_chunk(
+    lumen_llama_engine * eng,
+    const mtmd_input_chunk * chunk,
+    std::vector<float> & dst,
+    char * err,
+    size_t err_len) {
+    const int32_t enc_rc = mtmd_encode_chunk(eng->mtmd, chunk);
+    if (enc_rc != 0) {
+        set_err(err, err_len, "mtmd_encode_chunk failed (code %d)", enc_rc);
+        return false;
+    }
+    const mtmd_image_tokens * img_toks = mtmd_input_chunk_get_tokens_image(chunk);
+    if (!img_toks) {
+        set_err(err, err_len, "mtmd_input_chunk_get_tokens_image returned null");
+        return false;
+    }
+    const size_t n_img = mtmd_image_tokens_get_n_tokens(img_toks);
+    const float * raw = mtmd_get_output_embd(eng->mtmd);
+    if (!raw || n_img == 0) {
+        set_err(err, err_len, "mtmd_get_output_embd returned empty data");
+        return false;
+    }
+    const size_t n_floats = n_img * static_cast<size_t>(eng->n_embd_inp);
+    dst.assign(raw, raw + n_floats);
+    return true;
+}
+
+static bool flush_mtmd_batch(
+    lumen_llama_engine * eng,
+    mtmd_batch * mbatch,
+    std::vector<std::pair<size_t, const mtmd_input_chunk *>> & pending,
+    std::vector<std::vector<float>> & encoded_storage,
+    char * err,
+    size_t err_len) {
+    if (pending.empty()) {
+        return true;
+    }
+    const int32_t brc = mtmd_batch_encode(mbatch);
+    if (brc == 0) {
+        bool ok = true;
+        for (const auto & item : pending) {
+            const mtmd_image_tokens * img_toks = mtmd_input_chunk_get_tokens_image(item.second);
+            const size_t n_img = img_toks ? mtmd_image_tokens_get_n_tokens(img_toks) : 0;
+            const float * raw = mtmd_batch_get_output_embd(mbatch, item.second);
+            if (!raw || n_img == 0) {
+                ok = false;
+                break;
+            }
+            const size_t n_floats = n_img * static_cast<size_t>(eng->n_embd_inp);
+            encoded_storage[item.first].assign(raw, raw + n_floats);
+        }
+        mtmd_batch_clear(mbatch);
+        if (ok) {
+            pending.clear();
+            return true;
+        }
+    } else {
+        mtmd_batch_clear(mbatch);
+    }
+
+    // Fallback to sequential encode if batch encode fails for any reason.
+    for (const auto & item : pending) {
+        if (!encode_single_image_chunk(eng, item.second, encoded_storage[item.first], err, err_len)) {
+            return false;
+        }
+    }
+    pending.clear();
+    return true;
+}
+
+// Returns 0 on success, -10 if total_tokens exceeds n_ctx/n_batch/n_ubatch, or negative on error.
+static int32_t build_and_decode_multimodal(
     lumen_llama_engine * eng,
     const std::string & prompt,
     bool add_special,
-    const uint8_t * rgb,
-    uint32_t width,
-    uint32_t height,
+    const lumen_llama_rgb_image * images,
+    size_t n_images,
+    bool is_video,
     bool output_all_embd,
     bool output_last_logits,
     int32_t & out_n_tokens,
@@ -177,14 +255,29 @@ static bool build_and_decode_multimodal(
     size_t err_len) {
     if (!eng->mtmd) {
         set_err(err, err_len, "multimodal projector (mmproj) is not loaded");
-        return false;
+        return -1;
+    }
+    if (!images || n_images == 0) {
+        set_err(err, err_len, "no images provided to build_and_decode_multimodal");
+        return -1;
     }
 
-    scoped_bitmap bmp;
-    bmp.ptr = mtmd_bitmap_init(width, height, rgb);
-    if (!bmp.ptr) {
-        set_err(err, err_len, "mtmd_bitmap_init failed for %ux%u", width, height);
-        return false;
+    std::vector<scoped_bitmap> owned_bmps(n_images);
+    std::vector<const mtmd_bitmap *> bmps(n_images, nullptr);
+    for (size_t i = 0; i < n_images; ++i) {
+        if (!images[i].rgb || images[i].width == 0 || images[i].height == 0) {
+            set_err(err, err_len, "invalid image %zu (%ux%u)", i, images[i].width, images[i].height);
+            return -1;
+        }
+        owned_bmps[i].ptr = mtmd_bitmap_init(images[i].width, images[i].height, images[i].rgb);
+        if (!owned_bmps[i].ptr) {
+            set_err(err, err_len, "mtmd_bitmap_init failed for image %zu (%ux%u)", i, images[i].width, images[i].height);
+            return -1;
+        }
+        if (is_video) {
+            mtmd_bitmap_set_is_video(owned_bmps[i].ptr, true);
+        }
+        bmps[i] = owned_bmps[i].ptr;
     }
 
     mtmd_input_text inp_text{};
@@ -193,18 +286,103 @@ static bool build_and_decode_multimodal(
     inp_text.add_special = add_special;
     inp_text.parse_special = true;
 
-    const mtmd_bitmap * bmps[1] = { bmp.ptr };
     scoped_chunks chunks;
     chunks.ptr = mtmd_input_chunks_init();
-    const int32_t tok_rc = mtmd_tokenize(eng->mtmd, chunks.ptr, &inp_text, bmps, 1);
+    const int32_t tok_rc = mtmd_tokenize(eng->mtmd, chunks.ptr, &inp_text, bmps.data(), bmps.size());
     if (tok_rc != 0) {
         set_err(err, err_len, "mtmd_tokenize failed (code %d)", tok_rc);
-        return false;
+        return -2;
     }
 
     const size_t n_chunks = mtmd_input_chunks_size(chunks.ptr);
-    std::vector<std::vector<float>> encoded_storage;
-    encoded_storage.reserve(2);
+    const llama_pos n_ctx = static_cast<llama_pos>(llama_n_ctx(eng->ctx));
+    const int32_t n_batch = static_cast<int32_t>(llama_n_batch(eng->ctx));
+    const int32_t n_ubatch = static_cast<int32_t>(llama_n_ubatch(eng->ctx));
+
+    // Pre-check sequence length before running vision encoders.
+    int32_t planned_tokens = 0;
+    for (size_t ci = 0; ci < n_chunks; ++ci) {
+        const mtmd_input_chunk * chunk = mtmd_input_chunks_get(chunks.ptr, ci);
+        const auto ctype = mtmd_input_chunk_get_type(chunk);
+        if (ctype == MTMD_INPUT_CHUNK_TYPE_TEXT) {
+            size_t nt = 0;
+            (void) mtmd_input_chunk_get_tokens_text(chunk, &nt);
+            planned_tokens += static_cast<int32_t>(nt);
+        } else if (ctype == MTMD_INPUT_CHUNK_TYPE_IMAGE) {
+            planned_tokens += static_cast<int32_t>(mtmd_input_chunk_get_n_tokens(chunk));
+        } else {
+            set_err(err, err_len, "unsupported mtmd chunk type %d", static_cast<int>(ctype));
+            return -2;
+        }
+    }
+    if (planned_tokens <= 0) {
+        set_err(err, err_len, "multimodal prompt produced zero tokens");
+        return -2;
+    }
+    // Non-causal embedding models require n_ubatch >= total_tokens in llama.cpp.
+    const int32_t max_tokens = eng->embeddings
+        ? std::min(static_cast<int32_t>(n_ctx), std::min(n_batch, n_ubatch))
+        : std::min(static_cast<int32_t>(n_ctx), n_batch);
+    if (planned_tokens > max_tokens) {
+        set_err(
+            err, err_len,
+            "prompt too long (%d tokens; n_ctx=%d, n_batch=%d, n_ubatch=%d)",
+            planned_tokens, static_cast<int>(n_ctx), n_batch, n_ubatch);
+        return -10;
+    }
+
+    // Encode all image chunks (batched for multi-frame inputs, sequential fallback on rc != 0).
+    std::vector<std::vector<float>> encoded_storage(n_chunks);
+    if (n_images > 1) {
+        scoped_mtmd_batch mbatch;
+        mbatch.ptr = mtmd_batch_init(eng->mtmd);
+        std::vector<std::pair<size_t, const mtmd_input_chunk *>> pending;
+        pending.reserve(n_images);
+        for (size_t ci = 0; ci < n_chunks; ++ci) {
+            const mtmd_input_chunk * chunk = mtmd_input_chunks_get(chunks.ptr, ci);
+            if (mtmd_input_chunk_get_type(chunk) != MTMD_INPUT_CHUNK_TYPE_IMAGE) {
+                continue;
+            }
+            if (!mbatch.ptr) {
+                if (!encode_single_image_chunk(eng, chunk, encoded_storage[ci], err, err_len)) {
+                    return -2;
+                }
+                continue;
+            }
+            const int32_t add_rc = mtmd_batch_add_chunk(mbatch.ptr, chunk);
+            if (add_rc == 0) {
+                pending.emplace_back(ci, chunk);
+            } else if (add_rc == 2) {
+                // Batch full — flush pending, then start a new batch with this chunk.
+                if (!flush_mtmd_batch(eng, mbatch.ptr, pending, encoded_storage, err, err_len)) {
+                    return -2;
+                }
+                const int32_t retry_rc = mtmd_batch_add_chunk(mbatch.ptr, chunk);
+                if (retry_rc == 0) {
+                    pending.emplace_back(ci, chunk);
+                } else if (!encode_single_image_chunk(eng, chunk, encoded_storage[ci], err, err_len)) {
+                    return -2;
+                }
+            } else {
+                // Cannot batch (e.g. differing shape or unsupported encoder) — encode sequentially.
+                if (!encode_single_image_chunk(eng, chunk, encoded_storage[ci], err, err_len)) {
+                    return -2;
+                }
+            }
+        }
+        if (mbatch.ptr && !flush_mtmd_batch(eng, mbatch.ptr, pending, encoded_storage, err, err_len)) {
+            return -2;
+        }
+    } else {
+        for (size_t ci = 0; ci < n_chunks; ++ci) {
+            const mtmd_input_chunk * chunk = mtmd_input_chunks_get(chunks.ptr, ci);
+            if (mtmd_input_chunk_get_type(chunk) == MTMD_INPUT_CHUNK_TYPE_IMAGE) {
+                if (!encode_single_image_chunk(eng, chunk, encoded_storage[ci], err, err_len)) {
+                    return -2;
+                }
+            }
+        }
+    }
 
     llama_memory_clear(llama_get_memory(eng->ctx), true);
 
@@ -212,13 +390,10 @@ static bool build_and_decode_multimodal(
     batch.ptr = llama_batch_ext_init(eng->ctx);
     if (!batch.ptr) {
         set_err(err, err_len, "llama_batch_ext_init failed");
-        return false;
+        return -2;
     }
 
     const bool mrope = eng->use_mrope;
-    const llama_pos n_ctx = static_cast<llama_pos>(llama_n_ctx(eng->ctx));
-    const int32_t n_batch = static_cast<int32_t>(llama_n_batch(eng->ctx));
-
     llama_pos cur_pos = 0;
     int32_t total_tokens = 0;
     int32_t vis_start = -1;
@@ -238,7 +413,7 @@ static bool build_and_decode_multimodal(
                 const int32_t idx = llama_batch_ext_add_token(batch.ptr, 0, toks[j]);
                 if (idx < 0) {
                     set_err(err, err_len, "llama_batch_ext_add_token failed (%d, total=%d, n_batch=%d)", idx, total_tokens, n_batch);
-                    return false;
+                    return -2;
                 }
                 llama_pos p[4] = { cur_pos, cur_pos, cur_pos, cur_pos };
                 llama_batch_ext_set_pos(batch.ptr, idx, p);
@@ -246,25 +421,13 @@ static bool build_and_decode_multimodal(
                 total_tokens += 1;
             }
         } else if (ctype == MTMD_INPUT_CHUNK_TYPE_IMAGE) {
-            const int32_t enc_rc = mtmd_encode_chunk(eng->mtmd, chunk);
-            if (enc_rc != 0) {
-                set_err(err, err_len, "mtmd_encode_chunk failed (code %d)", enc_rc);
-                return false;
-            }
             const mtmd_image_tokens * img_toks = mtmd_input_chunk_get_tokens_image(chunk);
-            if (!img_toks) {
-                set_err(err, err_len, "mtmd_input_chunk_get_tokens_image returned null");
-                return false;
+            const size_t n_img = img_toks ? mtmd_image_tokens_get_n_tokens(img_toks) : 0;
+            const float * stored = encoded_storage[ci].data();
+            if (!stored || n_img == 0) {
+                set_err(err, err_len, "missing encoded embeddings for image chunk %zu", ci);
+                return -2;
             }
-            const size_t n_img = mtmd_image_tokens_get_n_tokens(img_toks);
-            const float * raw = mtmd_get_output_embd(eng->mtmd);
-            if (!raw || n_img == 0) {
-                set_err(err, err_len, "mtmd_get_output_embd returned empty data");
-                return false;
-            }
-            const size_t n_floats = n_img * static_cast<size_t>(eng->n_embd_inp);
-            encoded_storage.emplace_back(raw, raw + n_floats);
-            const float * stored = encoded_storage.back().data();
 
             if (vis_start < 0) {
                 vis_start = total_tokens;
@@ -277,7 +440,7 @@ static bool build_and_decode_multimodal(
                 const int32_t idx = llama_batch_ext_add_embd(batch.ptr, 0, embd);
                 if (idx < 0) {
                     set_err(err, err_len, "llama_batch_ext_add_embd failed (%d, r=%zu, n_img=%zu, n_batch=%d)", idx, r, n_img, n_batch);
-                    return false;
+                    return -2;
                 }
                 llama_pos p[4] = { cur_pos + static_cast<llama_pos>(r), cur_pos + static_cast<llama_pos>(r), cur_pos + static_cast<llama_pos>(r), cur_pos + static_cast<llama_pos>(r) };
                 if (mrope) {
@@ -295,19 +458,7 @@ static bool build_and_decode_multimodal(
             }
             cur_pos += mtmd_input_chunk_get_n_pos(chunk);
             total_tokens += static_cast<int32_t>(n_img);
-        } else {
-            set_err(err, err_len, "unsupported mtmd chunk type %d", static_cast<int>(ctype));
-            return false;
         }
-    }
-
-    if (total_tokens <= 0) {
-        set_err(err, err_len, "multimodal prompt produced zero tokens");
-        return false;
-    }
-    if (total_tokens > n_ctx || total_tokens > n_batch) {
-        set_err(err, err_len, "prompt too long (%d tokens; n_ctx=%d, n_batch=%d)", total_tokens, static_cast<int>(n_ctx), n_batch);
-        return false;
     }
 
     if (output_all_embd) {
@@ -323,7 +474,7 @@ static bool build_and_decode_multimodal(
     const int32_t rc = llama_process(eng->ctx, LLAMA_PROCESS_TYPE_DECODE, batch.ptr);
     if (rc != 0) {
         set_err(err, err_len, "llama_process(DECODE) failed with code %d (n_tokens=%d)", rc, total_tokens);
-        return false;
+        return -2;
     }
 
     out_n_tokens = total_tokens;
@@ -336,7 +487,7 @@ static bool build_and_decode_multimodal(
         out_grid_w = 0;
         out_grid_h = 0;
     }
-    return true;
+    return 0;
 }
 
 extern "C" {
@@ -589,6 +740,10 @@ int32_t lumen_llama_used_gpu(const lumen_llama_engine * eng) {
     return eng && eng->used_gpu ? 1 : 0;
 }
 
+int32_t lumen_llama_n_ubatch(const lumen_llama_engine * eng) {
+    return (eng && eng->ctx) ? static_cast<int32_t>(llama_n_ubatch(eng->ctx)) : 0;
+}
+
 int32_t lumen_llama_embed_text(
     lumen_llama_engine * eng,
     const char * text,
@@ -697,18 +852,18 @@ int32_t lumen_llama_embed_text(
     }
 }
 
-int32_t lumen_llama_embed_image_rgb(
+int32_t lumen_llama_embed_images_rgb(
     lumen_llama_engine * eng,
     const char * prefix,
     const char * suffix,
-    const uint8_t * rgb,
-    uint32_t width,
-    uint32_t height,
+    const lumen_llama_rgb_image * images,
+    size_t n_images,
+    int32_t is_video,
     lumen_llama_emb_result * out,
     char * err,
     size_t err_len) {
-    if (!eng || !rgb || !out || width == 0 || height == 0) {
-        set_err(err, err_len, "invalid argument to lumen_llama_embed_image_rgb");
+    if (!eng || !images || n_images == 0 || !out) {
+        set_err(err, err_len, "invalid argument to lumen_llama_embed_images_rgb");
         return -1;
     }
     std::memset(out, 0, sizeof(*out));
@@ -717,15 +872,18 @@ int32_t lumen_llama_embed_image_rgb(
     try {
         std::string prompt;
         if (prefix) prompt.append(prefix);
-        prompt.append(LUMEN_MEDIA_MARKER);
+        for (size_t i = 0; i < n_images; ++i) {
+            prompt.append(LUMEN_MEDIA_MARKER);
+        }
         if (suffix) prompt.append(suffix);
 
         const bool unpooled = (eng->pooling == LLAMA_POOLING_TYPE_NONE);
         int32_t n_tokens = 0, vis_start = -1, vis_count = 0, grid_w = 0, grid_h = 0;
-        if (!build_and_decode_multimodal(
-                eng, prompt, true, rgb, width, height, unpooled, false,
-                n_tokens, vis_start, vis_count, grid_w, grid_h, err, err_len)) {
-            return -2;
+        const int32_t dec_rc = build_and_decode_multimodal(
+                eng, prompt, true, images, n_images, is_video != 0, unpooled, false,
+                n_tokens, vis_start, vis_count, grid_w, grid_h, err, err_len);
+        if (dec_rc != 0) {
+            return dec_rc;
         }
 
         const int32_t dim = eng->n_embd_out;
@@ -777,12 +935,30 @@ int32_t lumen_llama_embed_image_rgb(
         }
         return 0;
     } catch (const std::exception & e) {
-        set_err(err, err_len, "exception in lumen_llama_embed_image_rgb: %s", e.what());
+        set_err(err, err_len, "exception in lumen_llama_embed_images_rgb: %s", e.what());
         return -99;
     } catch (...) {
-        set_err(err, err_len, "unknown exception in lumen_llama_embed_image_rgb");
+        set_err(err, err_len, "unknown exception in lumen_llama_embed_images_rgb");
         return -99;
     }
+}
+
+int32_t lumen_llama_embed_image_rgb(
+    lumen_llama_engine * eng,
+    const char * prefix,
+    const char * suffix,
+    const uint8_t * rgb,
+    uint32_t width,
+    uint32_t height,
+    lumen_llama_emb_result * out,
+    char * err,
+    size_t err_len) {
+    if (!rgb || width == 0 || height == 0) {
+        set_err(err, err_len, "invalid argument to lumen_llama_embed_image_rgb");
+        return -1;
+    }
+    const lumen_llama_rgb_image img = { rgb, width, height };
+    return lumen_llama_embed_images_rgb(eng, prefix, suffix, &img, 1, 0, out, err, err_len);
 }
 
 int32_t lumen_llama_verify_lfm3_d1_rgb(
@@ -814,10 +990,11 @@ int32_t lumen_llama_verify_lfm3_d1_rgb(
             "' expect to see this image?\n\nReply with yes or no only."
             "<|im_end|>\n<|im_start|>assistant\n<think></think>");
 
+        const lumen_llama_rgb_image single_img = { rgb, width, height };
         int32_t n_tokens = 0, vis_start = -1, vis_count = 0, grid_w = 0, grid_h = 0;
-        if (!build_and_decode_multimodal(
-                eng, prompt, false, rgb, width, height, false, true,
-                n_tokens, vis_start, vis_count, grid_w, grid_h, err, err_len)) {
+        if (build_and_decode_multimodal(
+                eng, prompt, false, &single_img, 1, false, false, true,
+                n_tokens, vis_start, vis_count, grid_w, grid_h, err, err_len) != 0) {
             return -3;
         }
 

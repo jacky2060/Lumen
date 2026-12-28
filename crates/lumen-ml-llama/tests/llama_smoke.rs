@@ -88,6 +88,69 @@ fn smoke_eg2_gguf_parity() {
 
 #[test]
 #[ignore = "requires local GGUF weights under /home/jacky/AI/Models and dist/wikimedia-demo"]
+fn smoke_eg2_gguf_video_parity() {
+    use std::time::Instant;
+    let model = Path::new("/home/jacky/AI/Models/Embedding/embeddinggemma-2-Q8_0.gguf");
+    let mmproj = Path::new("/home/jacky/AI/Models/Embedding/mmproj-BF16-embeddinggemma-2.gguf");
+    assert!(model.exists() && mmproj.exists());
+
+    let cake_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../dist/wikimedia-demo/Food/Apple_cake_with_vanilla_ice_cream_2.jpg");
+    let sign_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../dist/wikimedia-demo/Signs/Bar-neon-sign-11291208084Hn6.jpg");
+    let resize_uniform = |p: &Path| -> RgbFrame {
+        let img = image::open(p)
+            .unwrap()
+            .resize_exact(512, 384, image::imageops::FilterType::Triangle)
+            .to_rgb8();
+        RgbFrame::new(512, 384, img.into_raw()).unwrap()
+    };
+    let cake_f = resize_uniform(&cake_path);
+    let sign_f = resize_uniform(&sign_path);
+    let frames_12: Vec<RgbFrame> = (0..12).map(|_| cake_f.clone()).collect();
+    let sign_frames_6: Vec<RgbFrame> = (0..6).map(|_| sign_f.clone()).collect();
+    let frames_20: Vec<RgbFrame> = (0..20).map(|i| if i % 2 == 0 { cake_f.clone() } else { sign_f.clone() }).collect();
+
+    let eng = LlamaEmbeddingGemma2Engine::load_from_paths(model, mmproj, ExecutionPreference::WebGpuThenCpu).unwrap();
+    let q_food = eng.embed_text("yummy food").unwrap();
+
+    // 1. Single-pass 12 uniform frames (must fit inside n_ubatch=4096 at 280 tokens/frame).
+    let t0 = Instant::now();
+    let v12 = eng.embed_video(&frames_12).unwrap();
+    let dt12 = t0.elapsed();
+    let norm12: f32 = v12.iter().map(|x| x * x).sum::<f32>().sqrt();
+    assert!((norm12 - 1.0).abs() < 1e-3, "expected unit norm, got {norm12}");
+
+    let v_sign = eng.embed_video(&sign_frames_6).unwrap();
+    let s_cake: f32 = q_food.iter().zip(v12.iter()).map(|(a, b)| a * b).sum();
+    let s_sign: f32 = q_food.iter().zip(v_sign.iter()).map(|(a, b)| a * b).sum();
+
+    // Compare against single-image embedding of the same uniform frame.
+    let t1 = Instant::now();
+    let v1 = eng.embed_image(&cake_f).unwrap();
+    let dt1 = t1.elapsed();
+    let cos_12_vs_1: f32 = v12.iter().zip(v1.iter()).map(|(a, b)| a * b).sum();
+
+    // 2. Window fallback: 20 frames exceed n_ubatch=4096 and must split cleanly.
+    let t2 = Instant::now();
+    let v20 = eng.embed_video(&frames_20).unwrap();
+    let dt20 = t2.elapsed();
+    let norm20: f32 = v20.iter().map(|x| x * x).sum::<f32>().sqrt();
+    assert!((norm20 - 1.0).abs() < 1e-3, "expected unit norm for 20-frame fallback, got {norm20}");
+
+    eprintln!(
+        "EG2 video: ep={} 12f={:.2}s ({:.0}ms/f) 1f={:.2}s cake={s_cake:.4} sign={s_sign:.4} cos(12f,1f)={cos_12_vs_1:.4} 20f_windowed={:.2}s",
+        eng.descriptor().active_ep,
+        dt12.as_secs_f64(),
+        dt12.as_secs_f64() * 1000.0 / 12.0,
+        dt1.as_secs_f64(),
+        dt20.as_secs_f64(),
+    );
+    assert!(s_cake > s_sign, "expected cake video ({s_cake}) > sign video ({s_sign})");
+}
+
+#[test]
+#[ignore = "requires local GGUF weights under /home/jacky/AI/Models and dist/wikimedia-demo"]
 fn smoke_stripped_mmproj_parity() {
     use lumen_ml_ort::strip_gguf_audio_encoder_in_place;
     let tmp = std::env::temp_dir().join("lumen-strip-smoke");

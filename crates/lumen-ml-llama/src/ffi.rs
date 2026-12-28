@@ -40,6 +40,13 @@ struct LumenLlamaEmbResult {
 }
 
 #[repr(C)]
+struct LumenLlamaRgbImage {
+    rgb: *const u8,
+    width: u32,
+    height: u32,
+}
+
+#[repr(C)]
 pub struct D1RawResult {
     pub p_noul: f32,
     pub logit_yes: f32,
@@ -58,6 +65,7 @@ unsafe extern "C" {
     fn lumen_llama_free(eng: *mut LumenLlamaEngineRaw);
     fn lumen_llama_embd_out(eng: *const LumenLlamaEngineRaw) -> i32;
     fn lumen_llama_used_gpu(eng: *const LumenLlamaEngineRaw) -> i32;
+    fn lumen_llama_n_ubatch(eng: *const LumenLlamaEngineRaw) -> i32;
     fn lumen_llama_embed_text(
         eng: *mut LumenLlamaEngineRaw,
         text: *const c_char,
@@ -72,6 +80,17 @@ unsafe extern "C" {
         rgb: *const u8,
         width: u32,
         height: u32,
+        out: *mut LumenLlamaEmbResult,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> i32;
+    fn lumen_llama_embed_images_rgb(
+        eng: *mut LumenLlamaEngineRaw,
+        prefix: *const c_char,
+        suffix: *const c_char,
+        images: *const LumenLlamaRgbImage,
+        n_images: usize,
+        is_video: i32,
         out: *mut LumenLlamaEmbResult,
         err: *mut c_char,
         err_len: usize,
@@ -107,6 +126,11 @@ pub fn resolve_use_gpu(ep: ExecutionPreference) -> bool {
         return false;
     }
     has_gpu_backend()
+}
+
+pub(crate) enum EmbedImagesError {
+    TooManyTokens,
+    Other(MlError),
 }
 
 pub struct EmbOutput {
@@ -212,6 +236,11 @@ impl LlamaEngine {
         self.n_embd_out
     }
 
+    pub fn n_ubatch(&self) -> usize {
+        let guard = self.inner.lock();
+        unsafe { lumen_llama_n_ubatch(guard.0.as_ptr()) }.max(0) as usize
+    }
+
     pub fn embed_text(&self, text: &str) -> Result<EmbOutput, MlError> {
         let text_c = CString::new(text)
             .map_err(|e| MlError::InvalidInput(format!("text contains NUL: {e}")))?;
@@ -285,6 +314,69 @@ impl LlamaEngine {
                 "llama embed_image failed ({rc}): {}",
                 err_buf_to_string(&err)
             )));
+        }
+        Ok(copy_and_free_emb(out))
+    }
+
+    pub(crate) fn embed_images(
+        &self,
+        prefix: &str,
+        suffix: &str,
+        frames: &[RgbFrame],
+        is_video: bool,
+    ) -> Result<EmbOutput, EmbedImagesError> {
+        if frames.is_empty() {
+            return Err(EmbedImagesError::Other(MlError::InvalidInput(
+                "empty image slice".into(),
+            )));
+        }
+        let prefix_c = CString::new(prefix).map_err(|e| {
+            EmbedImagesError::Other(MlError::InvalidInput(format!("prefix contains NUL: {e}")))
+        })?;
+        let suffix_c = CString::new(suffix).map_err(|e| {
+            EmbedImagesError::Other(MlError::InvalidInput(format!("suffix contains NUL: {e}")))
+        })?;
+        let raw_imgs: Vec<LumenLlamaRgbImage> = frames
+            .iter()
+            .map(|f| LumenLlamaRgbImage {
+                rgb: f.data.as_ptr(),
+                width: f.width,
+                height: f.height,
+            })
+            .collect();
+        let mut out = LumenLlamaEmbResult {
+            data: ptr::null_mut(),
+            n_tokens: 0,
+            n_embd_out: 0,
+            vis_start: -1,
+            vis_count: 0,
+            grid_w: 0,
+            grid_h: 0,
+        };
+        let mut err = [0u8; 512];
+        let guard = self.inner.lock();
+        let rc = unsafe {
+            lumen_llama_embed_images_rgb(
+                guard.0.as_ptr(),
+                prefix_c.as_ptr(),
+                suffix_c.as_ptr(),
+                raw_imgs.as_ptr(),
+                raw_imgs.len(),
+                if is_video { 1 } else { 0 },
+                &mut out,
+                err.as_mut_ptr() as *mut c_char,
+                err.len(),
+            )
+        };
+        if rc != 0 {
+            unsafe { lumen_llama_free_emb(&mut out) };
+            let msg = err_buf_to_string(&err);
+            if rc == -10 {
+                return Err(EmbedImagesError::TooManyTokens);
+            }
+            return Err(EmbedImagesError::Other(MlError::Runtime(format!(
+                "llama embed_images failed ({rc}): {msg}"
+            ))));
         }
         Ok(copy_and_free_emb(out))
     }

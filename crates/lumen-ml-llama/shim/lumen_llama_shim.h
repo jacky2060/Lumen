@@ -53,9 +53,16 @@ lumen_llama_engine * lumen_llama_load(
 
 void lumen_llama_free(lumen_llama_engine * eng);
 
+typedef struct {
+    const uint8_t * rgb;
+    uint32_t width;
+    uint32_t height;
+} lumen_llama_rgb_image;
+
 int32_t lumen_llama_embd_out(const lumen_llama_engine * eng);
 int32_t lumen_llama_pooling_type(const lumen_llama_engine * eng);
 int32_t lumen_llama_used_gpu(const lumen_llama_engine * eng);
+int32_t lumen_llama_n_ubatch(const lumen_llama_engine * eng);
 
 /* Embeds text (returns 0 on success, non-zero on error). */
 int32_t lumen_llama_embed_text(
@@ -74,6 +81,21 @@ int32_t lumen_llama_embed_image_rgb(
     const uint8_t * rgb,
     uint32_t width,
     uint32_t height,
+    lumen_llama_emb_result * out,
+    char * err,
+    size_t err_len);
+
+/* Embeds one or more RGB images/video frames in a single multimodal sequence wrapped in
+   `prefix + ("<__media__>" * n_images) + suffix` (no text timestamps).
+   Returns 0 on success, -10 if total_tokens exceeds n_ctx/n_batch/n_ubatch (caller can split
+   into smaller windows), or another non-zero code on error. */
+int32_t lumen_llama_embed_images_rgb(
+    lumen_llama_engine * eng,
+    const char * prefix,
+    const char * suffix,
+    const lumen_llama_rgb_image * images,
+    size_t n_images,
+    int32_t is_video,
     lumen_llama_emb_result * out,
     char * err,
     size_t err_len);

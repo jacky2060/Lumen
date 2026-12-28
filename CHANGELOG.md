@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-28
+
+### Added
+- Native single-pass multi-frame video embedding for **EmbeddingGemma 2 (GGUF / Vulkan)** via `libmtmd` (`lumen_llama_embed_images_rgb`), encoding all extracted frames jointly with cross-frame attention (`<bos> (<|image> <frame> <image|>)+ <eos>`), uniform-shape `mtmd_batch_encode` vision batching with sequential fallback, and automatic multi-window splitting when frame counts exceed `n_ubatch`.
+
+### Changed
+- Set `EmbeddingGemma 2 (GGUF / Vulkan)` context to `n_ctx = n_batch = n_ubatch = 4096` (default `280` tokens/frame) across all platforms so 12-frame videos fit in a single non-causal decode pass (`3,386` tokens).
+- Prebuilt `llama.cpp` inside both CI/Release containers (`Containerfile.appimage` and `Containerfile.android`) with a `LLAMA_CPP_PREBUILT_DIR` fast path in `build.rs` and `commit.txt`/`target.txt` safety guards; moved `ci.yml`'s `android-build` job onto `Containerfile.android`.
+
+### Fixed
+- Fixed Release CI (`release.yml`): added `submodules: recursive` to both `appimage` and `apk` checkout steps, installed `libvulkan-dev` and `glslc` in `Containerfile.android`, copied `libllama*.so`/`libmtmd*.so`/`libggml*.so`/`libc++_shared.so` into `jniLibs` in `scripts/build-apk.sh`, aligned `ci.yml` container tag hash length to 12 chars, and added a fast-fail `CMakeLists.txt` check in `build.rs`.
+
 ## [0.4.0] - 2026-12-28
 
 ### Added
