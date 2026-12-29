@@ -1,7 +1,6 @@
 use super::CLIPBOARD;
 use arboard::Clipboard;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 pub fn share_file(path: &Path) -> Result<String, String> {
     use std::collections::HashMap;
@@ -98,7 +97,7 @@ fn copy_file_list_to_clipboard(paths: &[PathBuf]) -> Result<String, String> {
 }
 
 pub fn open_external(path: &Path) -> Result<(), String> {
-    Command::new("xdg-open")
+    lumen_media::host_command("xdg-open")
         .arg(path)
         .spawn()
         .map(|_| ())
@@ -106,7 +105,7 @@ pub fn open_external(path: &Path) -> Result<(), String> {
 }
 
 pub fn open_url(url: &str) -> Result<(), String> {
-    Command::new("xdg-open")
+    lumen_media::host_command("xdg-open")
         .arg(url)
         .spawn()
         .map(|_| ())

@@ -11,6 +11,50 @@ pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const IMAGE_DECODE_TIMEOUT: Duration = Duration::from_secs(30);
 const FRAME_EXTRACT_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Builds a `Command` for a host external tool (`ffmpeg`, `ffprobe`, `xdg-open`, etc.)
+/// without letting an AppImage's bundled `LD_LIBRARY_PATH` hijack the child process's
+/// system libraries (e.g. minimal playback-only `libav*.so*` lacking `image2pipe`).
+pub fn host_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut cmd = Command::new(program);
+    strip_appimage_ld_library_path(&mut cmd);
+    cmd
+}
+
+fn filter_appimage_ld_path(current: &str, appdir: &str) -> String {
+    let prefix = appdir.trim_end_matches('/');
+    if prefix.is_empty() {
+        return current.to_string();
+    }
+    current
+        .split(':')
+        .filter(|seg| {
+            let s = seg.trim_end_matches('/');
+            !s.is_empty() && s != prefix && !s.starts_with(&format!("{prefix}/"))
+        })
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+fn strip_appimage_ld_library_path(cmd: &mut Command) {
+    if let Ok(orig) = std::env::var("LUMEN_ORIG_LD_LIBRARY_PATH") {
+        if orig.is_empty() {
+            cmd.env_remove("LD_LIBRARY_PATH");
+        } else {
+            cmd.env("LD_LIBRARY_PATH", orig);
+        }
+        cmd.env_remove("LUMEN_ORIG_LD_LIBRARY_PATH");
+        return;
+    }
+    if let (Ok(appdir), Ok(cur)) = (std::env::var("APPDIR"), std::env::var("LD_LIBRARY_PATH")) {
+        let filtered = filter_appimage_ld_path(&cur, &appdir);
+        if filtered.is_empty() {
+            cmd.env_remove("LD_LIBRARY_PATH");
+        } else if filtered != cur {
+            cmd.env("LD_LIBRARY_PATH", filtered);
+        }
+    }
+}
+
 /// Runs an external media command with a hard wall-clock timeout while draining stdout/stderr
 /// on background threads to avoid pipe-buffer deadlocks.
 pub(crate) fn run_command_with_timeout(
@@ -126,7 +170,7 @@ pub fn probe_video(path: &Path) -> Result<MediaMetadata> {
     if let Some(res) = crate::hooks::media_hooks().and_then(|h| h.probe_video(path)) {
         return res;
     }
-    let mut cmd = Command::new("ffprobe");
+    let mut cmd = host_command("ffprobe");
     cmd.args([
         "-v",
         "error",
@@ -245,7 +289,7 @@ pub fn extract_video_poster(path: &Path, max_edge: u32) -> Result<DynamicImage> 
     let filter = format!(
         "scale=w='if(gte(iw,ih),min(iw,{max_edge}),-2)':h='if(gte(iw,ih),-2,min(ih,{max_edge}))'"
     );
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = host_command("ffmpeg");
     cmd.args(["-v", "error", "-ss", "0.5", "-i"])
         .arg(path)
         .args([
@@ -265,7 +309,7 @@ pub fn extract_video_poster(path: &Path, max_edge: u32) -> Result<DynamicImage> 
     let bytes = if output.status.success() && !output.stdout.is_empty() {
         output.stdout
     } else {
-        let mut retry_cmd = Command::new("ffmpeg");
+        let mut retry_cmd = host_command("ffmpeg");
         retry_cmd
             .args(["-v", "error", "-i"])
             .arg(path)
@@ -324,7 +368,7 @@ pub fn extract_video_frames(
     );
     let max_str = count.to_string();
 
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = host_command("ffmpeg");
     cmd.args(["-v", "error", "-i"])
         .arg(path)
         .args([
@@ -349,10 +393,29 @@ pub fn extract_video_frames(
         }
     }
 
+    let mut poster_err = None;
     if frames.is_empty() {
         // Fallback for ultra-short clips where the fps filter emits 0 frames.
-        if let Ok(poster) = extract_video_poster(path, max_edge) {
-            frames.push(poster);
+        match extract_video_poster(path, max_edge) {
+            Ok(poster) => frames.push(poster),
+            Err(e) => poster_err = Some(e),
+        }
+    }
+    if frames.is_empty() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if !stderr.is_empty() || !output.status.success() {
+            let detail = if !stderr.is_empty() {
+                stderr
+            } else {
+                format!("exit status {}", output.status)
+            };
+            return Err(LumenError::MediaDecode {
+                path: path.to_path_buf(),
+                message: format!("ffmpeg frame extraction failed: {detail}"),
+            });
+        }
+        if let Some(err) = poster_err {
+            return Err(err);
         }
     }
     Ok(frames)
@@ -372,9 +435,21 @@ mod tests {
         );
         match res {
             Ok(frames) => assert!(frames.is_empty()),
-            Err(LumenError::ExternalTool { tool: "ffmpeg", .. }) => {}
+            Err(LumenError::MediaDecode { .. })
+            | Err(LumenError::ExternalTool { tool: "ffmpeg", .. }) => {}
             Err(other) => panic!("unexpected error: {other}"),
         }
+    }
+
+    #[test]
+    fn filter_appimage_ld_path_removes_only_mount_entries() {
+        let cur = "/tmp/.mount_lumen.AbC/usr/bin/lib:/tmp/.mount_lumen.AbC/usr/lib:/opt/custom/lib:/tmp/.mount_lumen.AbC";
+        let got = filter_appimage_ld_path(cur, "/tmp/.mount_lumen.AbC");
+        assert_eq!(got, "/opt/custom/lib");
+        assert_eq!(
+            filter_appimage_ld_path("/tmp/.mount_lumen.AbC/usr/bin/lib", "/tmp/.mount_lumen.AbC"),
+            ""
+        );
     }
 
     #[test]

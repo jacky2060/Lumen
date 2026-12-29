@@ -226,7 +226,7 @@ fn decode_via_ffmpeg_image(path: &Path) -> Result<DynamicImage> {
     if let Some(res) = crate::hooks::media_hooks().and_then(|h| h.decode_image_fallback(path)) {
         return res;
     }
-    let mut cmd = std::process::Command::new("ffmpeg");
+    let mut cmd = crate::video::host_command("ffmpeg");
     cmd.args(["-v", "error", "-protocol_whitelist", "file,pipe", "-i"])
         .arg(path)
         .args(["-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"]);

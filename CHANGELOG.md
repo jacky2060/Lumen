@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-29
+
+### Fixed
+- Fixed host `ffmpeg`/`ffprobe`/`xdg-open` failing inside the Linux AppImage due to inherited `LD_LIBRARY_PATH` hijacking Lumen's bundled minimal playback-only `libav*.so*` (e.g. `Requested output format 'image2pipe' is not known`). `build-appimage.sh` now saves `LUMEN_ORIG_LD_LIBRARY_PATH`, and `lumen_media::host_command()` restores it or strips `$APPDIR`-prefixed entries for `probe_video`, `extract_video_poster`, `extract_video_frames`, HEIC/RAW `ffmpeg` fallback, and Linux `xdg-open`.
+- Surfaced `ffmpeg` stderr/exit status in `extract_video_frames()` when zero frames are extracted instead of returning an opaque `"no video frames extracted"` error.
+
 ## [0.4.2] - 2026-12-29
 
 ### Added

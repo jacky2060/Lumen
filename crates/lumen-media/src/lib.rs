@@ -20,6 +20,6 @@ pub use formats::{classify_path, is_supported_extension, MediaFormat};
 pub use hash::sha256_file;
 pub use hooks::{load_os_thumbnail, set_media_hooks, MediaHooks};
 pub use thumbs::{fast_thumb_key, resolve_thumb_key, ThumbnailCache, ThumbnailKey};
-pub use video::{extract_video_frames, extract_video_poster, probe_video};
+pub use video::{extract_video_frames, extract_video_poster, host_command, probe_video};
 pub use walker::{build_ignore_set, walk_media_dirs, DiscoveredFile};
 pub use watcher::{MediaWatchEvent, MediaWatcher};
