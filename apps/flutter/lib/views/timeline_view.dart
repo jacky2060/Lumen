@@ -14,10 +14,12 @@ class TimelineView extends StatefulWidget {
     super.key,
     required this.isCompact,
     required this.bottomClearance,
+    this.showInlineHeader = false,
   });
 
   final bool isCompact;
   final double bottomClearance;
+  final bool showInlineHeader;
 
   @override
   State<TimelineView> createState() => _TimelineViewState();
@@ -151,9 +153,18 @@ class _TimelineViewState extends State<TimelineView> {
                             ),
                           ),
                           const SizedBox(width: 8),
+                        ] else if (widget.showInlineHeader) ...[
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 320),
+                            child: InlineHeaderProgress(
+                              title: 'Photos',
+                              subtitle: s.statsSummary,
+                            ),
+                          ),
+                          const Spacer(),
                         ] else ...[
                           Text(
-                            'Timeline',
+                            'Photos',
                             style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                                   fontWeight: FontWeight.w700,
                                 ),

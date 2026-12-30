@@ -509,6 +509,117 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('AdaptiveShell medium view shows InlineHeaderProgress, statsSummary, and rail progress ring', (tester) async {
+    tester.view.physicalSize = const Size(744, 1133);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final state = LumenState(platform: PlatformBridge())
+      ..activeTab = LumenTab.timeline
+      ..initialized = true
+      ..onboardingCompleted = true
+      ..totalAssets = 10413
+      ..favoriteCount = 5
+      ..duplicateCount = 16;
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<LumenState>.value(
+        value: state,
+        child: const MaterialApp(home: AdaptiveShell()),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byType(NavigationBar), findsNothing);
+    expect(find.byIcon(Icons.radar_rounded), findsOneWidget);
+    expect(find.text('Photos'), findsNWidgets(2)); // header + filter chip
+    expect(find.text('10413 items • 5 fav • 16 dup'), findsOneWidget);
+
+    // Active scan shows inline header pill AND collapsed rail progress ring button.
+    state
+      ..scanActive = true
+      ..scanPhase = 'Indexing'
+      ..scanDone = 711
+      ..scanTotal = 839
+      ..scanProgress = 711 / 839
+      ..scanCurrentFile = 'photo.jpg';
+    state.notifyListeners();
+    await tester.pump();
+
+    expect(find.text('711/839'), findsOneWidget);
+    final ring = find.byType(CircularProgressIndicator);
+    expect(ring, findsOneWidget);
+
+    // Tapping the collapsed rail ring opens the shared progress detail + Stop sheet.
+    await tester.tap(ring);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(FilledButton, 'Stop'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('LibraryView shortcut tiles scale cleanly without clipping or huge voids', (tester) async {
+    final state = LumenState(platform: PlatformBridge())
+      ..activeTab = LumenTab.library
+      ..initialized = true
+      ..onboardingCompleted = true
+      ..activeEngineInstalled = true
+      ..faceModelInstalled = true
+      ..ocrModelInstalled = true
+      ..embeddedCount = 456
+      ..totalEmbeddable = 4331
+      ..faceDone = 4323
+      ..faceTotal = 4331
+      ..ocrDone = 4323
+      ..ocrTotal = 4331
+      ..watcherStatus = 'Watching 4 folder(s)';
+
+    for (final (width, expectSingleRow) in [
+      (580.0, false), // wide compact: 2x2, compact height
+      (620.0, false), // narrow medium: 2x2 (content pane < 720)
+      (840.0, false), // expanded rail boundary: 2x2 (content pane ~612 < 720)
+      (1100.0, true), // wide desktop: 4x1 (content pane ~872 >= 720)
+    ]) {
+      tester.view.physicalSize = Size(width, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<LumenState>.value(
+          value: state,
+          child: const MaterialApp(home: AdaptiveShell()),
+        ),
+      );
+      await tester.pump();
+
+      final lib = find.byType(LibraryView);
+      final favTitle = tester.getTopLeft(find.descendant(of: lib, matching: find.text('Favorites')));
+      final smartTitle = tester.getTopLeft(find.descendant(of: lib, matching: find.text('Smart Index')));
+      final settingsTitle = tester.getTopLeft(find.descendant(of: lib, matching: find.text('Settings')));
+      final ocrRect = tester.getRect(find.descendant(of: lib, matching: find.text('OCR')));
+      final smartCard = find
+          .ancestor(
+            of: find.descendant(of: lib, matching: find.text('Smart Index')),
+            matching: find.byType(Card),
+          )
+          .first;
+      final smartRect = tester.getRect(smartCard);
+
+      // Zero vertical clipping of OCR row and no bloated 220px square void.
+      expect(ocrRect.bottom, lessThanOrEqualTo(smartRect.bottom), reason: 'width=$width');
+      expect(smartRect.height, lessThan(150), reason: 'width=$width');
+
+      if (expectSingleRow) {
+        expect(favTitle.dy, equals(smartTitle.dy), reason: 'width=$width');
+        expect(favTitle.dy, equals(settingsTitle.dy), reason: 'width=$width');
+      } else {
+        expect(settingsTitle.dy, greaterThan(favTitle.dy), reason: 'width=$width');
+      }
+      expect(tester.takeException(), isNull, reason: 'width=$width');
+    }
+  });
+
   testWidgets('DuplicatesView renders loading indicator and empty states cleanly', (tester) async {
     final state = LumenState(platform: PlatformBridge())
       ..activeTab = LumenTab.duplicates

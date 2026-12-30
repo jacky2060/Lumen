@@ -63,7 +63,7 @@ class InlineHeaderProgress extends StatelessWidget {
       borderRadius: BorderRadius.circular(14),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: () => _showProgressSheet(context, s),
+        onTap: () => showProgressSheet(context, s),
         child: Container(
           height: 46,
           padding: const EdgeInsets.fromLTRB(10, 6, 10, 7),
@@ -112,11 +112,7 @@ class InlineHeaderProgress extends StatelessWidget {
     );
   }
 
-  void _showProgressSheet(BuildContext context, LumenState s) {
-    unawaitedSheet(context, s);
-  }
-
-  Future<void> unawaitedSheet(BuildContext context, LumenState state) {
+  static Future<void> showProgressSheet(BuildContext context, LumenState state) {
     return showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,

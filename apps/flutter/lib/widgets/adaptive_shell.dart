@@ -13,6 +13,7 @@ import '../views/search_view.dart';
 import '../views/settings_view.dart';
 import '../views/timeline_view.dart';
 import '../views/viewer_overlay.dart';
+import '../widgets/inline_header_progress.dart';
 
 class AdaptiveShell extends StatelessWidget {
   const AdaptiveShell({super.key});
@@ -48,7 +49,11 @@ class AdaptiveShell extends StatelessWidget {
           final bottomClearance = isCompact ? 16.0 : 18.0;
 
           final content = switch (s.activeTab) {
-            LumenTab.timeline => TimelineView(isCompact: isCompact, bottomClearance: bottomClearance),
+            LumenTab.timeline => TimelineView(
+                isCompact: isCompact,
+                bottomClearance: bottomClearance,
+                showInlineHeader: !isExpanded,
+              ),
             LumenTab.search => SearchView(isCompact: isCompact, bottomClearance: bottomClearance),
             LumenTab.people => PeopleView(isCompact: isCompact, bottomClearance: bottomClearance),
             LumenTab.albums => CategoriesView(isCompact: isCompact, bottomClearance: bottomClearance),
@@ -372,11 +377,36 @@ class _Rail extends StatelessWidget {
                 ),
                 Padding(
                   padding: const EdgeInsets.only(bottom: 12),
-                  child: IconButton.filledTonal(
-                    tooltip: 'Scan All',
-                    icon: const Icon(Icons.radar_rounded),
-                    onPressed: state.scanActive ? null : state.runScanAll,
-                  ),
+                  child: (state.scanActive || state.downloadActive)
+                      ? IconButton.filledTonal(
+                          tooltip: state.scanActive
+                              ? '${state.scanStopping ? 'Stopping…' : (state.scanPhase.isNotEmpty ? state.scanPhase : 'Scanning')}'
+                                  '${state.scanTotal > 0 ? ' (${state.scanDone}/${state.scanTotal})' : ''}'
+                              : 'Downloading'
+                                  '${state.downloadProgress > 0 ? ' (${(state.downloadProgress * 100).round()}%)' : ''}',
+                          onPressed: () =>
+                              InlineHeaderProgress.showProgressSheet(context, state),
+                          icon: SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.5,
+                              value: (state.scanActive
+                                          ? state.scanProgress
+                                          : state.downloadProgress) >
+                                      0
+                                  ? (state.scanActive
+                                      ? state.scanProgress
+                                      : state.downloadProgress)
+                                  : null,
+                            ),
+                          ),
+                        )
+                      : IconButton.filledTonal(
+                          tooltip: 'Scan All',
+                          icon: const Icon(Icons.radar_rounded),
+                          onPressed: state.runScanAll,
+                        ),
                 ),
               ],
             ),

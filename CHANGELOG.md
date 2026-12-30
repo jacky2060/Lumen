@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-30
+
+### Added
+- Compact Material 3 **`NavigationBar`** (`Photos`, `Library`, `Search`) replacing the floating pill and detached Search FAB on mobile (`< 600px`), styled across Light, Dark, AMOLED, and Material You themes.
+- **`InlineHeaderProgress`** swapping in-place inside the **Photos** header slot on compact and medium (`< 840px`) views — zero overlap and zero vertical shift; tapping opens a detail sheet with a full-width **Stop** / **Stopping…** button.
+- Tappable circular progress ring at the bottom of the collapsed tablet rail (`600–839px`) opening the same progress detail / **Stop** sheet from any tab.
+- Auto-dismiss timeouts on non-progress popups (`4s` toast, `6s` action toast, `8s` error; sticky messages opt out) and horizontal swipe-to-dismiss (`Dismissible`).
+
+### Changed
+- Moved toast and error banners into a non-shifting top overlay (`Positioned`) so page content never jumps when popups appear or disappear.
+- Flattened image viewer top bar, bottom action bar, and video scrubber edge-to-edge behind system bars with `1px` inner hairline dividers and `SafeArea` inside each bar; flattened secondary info/heatmap/feedback overlays.
+- Replaced `LibraryView`'s fixed-aspect `GridView.count` shortcut tiles with a `LayoutBuilder` using actual content-pane width (`2` cols `< 720px`, `4` cols `>= 720px`) and `IntrinsicHeight` rows (`minHeight: 108`), unified `12px` padding, and top-anchored title baselines so **Smart Index** never clips `Faces`/`OCR` or balloons into empty squares.
+- Unified the expanded desktop header title from **Timeline** to **Photos**, matching the rail item and mobile view.
+
 ## [0.4.4] - 2026-12-30
 
 ### Added

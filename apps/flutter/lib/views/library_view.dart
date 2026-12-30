@@ -30,38 +30,66 @@ class LibraryView extends StatelessWidget {
           style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
         ),
         const SizedBox(height: 12),
-        // Shortcut tiles
-        GridView.count(
-          crossAxisCount: isCompact ? 2 : 4,
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          mainAxisSpacing: 10,
-          crossAxisSpacing: 10,
-          childAspectRatio: isCompact ? 1.25 : 1.55,
-          children: [
-            _ShortcutTile(
-              icon: Icons.favorite_rounded,
-              title: 'Favorites',
-              subtitle: '${s.favoriteCount} items',
-              onTap: () {
-                s.setTimelineFilter(1);
-                s.navigate(LumenTab.timeline, resetTimelineFilter: false);
-              },
-            ),
-            _ShortcutTile(
-              icon: Icons.content_copy_rounded,
-              title: 'Duplicates',
-              subtitle: s.duplicateCount == 1 ? '1 group' : '${s.duplicateCount} groups',
-              onTap: () => s.navigate(LumenTab.duplicates),
-            ),
-            _SmartIndexTile(state: s),
-            _ShortcutTile(
-              icon: Icons.settings_rounded,
-              title: 'Settings',
-              subtitle: s.watcherStatus,
-              onTap: () => s.navigate(LumenTab.settings),
-            ),
-          ],
+        // Shortcut tiles: size columns from actual pane width with natural IntrinsicHeight
+        // so cards never clip Smart Index metrics or balloon into giant empty squares.
+        LayoutBuilder(
+          builder: (context, constraints) {
+            const gap = 10.0;
+            final cols = constraints.maxWidth >= 720 ? 4 : 2;
+            final tiles = [
+              _ShortcutTile(
+                icon: Icons.favorite_rounded,
+                title: 'Favorites',
+                subtitle: '${s.favoriteCount} items',
+                onTap: () {
+                  s.setTimelineFilter(1);
+                  s.navigate(LumenTab.timeline, resetTimelineFilter: false);
+                },
+              ),
+              _ShortcutTile(
+                icon: Icons.content_copy_rounded,
+                title: 'Duplicates',
+                subtitle: s.duplicateCount == 1 ? '1 group' : '${s.duplicateCount} groups',
+                onTap: () => s.navigate(LumenTab.duplicates),
+              ),
+              _SmartIndexTile(state: s),
+              _ShortcutTile(
+                icon: Icons.settings_rounded,
+                title: 'Settings',
+                subtitle: s.watcherStatus,
+                onTap: () => s.navigate(LumenTab.settings),
+              ),
+            ];
+
+            final rows = <Widget>[];
+            for (var i = 0; i < tiles.length; i += cols) {
+              if (i > 0) rows.add(const SizedBox(height: gap));
+              rows.add(
+                IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (var j = 0; j < cols; j++) ...[
+                        if (j > 0) const SizedBox(width: gap),
+                        Expanded(
+                          child: i + j < tiles.length
+                              ? ConstrainedBox(
+                                  constraints: const BoxConstraints(minHeight: 108),
+                                  child: tiles[i + j],
+                                )
+                              : const SizedBox.shrink(),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              );
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: rows,
+            );
+          },
         ),
         const SizedBox(height: 20),
 
@@ -281,7 +309,7 @@ class _SmartIndexTile extends StatelessWidget {
           child: s.scanActive
               ? Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     Row(
                       children: [
@@ -304,41 +332,37 @@ class _SmartIndexTile extends StatelessWidget {
                           ),
                       ],
                     ),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          s.scanStopping
-                              ? 'Stopping…'
-                              : (s.scanPhase.isNotEmpty ? s.scanPhase : 'Scanning...'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context)
-                              .textTheme
-                              .titleSmall
-                              ?.copyWith(fontWeight: FontWeight.w600),
-                        ),
-                        const SizedBox(height: 5),
-                        LinearProgressIndicator(value: s.scanProgress > 0 ? s.scanProgress : null),
-                        if (s.scanCurrentFile.isNotEmpty) ...[
-                          const SizedBox(height: 4),
-                          Text(
-                            s.scanCurrentFile,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context)
-                                .textTheme
-                                .labelSmall
-                                ?.copyWith(color: scheme.onSurfaceVariant),
-                          ),
-                        ],
-                      ],
+                    const SizedBox(height: 10),
+                    Text(
+                      s.scanStopping
+                          ? 'Stopping…'
+                          : (s.scanPhase.isNotEmpty ? s.scanPhase : 'Scanning...'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context)
+                          .textTheme
+                          .titleSmall
+                          ?.copyWith(fontWeight: FontWeight.w600),
                     ),
+                    const SizedBox(height: 5),
+                    LinearProgressIndicator(value: s.scanProgress > 0 ? s.scanProgress : null),
+                    if (s.scanCurrentFile.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        s.scanCurrentFile,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context)
+                            .textTheme
+                            .labelSmall
+                            ?.copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                    ],
                   ],
                 )
               : Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     Row(
                       children: [
@@ -352,59 +376,57 @@ class _SmartIndexTile extends StatelessWidget {
                           Icon(Icons.radar_rounded, size: 18, color: scheme.onSurfaceVariant),
                       ],
                     ),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Smart Index',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context)
-                              .textTheme
-                              .titleSmall
-                              ?.copyWith(fontWeight: FontWeight.w600),
-                        ),
-                        const SizedBox(height: 3),
-                        if (!anyModel)
-                          Text(
-                            'No models installed\nTap to open Settings',
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context)
-                                .textTheme
-                                .labelSmall
-                                ?.copyWith(color: scheme.onSurfaceVariant),
-                          )
-                        else ...[
-                          _ScanMetricRow(
-                            label: 'Embed',
-                            value: s.activeEngineInstalled
-                                ? '${s.embeddedCount}/${s.totalEmbeddable}'
-                                : 'No model',
-                            paused: embedPaused,
-                            done: s.activeEngineInstalled &&
-                                s.totalEmbeddable > 0 &&
-                                s.embeddedCount >= s.totalEmbeddable,
-                          ),
-                          _ScanMetricRow(
-                            label: 'Faces',
-                            value: s.faceModelInstalled ? '${s.faceDone}/${s.faceTotal}' : 'No model',
-                            paused: facePaused,
-                            done: s.faceModelInstalled &&
-                                s.faceTotal > 0 &&
-                                s.faceDone >= s.faceTotal,
-                          ),
-                          _ScanMetricRow(
-                            label: 'OCR',
-                            value: s.ocrModelInstalled ? '${s.ocrDone}/${s.ocrTotal}' : 'No model',
-                            paused: ocrPaused,
-                            done: s.ocrModelInstalled &&
-                                s.ocrTotal > 0 &&
-                                s.ocrDone >= s.ocrTotal,
-                          ),
-                        ],
-                      ],
+                    const SizedBox(height: 10),
+                    Text(
+                      'Smart Index',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context)
+                          .textTheme
+                          .titleSmall
+                          ?.copyWith(fontWeight: FontWeight.w600),
                     ),
+                    const SizedBox(height: 3),
+                    if (!anyModel)
+                      Text(
+                        'No models installed\nTap to open Settings',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context)
+                            .textTheme
+                            .labelSmall
+                            ?.copyWith(color: scheme.onSurfaceVariant),
+                      )
+                    else ...[
+                      _ScanMetricRow(
+                        label: 'Embed',
+                        value: s.activeEngineInstalled
+                            ? '${s.embeddedCount}/${s.totalEmbeddable}'
+                            : 'No model',
+                        paused: embedPaused,
+                        done: s.activeEngineInstalled &&
+                            s.totalEmbeddable > 0 &&
+                            s.embeddedCount >= s.totalEmbeddable,
+                      ),
+                      const SizedBox(height: 2),
+                      _ScanMetricRow(
+                        label: 'Faces',
+                        value: s.faceModelInstalled ? '${s.faceDone}/${s.faceTotal}' : 'No model',
+                        paused: facePaused,
+                        done: s.faceModelInstalled &&
+                            s.faceTotal > 0 &&
+                            s.faceDone >= s.faceTotal,
+                      ),
+                      const SizedBox(height: 2),
+                      _ScanMetricRow(
+                        label: 'OCR',
+                        value: s.ocrModelInstalled ? '${s.ocrDone}/${s.ocrTotal}' : 'No model',
+                        paused: ocrPaused,
+                        done: s.ocrModelInstalled &&
+                            s.ocrTotal > 0 &&
+                            s.ocrDone >= s.ocrTotal,
+                      ),
+                    ],
                   ],
                 ),
         ),
@@ -484,28 +506,25 @@ class _ShortcutTile extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.all(12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            mainAxisSize: MainAxisSize.min,
             children: [
               Icon(icon, color: scheme.primary),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
-                  ),
-                  Text(
-                    subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
-                  ),
-                ],
+              const SizedBox(height: 10),
+              Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
               ),
             ],
           ),
