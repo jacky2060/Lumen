@@ -9,7 +9,7 @@ use lumen_indexer::{ensure_builtin_categories, SmartScanDag};
 use lumen_media::{decode_image, extract_video_frames};
 #[cfg(not(target_os = "android"))]
 use lumen_media::{MediaWatchEvent, MediaWatcher};
-use lumen_ml_api::{FaceDetector, FaceEmbedder, OcrEngine, OcrLine, RgbFrame};
+use lumen_ml_api::{FaceDetector, FaceEmbedder, MlError, OcrEngine, OcrLine, RgbFrame};
 use lumen_ml_ort::{
     engine_descriptor, engine_group_id, ColQwen35Engine, FaceTier,
     ModelManager, PpOcrEngine, SFaceEmbedder, YuNetFaceDetector,
@@ -217,7 +217,7 @@ pub fn start_scan_all(svc: Arc<LumenService>, is_startup: bool) {
                     drop(store);
 
                     for (kind, label, enabled, installed, paused, pending) in plan {
-                        if cancel.load(Ordering::Relaxed) {
+                        if cancel.load(Ordering::Acquire) {
                             break;
                         }
                         match decide_pipeline_run(
@@ -386,7 +386,7 @@ pub fn run_source_sync_phase(
 
     if total > 0 {
         for chunk in pending.chunks(200) {
-            if cancel.load(Ordering::Relaxed) {
+            if cancel.load(Ordering::Acquire) {
                 return Ok((
                     format!("Scan cancelled ({processed}/{total}, synced {synced})"),
                     true,
@@ -395,7 +395,7 @@ pub fn run_source_sync_phase(
             let batch: Vec<AssetUpsert> = chunk
                 .par_iter()
                 .filter_map(|f| {
-                    if cancel.load(Ordering::Relaxed) {
+                    if cancel.load(Ordering::Acquire) {
                         return None;
                     }
                     Some(fast_discover_file(
@@ -611,7 +611,7 @@ fn run_colqwen_embed_phase(
         for (asset_id, path_str, _kind) in &batch {
             last_id = *asset_id;
             seen_count += 1;
-            if cancel.load(Ordering::Relaxed) {
+            if cancel.load(Ordering::Acquire) {
                 cancelled_early = true;
                 break 'outer;
             }
@@ -727,7 +727,7 @@ fn run_embed_phase(svc: &Arc<LumenService>, cancel: &Arc<AtomicBool>) -> Result<
     let mut last_emit = Instant::now() - Duration::from_secs(1);
 
     for (i, asset) in pending.iter().enumerate() {
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.load(Ordering::Acquire) {
             cancelled_early = true;
             break;
         }
@@ -823,16 +823,33 @@ fn run_embed_phase(svc: &Arc<LumenService>, cancel: &Arc<AtomicBool>) -> Result<
         }
     }
 
-    let cat_note = if indexed > 0 {
+    let cat_note = if indexed > 0 && !cancelled_early {
         emit_scan_progress(svc, true, "Categorizing", 0, 0, "Rescoring categories...");
         let _ = ensure_builtin_categories(&store);
-        match store
-            .load_vector_index(&desc.id.0, &desc.revision_tag.0, None)
-            .ok()
-            .and_then(|idx| svc.rescore_categories_cached(&store, engine.as_ref(), &idx).ok())
-        {
-            Some(res) => format!(" • rescored {} categories", res.len()),
-            None => String::new(),
+        let mut last_cat_emit = Instant::now() - Duration::from_secs(1);
+        match store.load_vector_index(&desc.id.0, &desc.revision_tag.0, None) {
+            Ok(idx) => match svc.rescore_categories_cached(
+                &store,
+                engine.as_ref(),
+                &idx,
+                Some(cancel.as_ref()),
+                &mut |done, total, label| {
+                    if last_cat_emit.elapsed() >= Duration::from_millis(100)
+                        || (total > 0 && done >= total)
+                    {
+                        emit_scan_progress(svc, true, "Categorizing", done, total, label);
+                        last_cat_emit = Instant::now();
+                    }
+                },
+            ) {
+                Ok(res) => format!(" • rescored {} categories", res.len()),
+                Err(MlError::Cancelled) => {
+                    cancelled_early = true;
+                    String::new()
+                }
+                Err(_) => String::new(),
+            },
+            Err(_) => String::new(),
         }
     } else {
         String::new()
@@ -883,7 +900,7 @@ fn run_face_phase(svc: &Arc<LumenService>, cancel: &Arc<AtomicBool>) -> Result<(
     let mut last_emit = Instant::now() - Duration::from_secs(1);
 
     for (i, asset) in pending.iter().enumerate() {
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.load(Ordering::Acquire) {
             cancelled_early = true;
             break;
         }
@@ -993,7 +1010,7 @@ fn run_ocr_phase(svc: &Arc<LumenService>, cancel: &Arc<AtomicBool>) -> Result<(S
     let mut last_emit = Instant::now() - Duration::from_secs(1);
 
     for (i, asset) in pending.iter().enumerate() {
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.load(Ordering::Acquire) {
             cancelled_early = true;
             break;
         }
@@ -1272,7 +1289,7 @@ mod ocr_tile_tests {
 #[cfg(not(target_os = "android"))]
 pub fn restart_watcher(svc: Arc<LumenService>) {
     if let Some(prev) = svc.watcher_stop.lock().take() {
-        prev.store(true, Ordering::Relaxed);
+        prev.store(true, Ordering::Release);
     }
     let cfg = svc.config.lock().clone();
     if cfg.watched_dirs.is_empty() {
@@ -1298,7 +1315,7 @@ pub fn restart_watcher(svc: Arc<LumenService>) {
             return;
         };
         let mut pending: Vec<MediaWatchEvent> = Vec::new();
-        while !stop.load(Ordering::Relaxed) {
+        while !stop.load(Ordering::Acquire) {
             match watcher.rx.recv_timeout(Duration::from_millis(350)) {
                 Ok(ev) => pending.push(ev),
                 Err(crossbeam_channel::RecvTimeoutError::Timeout) => {

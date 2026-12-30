@@ -178,17 +178,21 @@ impl LumenStore {
         .map_err(|e| LumenError::Database(e.to_string()))?;
 
         let mut inserted = 0usize;
-        for &(asset_id, score) in scores {
-            if excluded.contains(&asset_id) {
-                continue;
+        {
+            let mut stmt = tx
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO asset_categories(asset_id, category_id, model_id, score, is_manual)
+                     VALUES (?1, ?2, ?3, ?4, 0)",
+                )
+                .map_err(|e| LumenError::Database(e.to_string()))?;
+            for &(asset_id, score) in scores {
+                if excluded.contains(&asset_id) {
+                    continue;
+                }
+                stmt.execute(params![asset_id.0, category_id, model_id, score])
+                    .map_err(|e| LumenError::Database(e.to_string()))?;
+                inserted += 1;
             }
-            tx.execute(
-                "INSERT OR IGNORE INTO asset_categories(asset_id, category_id, model_id, score, is_manual)
-                 VALUES (?1, ?2, ?3, ?4, 0)",
-                params![asset_id.0, category_id, model_id, score],
-            )
-            .map_err(|e| LumenError::Database(e.to_string()))?;
-            inserted += 1;
         }
         tx.commit().map_err(|e| LumenError::Database(e.to_string()))?;
         Ok(inserted)

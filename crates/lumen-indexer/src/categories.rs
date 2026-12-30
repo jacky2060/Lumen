@@ -6,6 +6,21 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+const ENSEMBLE_BATCH_CHUNK: usize = 16;
+
+fn default_true() -> bool {
+    true
+}
+
+fn check_cancelled(cancel: Option<&AtomicBool>) -> std::result::Result<(), MlError> {
+    if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+        Err(MlError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
 
 /// Default built-in smart categories seeded into SQLite.
 pub const BUILTIN_CATEGORIES: &[(&str, &str, &str, f32)] = &[
@@ -377,14 +392,20 @@ pub struct CategoryAnchors {
     pub joined_bank: Option<Vec<f32>>,
     #[serde(default)]
     pub extra_pooled: HashMap<String, Vec<f32>>,
+    #[serde(default = "default_true")]
+    pub bank_complete: bool,
 }
 
 impl CategoryAnchors {
-    pub fn matches(&self, model_id: &str, revision_tag: &str, dim: usize) -> bool {
+    pub fn matches_partial(&self, model_id: &str, revision_tag: &str, dim: usize) -> bool {
         self.model_id == model_id
             && self.revision_tag == revision_tag
             && self.dim == dim
             && self.bank_fingerprint == category_bank_fingerprint()
+    }
+
+    pub fn matches(&self, model_id: &str, revision_tag: &str, dim: usize) -> bool {
+        self.bank_complete && self.matches_partial(model_id, revision_tag, dim)
     }
 
     pub fn bank_direction(&self, name: &str) -> Option<Vec<f32>> {
@@ -393,9 +414,24 @@ impl CategoryAnchors {
     }
 
     pub fn load_from_file(path: &Path, model_id: &str, revision_tag: &str, dim: usize) -> Option<Self> {
+        let parsed = Self::load_partial_from_file(path, model_id, revision_tag, dim)?;
+        if parsed.bank_complete {
+            Some(parsed)
+        } else {
+            None
+        }
+    }
+
+    /// Loads any matching anchor file including incomplete checkpoints from an interrupted build.
+    pub fn load_partial_from_file(
+        path: &Path,
+        model_id: &str,
+        revision_tag: &str,
+        dim: usize,
+    ) -> Option<Self> {
         let raw = std::fs::read_to_string(path).ok()?;
         let parsed: Self = serde_json::from_str(&raw).ok()?;
-        if parsed.matches(model_id, revision_tag, dim) {
+        if parsed.matches_partial(model_id, revision_tag, dim) {
             Some(parsed)
         } else {
             None
@@ -449,38 +485,57 @@ fn subtract_vec(a: &[f32], b: &[f32]) -> Vec<f32> {
     a.iter().zip(b.iter()).map(|(x, y)| x - y).collect()
 }
 
+fn ensemble_prompts(search_terms: &str) -> Vec<String> {
+    let terms = split_terms(search_terms);
+    let mut prompts = Vec::with_capacity(terms.len() * CATEGORY_PROMPT_TEMPLATES.len());
+    for term in terms {
+        if term.is_ascii() {
+            for tmpl in CATEGORY_PROMPT_TEMPLATES {
+                prompts.push(tmpl.replace("{}", term));
+            }
+        } else {
+            // Avoid wrapping non-English custom terms in English prompt templates.
+            prompts.push(term.to_string());
+        }
+    }
+    if prompts.is_empty() {
+        prompts.push(search_terms.to_string());
+    }
+    prompts
+}
+
+fn fit_embedding(mut v: Vec<f32>, target_dim: usize) -> Vec<f32> {
+    if target_dim > 0 && target_dim < v.len() {
+        v.truncate(target_dim);
+    }
+    l2_normalize(&v)
+}
+
 fn embed_fitted(
     engine: &dyn EmbeddingEngine,
     text: &str,
     target_dim: usize,
 ) -> std::result::Result<Vec<f32>, MlError> {
-    let mut v = engine.embed_text(text)?;
-    if target_dim > 0 && target_dim < v.len() {
-        v.truncate(target_dim);
-    }
-    Ok(l2_normalize(&v))
+    Ok(fit_embedding(engine.embed_text(text)?, target_dim))
 }
 
-fn embed_ensemble(
+fn embed_ensemble_with_hooks(
     engine: &dyn EmbeddingEngine,
     search_terms: &str,
     target_dim: usize,
+    cancel: Option<&AtomicBool>,
+    on_step: &mut dyn FnMut(usize),
 ) -> std::result::Result<Vec<f32>, MlError> {
-    let terms = split_terms(search_terms);
-    let mut vecs = Vec::with_capacity(terms.len() * CATEGORY_PROMPT_TEMPLATES.len());
-    for term in terms {
-        if term.is_ascii() {
-            for tmpl in CATEGORY_PROMPT_TEMPLATES {
-                let prompt = tmpl.replace("{}", term);
-                vecs.push(embed_fitted(engine, &prompt, target_dim)?);
-            }
-        } else {
-            // Avoid wrapping non-English custom terms in English prompt templates.
-            vecs.push(embed_fitted(engine, term, target_dim)?);
+    let prompts = ensemble_prompts(search_terms);
+    let mut vecs = Vec::with_capacity(prompts.len());
+    for chunk in prompts.chunks(ENSEMBLE_BATCH_CHUNK) {
+        check_cancelled(cancel)?;
+        let refs: Vec<&str> = chunk.iter().map(|s| s.as_str()).collect();
+        let rows = engine.embed_text_batch(&refs)?;
+        for row in rows {
+            vecs.push(fit_embedding(row, target_dim));
         }
-    }
-    if vecs.is_empty() {
-        return embed_fitted(engine, search_terms, target_dim);
+        on_step(chunk.len());
     }
     Ok(pooled_vec(&vecs))
 }
@@ -490,38 +545,99 @@ pub fn build_category_anchors(
     engine: &dyn EmbeddingEngine,
     target_dim: usize,
 ) -> std::result::Result<CategoryAnchors, MlError> {
+    let mut noop_progress = |_: usize, _: usize, _: &str| {};
+    let mut noop_ckpt = |_: &CategoryAnchors| {};
+    build_or_resume_category_anchors(
+        engine,
+        target_dim,
+        None,
+        None,
+        &mut noop_progress,
+        &mut noop_ckpt,
+    )
+}
+
+/// Builds or resumes the 15-category anchor bank with batched text encoding, cancellation,
+/// live prompt-level progress reporting, and per-category incremental checkpointing.
+pub fn build_or_resume_category_anchors(
+    engine: &dyn EmbeddingEngine,
+    target_dim: usize,
+    existing: Option<CategoryAnchors>,
+    cancel: Option<&AtomicBool>,
+    on_progress: &mut dyn FnMut(usize, usize, &str),
+    on_checkpoint: &mut dyn FnMut(&CategoryAnchors),
+) -> std::result::Result<CategoryAnchors, MlError> {
     let desc = engine.descriptor();
     let cal = engine_calibration(desc.engine_kind);
-    let mut bank_pooled = HashMap::with_capacity(CATEGORY_BANK_TERMS.len());
-    let mut pooled_list = Vec::with_capacity(CATEGORY_BANK_TERMS.len());
-
-    for &(name, terms) in CATEGORY_BANK_TERMS {
-        let p = embed_ensemble(engine, terms, target_dim)?;
-        pooled_list.push(p.clone());
-        bank_pooled.insert(name.to_string(), p);
-    }
-
-    let ensemble_bank = mean_vec(&pooled_list);
-    let joined_bank = if cal.use_joined_for_user {
-        let mut joined = Vec::with_capacity(CATEGORY_BANK_TERMS.len());
-        for &(_, terms) in CATEGORY_BANK_TERMS {
-            joined.push(embed_fitted(engine, terms, target_dim)?);
-        }
-        Some(mean_vec(&joined))
-    } else {
-        None
+    let mut anchors = match existing {
+        Some(a) if a.matches_partial(&desc.id.0, &desc.revision_tag.0, target_dim) => a,
+        _ => CategoryAnchors {
+            model_id: desc.id.0.clone(),
+            revision_tag: desc.revision_tag.0.clone(),
+            dim: target_dim,
+            bank_fingerprint: category_bank_fingerprint(),
+            bank_pooled: HashMap::with_capacity(CATEGORY_BANK_TERMS.len()),
+            ensemble_bank: Vec::new(),
+            joined_bank: None,
+            extra_pooled: HashMap::new(),
+            bank_complete: false,
+        },
     };
 
-    Ok(CategoryAnchors {
-        model_id: desc.id.0.clone(),
-        revision_tag: desc.revision_tag.0.clone(),
-        dim: target_dim,
-        bank_fingerprint: category_bank_fingerprint(),
-        bank_pooled,
-        ensemble_bank,
-        joined_bank,
-        extra_pooled: HashMap::new(),
-    })
+    let mut total_steps = 0usize;
+    for &(name, terms) in CATEGORY_BANK_TERMS {
+        if !anchors.bank_pooled.contains_key(name) {
+            total_steps += ensemble_prompts(terms).len();
+        }
+    }
+    let need_joined = cal.use_joined_for_user && anchors.joined_bank.is_none();
+    if need_joined {
+        total_steps += CATEGORY_BANK_TERMS.len();
+    }
+
+    let mut done_steps = 0usize;
+    let total_cats = CATEGORY_BANK_TERMS.len();
+    for (ci, &(name, terms)) in CATEGORY_BANK_TERMS.iter().enumerate() {
+        if anchors.bank_pooled.contains_key(name) {
+            continue;
+        }
+        check_cancelled(cancel)?;
+        let label = format!("Building anchors: {name} ({}/{total_cats})", ci + 1);
+        on_progress(done_steps, total_steps, &label);
+        let p = embed_ensemble_with_hooks(engine, terms, target_dim, cancel, &mut |n| {
+            done_steps += n;
+            on_progress(done_steps, total_steps, &label);
+        })?;
+        anchors.bank_pooled.insert(name.to_string(), p);
+        anchors.bank_complete = false;
+        on_checkpoint(&anchors);
+    }
+
+    let pooled_list: Vec<Vec<f32>> = CATEGORY_BANK_TERMS
+        .iter()
+        .filter_map(|&(name, _)| anchors.bank_pooled.get(name).cloned())
+        .collect();
+    anchors.ensemble_bank = mean_vec(&pooled_list);
+
+    if need_joined {
+        let mut joined = Vec::with_capacity(CATEGORY_BANK_TERMS.len());
+        let label = "Building category baseline...";
+        let term_refs: Vec<&str> = CATEGORY_BANK_TERMS.iter().map(|&(_, t)| t).collect();
+        for chunk in term_refs.chunks(ENSEMBLE_BATCH_CHUNK) {
+            check_cancelled(cancel)?;
+            let rows = engine.embed_text_batch(chunk)?;
+            for row in rows {
+                joined.push(fit_embedding(row, target_dim));
+            }
+            done_steps += chunk.len();
+            on_progress(done_steps, total_steps, label);
+        }
+        anchors.joined_bank = Some(mean_vec(&joined));
+    }
+
+    anchors.bank_complete = true;
+    on_checkpoint(&anchors);
+    Ok(anchors)
 }
 
 pub fn ensure_builtin_categories(store: &LumenStore) -> Result<()> {
@@ -544,15 +660,68 @@ pub fn rescore_categories_with_anchors(
     index: &VectorIndex,
     anchors: &mut CategoryAnchors,
 ) -> std::result::Result<(Vec<(StoredCategory, usize)>, bool), MlError> {
+    let mut noop_progress = |_: usize, _: usize, _: &str| {};
+    let mut noop_ckpt = |_: &CategoryAnchors| {};
+    rescore_categories_with_anchors_ext(
+        store,
+        engine,
+        index,
+        anchors,
+        None,
+        &mut noop_progress,
+        &mut noop_ckpt,
+    )
+}
+
+/// Cancel-aware, progress-reporting, checkpointing category scorer over precomputed `CategoryAnchors`.
+pub fn rescore_categories_with_anchors_ext(
+    store: &LumenStore,
+    engine: &dyn EmbeddingEngine,
+    index: &VectorIndex,
+    anchors: &mut CategoryAnchors,
+    cancel: Option<&AtomicBool>,
+    on_progress: &mut dyn FnMut(usize, usize, &str),
+    on_checkpoint: &mut dyn FnMut(&CategoryAnchors),
+) -> std::result::Result<(Vec<(StoredCategory, usize)>, bool), MlError> {
     let desc = engine.descriptor();
     let cal = engine_calibration(desc.engine_kind);
     let cats = store
         .list_categories()
         .map_err(|e| MlError::Runtime(e.to_string()))?;
 
+    let mut total_steps = cats.len();
+    for cat in &cats {
+        let trimmed = cat.prompt_terms.trim();
+        let needs_extra = if let Some(bc) = builtin_calibration(desc.engine_kind, cat) {
+            bc.bank_key
+                .and_then(|k| anchors.bank_pooled.get(k))
+                .is_none()
+                && !anchors.extra_pooled.contains_key(&format!("ens:{trimmed}"))
+        } else if cal.use_joined_for_user && anchors.joined_bank.is_some() {
+            !anchors.extra_pooled.contains_key(&format!("fit:{trimmed}"))
+        } else {
+            !anchors.extra_pooled.contains_key(&format!("ens:{trimmed}"))
+        };
+        if needs_extra {
+            if !cal.use_joined_for_user
+                || builtin_calibration(desc.engine_kind, cat).is_some()
+                || anchors.joined_bank.is_none()
+            {
+                total_steps += ensemble_prompts(&cat.prompt_terms).len();
+            } else {
+                total_steps += 1;
+            }
+        }
+    }
+
+    let mut done_steps = 0usize;
     let mut dirty = false;
     let mut summary = Vec::with_capacity(cats.len());
-    for cat in cats {
+    let total_cats = cats.len();
+
+    for (ci, cat) in cats.into_iter().enumerate() {
+        check_cancelled(cancel)?;
+        let score_label = format!("Scoring {} ({}/{total_cats})", cat.name, ci + 1);
         let (target_vec, confusers, threshold) =
             if let Some(bc) = builtin_calibration(desc.engine_kind, &cat) {
                 let target = if let Some(bank_key) = bc.bank_key {
@@ -563,9 +732,21 @@ pub fn rescore_categories_with_anchors(
                             let pooled = if let Some(v) = anchors.extra_pooled.get(&cache_key) {
                                 v.clone()
                             } else {
-                                let v = embed_ensemble(engine, &cat.prompt_terms, index.dim)?;
+                                let label = format!("Embedding {} ({}/{total_cats})", cat.name, ci + 1);
+                                on_progress(done_steps, total_steps, &label);
+                                let v = embed_ensemble_with_hooks(
+                                    engine,
+                                    &cat.prompt_terms,
+                                    index.dim,
+                                    cancel,
+                                    &mut |n| {
+                                        done_steps += n;
+                                        on_progress(done_steps, total_steps, &label);
+                                    },
+                                )?;
                                 anchors.extra_pooled.insert(cache_key, v.clone());
                                 dirty = true;
+                                on_checkpoint(anchors);
                                 v
                             };
                             subtract_vec(&pooled, &anchors.ensemble_bank)
@@ -576,9 +757,21 @@ pub fn rescore_categories_with_anchors(
                     let pooled = if let Some(v) = anchors.extra_pooled.get(&cache_key) {
                         v.clone()
                     } else {
-                        let v = embed_ensemble(engine, &cat.prompt_terms, index.dim)?;
+                        let label = format!("Embedding {} ({}/{total_cats})", cat.name, ci + 1);
+                        on_progress(done_steps, total_steps, &label);
+                        let v = embed_ensemble_with_hooks(
+                            engine,
+                            &cat.prompt_terms,
+                            index.dim,
+                            cancel,
+                            &mut |n| {
+                                done_steps += n;
+                                on_progress(done_steps, total_steps, &label);
+                            },
+                        )?;
                         anchors.extra_pooled.insert(cache_key, v.clone());
                         dirty = true;
+                        on_checkpoint(anchors);
                         v
                     };
                     subtract_vec(&pooled, &anchors.ensemble_bank)
@@ -597,9 +790,15 @@ pub fn rescore_categories_with_anchors(
                         let v = if let Some(c) = anchors.extra_pooled.get(&cache_key) {
                             c.clone()
                         } else {
+                            check_cancelled(cancel)?;
+                            let label = format!("Embedding {} ({}/{total_cats})", cat.name, ci + 1);
+                            on_progress(done_steps, total_steps, &label);
                             let c = embed_fitted(engine, &cat.prompt_terms, index.dim)?;
+                            done_steps += 1;
+                            on_progress(done_steps, total_steps, &label);
                             anchors.extra_pooled.insert(cache_key, c.clone());
                             dirty = true;
+                            on_checkpoint(anchors);
                             c
                         };
                         subtract_vec(&v, jb)
@@ -608,9 +807,21 @@ pub fn rescore_categories_with_anchors(
                         let pooled = if let Some(c) = anchors.extra_pooled.get(&cache_key) {
                             c.clone()
                         } else {
-                            let c = embed_ensemble(engine, &cat.prompt_terms, index.dim)?;
+                            let label = format!("Embedding {} ({}/{total_cats})", cat.name, ci + 1);
+                            on_progress(done_steps, total_steps, &label);
+                            let c = embed_ensemble_with_hooks(
+                                engine,
+                                &cat.prompt_terms,
+                                index.dim,
+                                cancel,
+                                &mut |n| {
+                                    done_steps += n;
+                                    on_progress(done_steps, total_steps, &label);
+                                },
+                            )?;
                             anchors.extra_pooled.insert(cache_key, c.clone());
                             dirty = true;
+                            on_checkpoint(anchors);
                             c
                         };
                         subtract_vec(&pooled, &anchors.ensemble_bank)
@@ -620,9 +831,21 @@ pub fn rescore_categories_with_anchors(
                     let pooled = if let Some(c) = anchors.extra_pooled.get(&cache_key) {
                         c.clone()
                     } else {
-                        let c = embed_ensemble(engine, &cat.prompt_terms, index.dim)?;
+                        let label = format!("Embedding {} ({}/{total_cats})", cat.name, ci + 1);
+                        on_progress(done_steps, total_steps, &label);
+                        let c = embed_ensemble_with_hooks(
+                            engine,
+                            &cat.prompt_terms,
+                            index.dim,
+                            cancel,
+                            &mut |n| {
+                                done_steps += n;
+                                on_progress(done_steps, total_steps, &label);
+                            },
+                        )?;
                         anchors.extra_pooled.insert(cache_key, c.clone());
                         dirty = true;
+                        on_checkpoint(anchors);
                         c
                     };
                     subtract_vec(&pooled, &anchors.ensemble_bank)
@@ -631,13 +854,20 @@ pub fn rescore_categories_with_anchors(
                 (target, Vec::new(), thresh)
             };
 
+        check_cancelled(cancel)?;
+        on_progress(done_steps, total_steps, &score_label);
         let hits = index.score_with_confusers(&target_vec, &confusers, CONFUSER_LAMBDA, threshold);
+
         let pairs: Vec<_> = hits.into_iter().map(|h| (h.asset_id, h.score)).collect();
         let count = store
             .replace_category_scores(&cat.id, &desc.id.0, &pairs)
             .map_err(|e| MlError::Runtime(e.to_string()))?;
+
+        done_steps += 1;
+        on_progress(done_steps, total_steps, &score_label);
         summary.push((cat, count));
     }
+
     Ok((summary, dirty))
 }
 
@@ -879,5 +1109,87 @@ mod tests {
             assert_eq!(food, vec![a_food], "kind={kind:?}");
             assert_eq!(arcade, vec![a_arcade], "kind={kind:?}");
         }
+    }
+
+    #[test]
+    fn anchor_build_resumes_from_partial_checkpoint() {
+        let eng = MockBiasedEngine::new(SearchEngineKind::Siglip2Patch32W8A8);
+        let full = build_category_anchors(&eng, 8).unwrap();
+        assert!(full.bank_complete);
+
+        let ckpt_path =
+            std::env::temp_dir().join(format!("lumen_anchor_ckpt_{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&ckpt_path);
+        let cancel = AtomicBool::new(false);
+        let mut ckpts = 0usize;
+        let res = build_or_resume_category_anchors(
+            &eng,
+            8,
+            None,
+            Some(&cancel),
+            &mut |_, _, _| {},
+            &mut |a| {
+                ckpts += 1;
+                a.save_to_file(&ckpt_path).unwrap();
+                if ckpts >= 3 {
+                    cancel.store(true, Ordering::Release);
+                }
+            },
+        );
+        assert!(matches!(res, Err(MlError::Cancelled)));
+        assert!(
+            CategoryAnchors::load_from_file(&ckpt_path, "siglip2-test", "v1", 8).is_none(),
+            "partial checkpoint must not be loaded as complete"
+        );
+        let partial =
+            CategoryAnchors::load_partial_from_file(&ckpt_path, "siglip2-test", "v1", 8).unwrap();
+        assert!(!partial.bank_complete);
+        assert_eq!(partial.bank_pooled.len(), 3);
+
+        let resumed = build_or_resume_category_anchors(
+            &eng,
+            8,
+            Some(partial),
+            None,
+            &mut |_, _, _| {},
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(resumed.bank_complete);
+        assert_eq!(resumed.bank_pooled.len(), CATEGORY_BANK_TERMS.len());
+        for (a, b) in full.ensemble_bank.iter().zip(resumed.ensemble_bank.iter()) {
+            assert!((a - b).abs() < 1e-6);
+        }
+        let _ = std::fs::remove_file(&ckpt_path);
+    }
+
+    #[test]
+    fn rescore_cancels_mid_ensemble_and_reports_progress() {
+        let store = LumenStore::open_in_memory().unwrap();
+        ensure_builtin_categories(&store).unwrap();
+        let eng = MockBiasedEngine::new(SearchEngineKind::Siglip2Patch32W8A8);
+        let mut anchors = build_category_anchors(&eng, 8).unwrap();
+        let idx = store.load_vector_index("siglip2-test", "v1", None).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let mut seen = Vec::new();
+        let err = rescore_categories_with_anchors_ext(
+            &store,
+            &eng,
+            &idx,
+            &mut anchors,
+            Some(&cancel),
+            &mut |done, total, _| {
+                seen.push((done, total));
+                if done > 0 {
+                    cancel.store(true, Ordering::Release);
+                }
+            },
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(matches!(err, MlError::Cancelled));
+        assert!(!seen.is_empty());
+        assert!(seen.windows(2).all(|w| w[1].0 >= w[0].0 && w[1].1 == w[0].1));
     }
 }

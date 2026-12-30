@@ -90,6 +90,7 @@ class AdaptiveShell extends StatelessWidget {
                                     countLabel: s.scanTotal > 0 ? '${s.scanDone}/${s.scanTotal}' : '',
                                     progress: s.scanProgress,
                                     subtitle: s.scanCurrentFile,
+                                    stopping: s.scanStopping,
                                     onCancel: s.cancelScan,
                                   ),
                                 if (s.toastText.isNotEmpty && s.errorBanner.isEmpty)
@@ -362,6 +363,7 @@ class _Rail extends StatelessWidget {
                                     : '',
                                 progress: state.scanProgress,
                                 subtitle: state.scanCurrentFile,
+                                stopping: state.scanStopping,
                                 onCancel: state.cancelScan,
                                 compact: true,
                                 margin: EdgeInsets.zero,
@@ -525,6 +527,7 @@ class _ProgressStrip extends StatelessWidget {
     this.countLabel = '',
     this.compact = false,
     this.margin = const EdgeInsets.fromLTRB(10, 6, 10, 0),
+    this.stopping = false,
     this.onCancel,
   });
 
@@ -534,6 +537,7 @@ class _ProgressStrip extends StatelessWidget {
   final String countLabel;
   final bool compact;
   final EdgeInsetsGeometry margin;
+  final bool stopping;
   final VoidCallback? onCancel;
 
   @override
@@ -598,8 +602,8 @@ class _ProgressStrip extends StatelessWidget {
                         minimumSize: const Size(0, 32),
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                       ),
-                      onPressed: onCancel,
-                      child: const Text('Stop', style: TextStyle(fontSize: 12)),
+                      onPressed: stopping ? null : onCancel,
+                      child: Text(stopping ? 'Stopping…' : 'Stop', style: const TextStyle(fontSize: 12)),
                     ),
                   ),
                 ],
@@ -616,8 +620,8 @@ class _ProgressStrip extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                       foregroundColor: scheme.error,
                     ),
-                    onPressed: onCancel,
-                    child: const Text('Stop', style: TextStyle(fontWeight: FontWeight.w600)),
+                    onPressed: stopping ? null : onCancel,
+                    child: Text(stopping ? 'Stopping…' : 'Stop', style: const TextStyle(fontWeight: FontWeight.w600)),
                   ),
                 ],
               ],

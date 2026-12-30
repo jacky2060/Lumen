@@ -438,6 +438,13 @@ void main() {
     final stopRect = tester.getRect(stopBtn);
     expect(stopRect.height, greaterThanOrEqualTo(40));
     expect(stopRect.right, greaterThan(340));
+
+    state.scanStopping = true;
+    state.notifyListeners();
+    await tester.pump();
+    final stoppingBtn = find.widgetWithText(FilledButton, 'Stopping…');
+    expect(stoppingBtn, findsOneWidget);
+    expect(tester.widget<FilledButton>(stoppingBtn).onPressed, isNull);
     expect(tester.takeException(), isNull);
   });
 

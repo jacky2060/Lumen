@@ -12,11 +12,11 @@ use lumen_core::{
     Asset, AssetId, AssetKind, HandoverAuthMode, LumenConfig, MediaMetadata,
 };
 use lumen_indexer::{
-    build_category_anchors, ensure_builtin_categories, rescore_categories_with_anchors,
-    CategoryAnchors, HandoverClient, SmartScanDag,
+    build_or_resume_category_anchors, ensure_builtin_categories,
+    rescore_categories_with_anchors_ext, CategoryAnchors, HandoverClient, SmartScanDag,
 };
 use lumen_media::{decode_image, scan_barcodes};
-use lumen_ml_api::{EmbeddingEngine, MultiVectorEmbeddingEngine, RgbFrame, SearchVerifier};
+use lumen_ml_api::{EmbeddingEngine, MlError, MultiVectorEmbeddingEngine, RgbFrame, SearchVerifier};
 use lumen_ml_ort::{
     default_near_duplicate_threshold, engine_descriptor, engine_group_id, open_embedding_engine,
     ColQwen35Engine, D1Verifier, ModelManager,
@@ -298,15 +298,15 @@ impl LumenService {
         self.shutting_down.store(true, Ordering::Release);
         self.thumb_loader.stop();
         if let Some(stop) = self.watcher_stop.lock().take() {
-            stop.store(true, Ordering::Relaxed);
+            stop.store(true, Ordering::Release);
         }
-        self.scan_cancel.lock().store(true, Ordering::Relaxed);
-        self.search_verify_cancel.lock().store(true, Ordering::Relaxed);
+        self.scan_cancel.lock().store(true, Ordering::Release);
+        self.search_verify_cancel.lock().store(true, Ordering::Release);
     }
 
     pub fn cancel_search_verify(&self) {
         let verify_gen = self.search_verify_gen.next();
-        self.search_verify_cancel.lock().store(true, Ordering::Relaxed);
+        self.search_verify_cancel.lock().store(true, Ordering::Release);
         self.emit(LumenEvent::SearchVerifyProgress(SearchVerifyProgressEvent {
             verify_gen,
             done: 0,
@@ -318,7 +318,7 @@ impl LumenService {
 
     pub fn cancel_scan(&self) {
         self.user_cancelled.store(true, Ordering::Release);
-        self.scan_cancel.lock().store(true, Ordering::Relaxed);
+        self.scan_cancel.lock().store(true, Ordering::Release);
         self.emit(LumenEvent::Status("Stopping scan...".into()));
     }
 
@@ -1687,7 +1687,9 @@ impl LumenService {
         store: &LumenStore,
         eng: &dyn lumen_ml_api::EmbeddingEngine,
         idx: &lumen_store::VectorIndex,
-    ) -> Result<Vec<(lumen_store::StoredCategory, usize)>, String> {
+        cancel: Option<&AtomicBool>,
+        on_progress: &mut dyn FnMut(usize, usize, &str),
+    ) -> Result<Vec<(lumen_store::StoredCategory, usize)>, MlError> {
         let desc = eng.descriptor();
         let disk_path = self.category_anchors_path(&desc.id.0, &desc.revision_tag.0, idx.dim);
         let cached = self
@@ -1696,7 +1698,6 @@ impl LumenService {
             .as_ref()
             .filter(|a| a.matches(&desc.id.0, &desc.revision_tag.0, idx.dim))
             .cloned();
-        let mut built_fresh = false;
         let mut anchors = match cached {
             Some(a) => a,
             None => match CategoryAnchors::load_from_file(
@@ -1707,46 +1708,111 @@ impl LumenService {
             ) {
                 Some(a) => a,
                 None => {
-                    built_fresh = true;
-                    build_category_anchors(eng, idx.dim).map_err(|e| e.to_string())?
+                    let partial = CategoryAnchors::load_partial_from_file(
+                        &disk_path,
+                        &desc.id.0,
+                        &desc.revision_tag.0,
+                        idx.dim,
+                    );
+                    let built = build_or_resume_category_anchors(
+                        eng,
+                        idx.dim,
+                        partial,
+                        cancel,
+                        on_progress,
+                        &mut |ckpt| {
+                            let _ = ckpt.save_to_file(&disk_path);
+                        },
+                    )?;
+                    built
                 }
             },
         };
-        let (res, dirty) = rescore_categories_with_anchors(store, eng, idx, &mut anchors)
-            .map_err(|e| e.to_string())?;
-        if built_fresh || dirty {
+        let (res, dirty) = rescore_categories_with_anchors_ext(
+            store,
+            eng,
+            idx,
+            &mut anchors,
+            cancel,
+            on_progress,
+            &mut |ckpt| {
+                let _ = ckpt.save_to_file(&disk_path);
+            },
+        )?;
+        if dirty && anchors.bank_complete {
             let _ = anchors.save_to_file(&disk_path);
         }
-        *self.category_anchors_cache.lock() = Some(anchors);
+        if anchors.bank_complete {
+            *self.category_anchors_cache.lock() = Some(anchors);
+        }
         Ok(res)
     }
 
     pub fn rescore_categories(&self) -> Result<String, String> {
-        let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
-        ensure_builtin_categories(&store).map_err(|e| e.to_string())?;
-        let cfg = self.config.lock().clone();
-        let mgr = ModelManager::new(self.models_dir.clone()).map_err(|e| e.to_string())?;
-        let active_group = engine_group_id(cfg.active_search_engine);
-        if !mgr.is_group_ready(active_group) {
-            return Err(format!(
-                "Active search model '{active_group}' is not installed. Download it in Settings first."
-            ));
+        if self
+            .scan_running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err("Another scan or indexing job is already running".into());
         }
-        let eng = self.open_any_embedding_engine(&mgr, &cfg, false)?;
-        let desc = eng.descriptor();
-        let idx = store
-            .load_vector_index(&desc.id.0, &desc.revision_tag.0, None)
-            .map_err(|e| e.to_string())?;
-        if idx.is_empty() {
-            return Err(format!(
-                "No embeddings generated yet for '{}'. Run Embeddings first.",
-                desc.id.0
-            ));
-        }
-        let res = self.rescore_categories_cached(&store, eng.as_ref(), &idx)?;
-        self.emit(LumenEvent::RefreshNeeded(RefreshScope::Categories));
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.user_cancelled.store(false, Ordering::Release);
+        *self.scan_cancel.lock() = cancel.clone();
+        scan::emit_scan_progress(self, true, "Categorizing", 0, 0, "Preparing categories...");
+
+        let result = (|| -> Result<String, String> {
+            let store = LumenStore::open(&self.db_path).map_err(|e| e.to_string())?;
+            ensure_builtin_categories(&store).map_err(|e| e.to_string())?;
+            let cfg = self.config.lock().clone();
+            let mgr = ModelManager::new(self.models_dir.clone()).map_err(|e| e.to_string())?;
+            let active_group = engine_group_id(cfg.active_search_engine);
+            if !mgr.is_group_ready(active_group) {
+                return Err(format!(
+                    "Active search model '{active_group}' is not installed. Download it in Settings first."
+                ));
+            }
+            let eng = self.open_any_embedding_engine(&mgr, &cfg, false)?;
+            let desc = eng.descriptor();
+            let idx = store
+                .load_vector_index(&desc.id.0, &desc.revision_tag.0, None)
+                .map_err(|e| e.to_string())?;
+            if idx.is_empty() {
+                return Err(format!(
+                    "No embeddings generated yet for '{}'. Run Embeddings first.",
+                    desc.id.0
+                ));
+            }
+            let mut last_emit = Instant::now() - Duration::from_secs(1);
+            let res = self.rescore_categories_cached(
+                &store,
+                eng.as_ref(),
+                &idx,
+                Some(cancel.as_ref()),
+                &mut |done, total, label| {
+                    if last_emit.elapsed() >= Duration::from_millis(100) || (total > 0 && done >= total) {
+                        scan::emit_scan_progress(self, true, "Categorizing", done, total, label);
+                        last_emit = Instant::now();
+                    }
+                },
+            );
+            match res {
+                Ok(rows) => {
+                    self.emit(LumenEvent::RefreshNeeded(RefreshScope::Categories));
+                    Ok(format!("Rescored {} categories", rows.len()))
+                }
+                Err(MlError::Cancelled) => {
+                    self.emit(LumenEvent::RefreshNeeded(RefreshScope::Categories));
+                    Ok("Category rescore stopped — progress saved".into())
+                }
+                Err(err) => Err(err.to_string()),
+            }
+        })();
+
+        self.scan_running.store(false, Ordering::Release);
+        scan::emit_scan_progress(self, false, "", 0, 0, "");
         self.emit_stats();
-        Ok(format!("Rescored {} categories", res.len()))
+        result
     }
 
     pub fn list_duplicates(&self, near_mode: bool) -> Result<Vec<DuplicateEntry>, String> {

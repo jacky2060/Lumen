@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-30
+
+### Added
+- Batched SigLIP 2 text encoding (`EmbeddingEngine::embed_text_batch`, `MAX_BATCH = 16` with graceful `B=1` fallback) shared by `SigLIP 2 Fast (patch32-256)` and `SigLIP 2 (NaFlex)` to amortize text-tower weight reads during category anchor building.
+- Incremental per-category checkpointing (`CategoryAnchors::bank_complete` + `load_partial_from_file`) so interrupted anchor builds resume where they left off instead of restarting from scratch.
+- Immediate `Stopping…` UI state across the progress banner and Library Smart Index tile when tapping **Stop**, plus a double-tap guard (`_rescorePending`) and disabling **Rescore All** while any scan/indexing job is active.
+
+### Changed
+- Category rescoring (`build_or_resume_category_anchors`, `rescore_categories_with_anchors_ext`) now emits exact `done/total` progress updates and checks cancellation between every prompt batch and category.
+- Switched `LumenStore::replace_category_scores()` to `tx.prepare_cached(...)` for faster bulk category writes on large libraries.
+- Upgraded scan/verify/watcher cancellation flags from `Ordering::Relaxed` to `Release`/`Acquire`.
+
+### Fixed
+- Fixed `run_embed_phase()` launching a multi-minute un-cancellable `Categorizing` pass even after tapping **Stop** during indexing.
+- Fixed manual **Rescore All** bypassing `scan_running`, `scan_cancel`, and `ScanProgress`, which allowed multiple parallel rescores with no progress bar.
+
 ## [0.4.3] - 2026-12-29
 
 ### Fixed

@@ -4,9 +4,10 @@ pub mod face_clusterer;
 pub mod handover;
 
 pub use categories::{
-    build_category_anchors, calibrated_threshold, calibration_threshold, ensure_builtin_categories,
-    rescore_categories, rescore_categories_with_anchors, CategoryAnchors, BUILTIN_CATEGORIES,
-    CATEGORY_BANK_TERMS, CATEGORY_PROMPT_TEMPLATES, CONFUSER_LAMBDA,
+    build_category_anchors, build_or_resume_category_anchors, calibrated_threshold,
+    calibration_threshold, ensure_builtin_categories, rescore_categories,
+    rescore_categories_with_anchors, rescore_categories_with_anchors_ext, CategoryAnchors,
+    BUILTIN_CATEGORIES, CATEGORY_BANK_TERMS, CATEGORY_PROMPT_TEMPLATES, CONFUSER_LAMBDA,
 };
 pub use dag::{DagBranchResult, DagReport, SmartScanDag};
 pub use face_clusterer::{

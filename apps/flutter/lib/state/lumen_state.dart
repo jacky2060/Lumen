@@ -95,6 +95,7 @@ class LumenState extends ChangeNotifier {
 
   // Progress & banners
   bool scanActive = false;
+  bool scanStopping = false;
   String scanPhase = '';
   int scanDone = 0;
   int scanTotal = 0;
@@ -278,6 +279,9 @@ class LumenState extends ChangeNotifier {
         _pendingThumbs[assetId] = path;
         _thumbFlushTimer ??= Timer(const Duration(milliseconds: 40), _flushThumbs);
       case rust.FrbEvent_ScanProgress(:final field0):
+        if (!field0.active || !scanActive) {
+          scanStopping = false;
+        }
         scanActive = field0.active;
         scanPhase = field0.phase;
         scanDone = field0.done;
@@ -1009,13 +1013,20 @@ class LumenState extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool _rescorePending = false;
+
   Future<void> rescoreCategories() async {
+    if (scanActive || _rescorePending) return;
+    _rescorePending = true;
+    notifyListeners();
     try {
       toastText = await rust.rescoreCategories();
     } catch (e) {
       errorBanner = '$e';
+    } finally {
+      _rescorePending = false;
+      notifyListeners();
     }
-    notifyListeners();
   }
 
   Future<bool> saveCustomCategory({
@@ -1720,7 +1731,12 @@ class LumenState extends ChangeNotifier {
     }
     notifyListeners();
   }
-  Future<void> cancelScan() => rust.cancelScan();
+  Future<void> cancelScan() {
+    if (scanStopping) return Future.value();
+    scanStopping = true;
+    notifyListeners();
+    return rust.cancelScan();
+  }
   Future<void> completeOnboarding({List<String> modelGroupIds = const []}) async {
     onboardingCompleted = true;
     activeTab = LumenTab.timeline;

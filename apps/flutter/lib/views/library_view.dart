@@ -308,7 +308,9 @@ class _SmartIndexTile extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          s.scanPhase.isNotEmpty ? s.scanPhase : 'Scanning...',
+                          s.scanStopping
+                              ? 'Stopping…'
+                              : (s.scanPhase.isNotEmpty ? s.scanPhase : 'Scanning...'),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: Theme.of(context)

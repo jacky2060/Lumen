@@ -30,6 +30,9 @@ pub enum MlError {
     #[error("Invalid input: {0}")]
     InvalidInput(String),
 
+    #[error("Operation cancelled")]
+    Cancelled,
+
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -81,6 +84,11 @@ pub trait EmbeddingEngine: Send + Sync {
     fn embed_image(&self, rgb: &RgbFrame) -> Result<Vec<f32>, MlError>;
     fn embed_video(&self, frames: &[RgbFrame]) -> Result<Vec<f32>, MlError>;
     fn embed_text(&self, query: &str) -> Result<Vec<f32>, MlError>;
+
+    /// Encodes multiple queries, allowing engines with dynamic batch dims to amortize weight reads.
+    fn embed_text_batch(&self, queries: &[&str]) -> Result<Vec<Vec<f32>>, MlError> {
+        queries.iter().map(|q| self.embed_text(q)).collect()
+    }
 }
 
 /// Multi-vector output for a single image (image patch tokens only, row-major `[grid_h * grid_w, dim]`).

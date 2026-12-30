@@ -207,7 +207,7 @@ class _CategoriesViewState extends State<CategoriesView> {
                 ),
                 const Spacer(),
                 FilledButton.tonal(
-                  onPressed: s.rescoreCategories,
+                  onPressed: s.scanActive ? null : s.rescoreCategories,
                   child: const Text('Rescore All'),
                 ),
               ],

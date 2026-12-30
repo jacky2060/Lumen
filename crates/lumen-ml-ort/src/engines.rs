@@ -583,25 +583,17 @@ impl EmbeddingEngine for Siglip2NaflexEngine {
     }
 
     fn embed_text(&self, query: &str) -> Result<Vec<f32>, MlError> {
-        let ids = self.tokenizer.encode(query, SIGLIP2_TEXT_MAX_LEN)?;
-        let id_t = Tensor::from_array(([1usize, SIGLIP2_TEXT_MAX_LEN], ids))
-            .map_err(|e| MlError::Runtime(e.to_string()))?;
+        let mut rows = self.embed_text_batch(&[query])?;
+        Ok(rows.pop().unwrap_or_default())
+    }
 
-        let mut session = self.text.lock();
-        let outputs = session
-            .run(ort::inputs!["input_ids" => id_t])
-            .map_err(|e| MlError::Runtime(e.to_string()))?;
-
-        let val = outputs
-            .get("embeddings")
-            .or_else(|| outputs.get("text_embeds"))
-            .or_else(|| outputs.get("pooler_output"))
-            .unwrap_or(&outputs[0]);
-        let (_, slice) = val
-            .try_extract_tensor::<f32>()
-            .map_err(|e| MlError::Runtime(e.to_string()))?;
-        let dim = self.descriptor.stored_dim.min(slice.len());
-        Ok(l2_normalize(&slice[..dim]))
+    fn embed_text_batch(&self, queries: &[&str]) -> Result<Vec<Vec<f32>>, MlError> {
+        run_siglip2_text_batch(
+            &self.text,
+            &self.tokenizer,
+            self.descriptor.stored_dim,
+            queries,
+        )
     }
 }
 
@@ -716,24 +708,118 @@ impl EmbeddingEngine for Siglip2Patch32Engine {
     }
 
     fn embed_text(&self, query: &str) -> Result<Vec<f32>, MlError> {
-        let ids = self.tokenizer.encode(query, SIGLIP2_TEXT_MAX_LEN)?;
-        let id_t = Tensor::from_array(([1usize, SIGLIP2_TEXT_MAX_LEN], ids))
-            .map_err(|e| MlError::Runtime(e.to_string()))?;
-
-        let mut session = self.text.lock();
-        let outputs = session
-            .run(ort::inputs!["input_ids" => id_t])
-            .map_err(|e| MlError::Runtime(e.to_string()))?;
-
-        let val = outputs
-            .get("embeddings")
-            .or_else(|| outputs.get("text_embeds"))
-            .or_else(|| outputs.get("pooler_output"))
-            .unwrap_or(&outputs[0]);
-        let (_, slice) = val
-            .try_extract_tensor::<f32>()
-            .map_err(|e| MlError::Runtime(e.to_string()))?;
-        let dim = self.descriptor.stored_dim.min(slice.len());
-        Ok(l2_normalize(&slice[..dim]))
+        let mut rows = self.embed_text_batch(&[query])?;
+        Ok(rows.pop().unwrap_or_default())
     }
+
+    fn embed_text_batch(&self, queries: &[&str]) -> Result<Vec<Vec<f32>>, MlError> {
+        run_siglip2_text_batch(
+            &self.text,
+            &self.tokenizer,
+            self.descriptor.stored_dim,
+            queries,
+        )
+    }
+}
+
+/// Runs a batch of SigLIP 2 text queries (`[B, 64]`), chunked to keep mobile memory flat.
+/// Falls back to sequential `B=1` calls if an ONNX graph rejects `B > 1`.
+fn run_siglip2_text_batch(
+    text_session: &Mutex<Session>,
+    tokenizer: &Siglip2TextTokenizer,
+    stored_dim: usize,
+    queries: &[&str],
+) -> Result<Vec<Vec<f32>>, MlError> {
+    const MAX_BATCH: usize = 16;
+    if queries.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut results = Vec::with_capacity(queries.len());
+    for chunk in queries.chunks(MAX_BATCH) {
+        let b = chunk.len();
+        if b == 1 {
+            let ids = tokenizer.encode(chunk[0], SIGLIP2_TEXT_MAX_LEN)?;
+            let id_t = Tensor::from_array(([1usize, SIGLIP2_TEXT_MAX_LEN], ids))
+                .map_err(|e| MlError::Runtime(e.to_string()))?;
+            let mut session = text_session.lock();
+            let outputs = session
+                .run(ort::inputs!["input_ids" => id_t])
+                .map_err(|e| MlError::Runtime(e.to_string()))?;
+            let val = outputs
+                .get("embeddings")
+                .or_else(|| outputs.get("text_embeds"))
+                .or_else(|| outputs.get("pooler_output"))
+                .unwrap_or(&outputs[0]);
+            let (_, slice) = val
+                .try_extract_tensor::<f32>()
+                .map_err(|e| MlError::Runtime(e.to_string()))?;
+            let dim = stored_dim.min(slice.len());
+            results.push(l2_normalize(&slice[..dim]));
+            continue;
+        }
+
+        let mut flat_ids = Vec::with_capacity(b * SIGLIP2_TEXT_MAX_LEN);
+        for &q in chunk {
+            flat_ids.extend_from_slice(&tokenizer.encode(q, SIGLIP2_TEXT_MAX_LEN)?);
+        }
+        let id_t = Tensor::from_array(([b, SIGLIP2_TEXT_MAX_LEN], flat_ids))
+            .map_err(|e| MlError::Runtime(e.to_string()))?;
+        let batch_res: Result<Vec<Vec<f32>>, MlError> = (|| {
+            let mut session = text_session.lock();
+            let outputs = session
+                .run(ort::inputs!["input_ids" => id_t])
+                .map_err(|e| MlError::Runtime(e.to_string()))?;
+            let val = outputs
+                .get("embeddings")
+                .or_else(|| outputs.get("text_embeds"))
+                .or_else(|| outputs.get("pooler_output"))
+                .unwrap_or(&outputs[0]);
+            let (shape, slice) = val
+                .try_extract_tensor::<f32>()
+                .map_err(|e| MlError::Runtime(e.to_string()))?;
+            let row_len = if shape.len() >= 2 && shape[0] == b as i64 {
+                shape[1] as usize
+            } else if slice.len() % b == 0 {
+                slice.len() / b
+            } else {
+                return Err(MlError::Runtime(format!(
+                    "unexpected batched text output shape: {shape:?}"
+                )));
+            };
+            let dim = stored_dim.min(row_len);
+            let mut out = Vec::with_capacity(b);
+            for i in 0..b {
+                let start = i * row_len;
+                out.push(l2_normalize(&slice[start..start + dim]));
+            }
+            Ok(out)
+        })();
+
+        match batch_res {
+            Ok(rows) => results.extend(rows),
+            Err(batch_err) => {
+                tracing::debug!(error = %batch_err, "batched SigLIP 2 text failed; falling back to B=1");
+                for &q in chunk {
+                    let ids = tokenizer.encode(q, SIGLIP2_TEXT_MAX_LEN)?;
+                    let id_t = Tensor::from_array(([1usize, SIGLIP2_TEXT_MAX_LEN], ids))
+                        .map_err(|e| MlError::Runtime(e.to_string()))?;
+                    let mut session = text_session.lock();
+                    let outputs = session
+                        .run(ort::inputs!["input_ids" => id_t])
+                        .map_err(|e| MlError::Runtime(e.to_string()))?;
+                    let val = outputs
+                        .get("embeddings")
+                        .or_else(|| outputs.get("text_embeds"))
+                        .or_else(|| outputs.get("pooler_output"))
+                        .unwrap_or(&outputs[0]);
+                    let (_, slice) = val
+                        .try_extract_tensor::<f32>()
+                        .map_err(|e| MlError::Runtime(e.to_string()))?;
+                    let dim = stored_dim.min(slice.len());
+                    results.push(l2_normalize(&slice[..dim]));
+                }
+            }
+        }
+    }
+    Ok(results)
 }
