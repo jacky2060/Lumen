@@ -762,115 +762,122 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                   ),
                 ),
 
-                // Floating chrome sits inside SafeArea so buttons clear notches/gesture bars
-                // while images and videos render true edge-to-edge behind system bars.
-                Positioned.fill(
-                  child: SafeArea(
-                    child: Stack(
-                      children: [
-                // Top floating pill
+                // Flat edge-to-edge viewer chrome with SafeArea inside each bar so dark
+                // backgrounds bleed cleanly behind system status and gesture bars.
                 Positioned(
-                  left: 12,
-                  right: 12,
-                  top: 8,
+                  left: 0,
+                  right: 0,
+                  top: 0,
                   child: AnimatedOpacity(
                     duration: chromeFadeDuration,
                     opacity: chromeOpacity,
                     child: IgnorePointer(
                       ignoring: chromeOpacity < 0.1,
                       child: Container(
-                    height: 50,
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                    decoration: BoxDecoration(
-                      color: const Color(0xD91B1D24),
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: Colors.white12),
-                    ),
-                    child: Row(
-                      children: [
-                        IconButton(
-                          tooltip: 'Close (Esc)',
-                          icon: const Icon(Icons.arrow_back_rounded, color: Color(0xFFF0F1F6)),
-                          onPressed: s.closeViewer,
+                        decoration: const BoxDecoration(
+                          color: Color(0xCC101116),
+                          border: Border(bottom: BorderSide(color: Colors.white10)),
                         ),
-                        Expanded(
-                          child: Text(
-                            asset.filename,
-                            textAlign: TextAlign.center,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(color: Color(0xFFF0F1F6), fontWeight: FontWeight.w500),
-                          ),
-                        ),
-                        if (inCategory)
-                          TextButton(
-                            onPressed: () => s.excludeFromCurrentCategory(asset.id),
-                            child: const Text('Exclude'),
-                          ),
-                        if (!asset.isVideo) ...[
-                          if (s.isColQwenSearchHit(asset.id))
-                            Builder(
-                              builder: (context) {
-                                final hmKey = '${asset.id}:${s.searchQuery}';
-                                final loading = _heatmapLoadingKey == hmKey;
-                                return IconButton(
-                                  tooltip: _showHeatmap
-                                      ? 'Hide match heatmap'
-                                      : 'Show match heatmap',
-                                  icon: Icon(
-                                    loading
-                                        ? Icons.hourglass_top_rounded
-                                        : Icons.gradient_rounded,
-                                    color: _showHeatmap
-                                        ? Theme.of(context).colorScheme.primary
-                                        : const Color(0xFFF0F1F6),
+                        child: SafeArea(
+                          bottom: false,
+                          child: SizedBox(
+                            height: 52,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 4),
+                              child: Row(
+                                children: [
+                                  IconButton(
+                                    tooltip: 'Close (Esc)',
+                                    icon: const Icon(Icons.arrow_back_rounded, color: Color(0xFFF0F1F6)),
+                                    onPressed: s.closeViewer,
                                   ),
-                                  onPressed: () {
-                                    final next = !_showHeatmap;
-                                    setState(() => _showHeatmap = next);
-                                    if (next) {
-                                      _ensureHeatmapLoaded(s, asset);
-                                    }
-                                  },
-                                );
-                              },
+                                  const SizedBox(width: 4),
+                                  Expanded(
+                                    child: Text(
+                                      asset.filename,
+                                      textAlign: TextAlign.start,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Color(0xFFF0F1F6),
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ),
+                                  if (inCategory)
+                                    TextButton(
+                                      onPressed: () => s.excludeFromCurrentCategory(asset.id),
+                                      child: const Text('Exclude'),
+                                    ),
+                                  if (!asset.isVideo) ...[
+                                    if (s.isColQwenSearchHit(asset.id))
+                                      Builder(
+                                        builder: (context) {
+                                          final hmKey = '${asset.id}:${s.searchQuery}';
+                                          final loading = _heatmapLoadingKey == hmKey;
+                                          return IconButton(
+                                            tooltip: _showHeatmap
+                                                ? 'Hide match heatmap'
+                                                : 'Show match heatmap',
+                                            icon: Icon(
+                                              loading
+                                                  ? Icons.hourglass_top_rounded
+                                                  : Icons.gradient_rounded,
+                                              color: _showHeatmap
+                                                  ? Theme.of(context).colorScheme.primary
+                                                  : const Color(0xFFF0F1F6),
+                                            ),
+                                            onPressed: () {
+                                              final next = !_showHeatmap;
+                                              setState(() => _showHeatmap = next);
+                                              if (next) {
+                                                _ensureHeatmapLoaded(s, asset);
+                                              }
+                                            },
+                                          );
+                                        },
+                                      ),
+                                    IconButton(
+                                      tooltip: 'Rotate 90° (R)',
+                                      icon: const Icon(Icons.rotate_right_rounded, color: Color(0xFFF0F1F6)),
+                                      onPressed: _rotate90,
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Reset (0)',
+                                      icon: const Icon(Icons.refresh_rounded, color: Color(0xFFF0F1F6)),
+                                      onPressed: _resetTransform,
+                                    ),
+                                  ],
+                                  IconButton(
+                                    tooltip: 'Info (I)',
+                                    icon: Icon(
+                                      Icons.info_outline_rounded,
+                                      color: _showInfo
+                                          ? Theme.of(context).colorScheme.primary
+                                          : const Color(0xFFF0F1F6),
+                                    ),
+                                    onPressed: () {
+                                      setState(() {
+                                        _showInfo = !_showInfo;
+                                        if (_showInfo) _chromeVisible = true;
+                                      });
+                                      _applySystemUi();
+                                    },
+                                  ),
+                                ],
+                              ),
                             ),
-                          IconButton(
-                            tooltip: 'Rotate 90° (R)',
-                            icon: const Icon(Icons.rotate_right_rounded, color: Color(0xFFF0F1F6)),
-                            onPressed: _rotate90,
                           ),
-                          IconButton(
-                            tooltip: 'Reset (0)',
-                            icon: const Icon(Icons.refresh_rounded, color: Color(0xFFF0F1F6)),
-                            onPressed: _resetTransform,
-                          ),
-                        ],
-                        IconButton(
-                          tooltip: 'Info (I)',
-                          icon: Icon(
-                            Icons.info_outline_rounded,
-                            color: _showInfo ? Theme.of(context).colorScheme.primary : const Color(0xFFF0F1F6),
-                          ),
-                          onPressed: () {
-                            setState(() {
-                              _showInfo = !_showInfo;
-                              if (_showInfo) _chromeVisible = true;
-                            });
-                            _applySystemUi();
-                          },
                         ),
-                      ],
-                    ),
-                  ),
+                      ),
                     ),
                   ),
                 ),
 
-                // Barcode chips + info card + feedback pill
+                // Barcode chips + info card + heatmap slider + feedback
                 Positioned(
-                  left: 16,
-                  right: 16,
-                  bottom: asset.isVideo ? 140 : 82,
+                  left: 12,
+                  right: 12,
+                  bottom: MediaQuery.paddingOf(context).bottom + (asset.isVideo ? 112 : 66),
                   child: AnimatedOpacity(
                     duration: chromeFadeDuration,
                     opacity: chromeOpacity,
@@ -904,8 +911,8 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                           padding: const EdgeInsets.all(12),
                           constraints: const BoxConstraints(maxWidth: 620),
                           decoration: BoxDecoration(
-                            color: const Color(0xD91B1D24),
-                            borderRadius: BorderRadius.circular(14),
+                            color: const Color(0xCC101116),
+                            borderRadius: BorderRadius.circular(8),
                             border: Border.all(color: Colors.white12),
                           ),
                           child: Column(
@@ -933,8 +940,8 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
                           constraints: const BoxConstraints(maxWidth: 320),
                           decoration: BoxDecoration(
-                            color: const Color(0xD91B1D24),
-                            borderRadius: BorderRadius.circular(999),
+                            color: const Color(0xCC101116),
+                            borderRadius: BorderRadius.circular(8),
                             border: Border.all(color: Colors.white12),
                           ),
                           child: Row(
@@ -973,8 +980,8 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
                           decoration: BoxDecoration(
-                            color: const Color(0xD91B1D24),
-                            borderRadius: BorderRadius.circular(999),
+                            color: const Color(0xCC101116),
+                            borderRadius: BorderRadius.circular(8),
                             border: Border.all(
                               color: s.viewerFeedbackError
                                   ? Theme.of(context).colorScheme.error
@@ -998,81 +1005,83 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                   ),
                 ),
 
-                // Bottom floating action pill
+                // Bottom flat edge-to-edge action bar
                 Positioned(
                   left: 0,
                   right: 0,
-                  bottom: 14,
+                  bottom: 0,
                   child: AnimatedOpacity(
                     duration: chromeFadeDuration,
                     opacity: chromeOpacity,
                     child: IgnorePointer(
                       ignoring: chromeOpacity < 0.1,
-                      child: Center(
-                    child: Container(
-                      height: 54,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      decoration: BoxDecoration(
-                        color: const Color(0xD91B1D24),
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(color: Colors.white12),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            tooltip: 'Previous',
-                            icon: const Icon(Icons.chevron_left_rounded, color: Color(0xFFF0F1F6)),
-                            onPressed: canPrev
-                                ? () => _pageCtrl.previousPage(
-                                      duration: const Duration(milliseconds: 220),
-                                      curve: Curves.easeOut,
-                                    )
-                                : null,
-                          ),
-                          IconButton(
-                            tooltip: asset.isFavorite ? 'Unfavorite (F)' : 'Favorite (F)',
-                            icon: Icon(
-                              asset.isFavorite ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                              color: asset.isFavorite ? const Color(0xFFFF8A9A) : const Color(0xFFF0F1F6),
+                      child: Container(
+                        decoration: const BoxDecoration(
+                          color: Color(0xCC101116),
+                          border: Border(top: BorderSide(color: Colors.white10)),
+                        ),
+                        child: SafeArea(
+                          top: false,
+                          child: SizedBox(
+                            height: 56,
+                            child: Center(
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 480),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                                  children: [
+                                    IconButton(
+                                      tooltip: 'Previous',
+                                      icon: const Icon(Icons.chevron_left_rounded, color: Color(0xFFF0F1F6)),
+                                      onPressed: canPrev
+                                          ? () => _pageCtrl.previousPage(
+                                                duration: const Duration(milliseconds: 220),
+                                                curve: Curves.easeOut,
+                                              )
+                                          : null,
+                                    ),
+                                    IconButton(
+                                      tooltip: asset.isFavorite ? 'Unfavorite (F)' : 'Favorite (F)',
+                                      icon: Icon(
+                                        asset.isFavorite ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                                        color: asset.isFavorite ? const Color(0xFFFF8A9A) : const Color(0xFFF0F1F6),
+                                      ),
+                                      onPressed: () => s.toggleFavorite(asset.id),
+                                    ),
+                                    IconButton(
+                                      tooltip: asset.isVideo ? 'Copy video (Ctrl+C)' : 'Copy image (Ctrl+C)',
+                                      icon: const Icon(Icons.copy_rounded, color: Color(0xFFF0F1F6)),
+                                      onPressed: !asset.isCorrupt
+                                          ? () => s.copyImage(asset.path, isVideo: asset.isVideo)
+                                          : null,
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Share / Open with…',
+                                      icon: const Icon(Icons.share_rounded, color: Color(0xFFF0F1F6)),
+                                      onPressed: () => s.shareFile(asset.path),
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Next',
+                                      icon: const Icon(Icons.chevron_right_rounded, color: Color(0xFFF0F1F6)),
+                                      onPressed: canNext
+                                          ? () => _pageCtrl.nextPage(
+                                                duration: const Duration(milliseconds: 220),
+                                                curve: Curves.easeOut,
+                                              )
+                                          : null,
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Move to Trash (Del)',
+                                      icon: Icon(Icons.delete_outline_rounded, color: Theme.of(context).colorScheme.error),
+                                      onPressed: () => _confirmTrash(context, s, asset),
+                                    ),
+                                  ],
+                                ),
+                              ),
                             ),
-                            onPressed: () => s.toggleFavorite(asset.id),
                           ),
-                          IconButton(
-                            tooltip: asset.isVideo ? 'Copy video (Ctrl+C)' : 'Copy image (Ctrl+C)',
-                            icon: const Icon(Icons.copy_rounded, color: Color(0xFFF0F1F6)),
-                            onPressed: !asset.isCorrupt
-                                ? () => s.copyImage(asset.path, isVideo: asset.isVideo)
-                                : null,
-                          ),
-                          IconButton(
-                            tooltip: 'Share / Open with…',
-                            icon: const Icon(Icons.share_rounded, color: Color(0xFFF0F1F6)),
-                            onPressed: () => s.shareFile(asset.path),
-                          ),
-                          IconButton(
-                            tooltip: 'Next',
-                            icon: const Icon(Icons.chevron_right_rounded, color: Color(0xFFF0F1F6)),
-                            onPressed: canNext
-                                ? () => _pageCtrl.nextPage(
-                                      duration: const Duration(milliseconds: 220),
-                                      curve: Curves.easeOut,
-                                    )
-                                : null,
-                          ),
-                          IconButton(
-                            tooltip: 'Move to Trash (Del)',
-                            icon: Icon(Icons.delete_outline_rounded, color: Theme.of(context).colorScheme.error),
-                            onPressed: () => _confirmTrash(context, s, asset),
-                          ),
-                        ],
+                        ),
                       ),
-                    ),
-                  ),
-                    ),
-                  ),
-                ),
-                      ],
                     ),
                   ),
                 ),

@@ -366,32 +366,29 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
           ),
         if (showVideo)
           Positioned(
-            left: 16,
-            right: 16,
-            bottom: 84,
-            child: SafeArea(
-              top: false,
-              child: AnimatedOpacity(
+            left: 0,
+            right: 0,
+            bottom: 56 + MediaQuery.paddingOf(context).bottom,
+            child: AnimatedOpacity(
               duration: widget.controlsFadeDuration,
               opacity: widget.controlsVisible ? 1.0 : 0.0,
               child: IgnorePointer(
                 ignoring: !widget.controlsVisible,
-                child: Center(
-                  child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 560),
                 child: ValueListenableBuilder<_PlaybackState>(
                   valueListenable: _state,
                   builder: (context, st, _) {
                     final maxMs = st.duration.inMilliseconds.toDouble();
                     final curMs = st.position.inMilliseconds.toDouble().clamp(0.0, maxMs > 0 ? maxMs : 1.0);
                     return Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: const Color(0xD91B1D24),
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(color: Colors.white12),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                      decoration: const BoxDecoration(
+                        color: Color(0xCC101116),
+                        border: Border(top: BorderSide(color: Colors.white10)),
                       ),
-                      child: Row(
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 720),
+                          child: Row(
                         children: [
                           IconButton(
                             visualDensity: VisualDensity.compact,
@@ -440,14 +437,13 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
                             onPressed: toggleMute,
                           ),
                         ],
+                        ),
+                        ),
                       ),
                     );
                   },
                 ),
               ),
-                ),
-              ),
-            ),
             ),
           ),
       ],

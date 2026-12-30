@@ -45,7 +45,7 @@ class AdaptiveShell extends StatelessWidget {
           final width = constraints.maxWidth;
           final isCompact = width < AppBreakpoints.compactMax;
           final isExpanded = width >= AppBreakpoints.mediumMax;
-          final bottomClearance = isCompact ? 96.0 : 18.0;
+          final bottomClearance = isCompact ? 16.0 : 18.0;
 
           final content = switch (s.activeTab) {
             LumenTab.timeline => TimelineView(isCompact: isCompact, bottomClearance: bottomClearance),
@@ -58,7 +58,55 @@ class AdaptiveShell extends StatelessWidget {
             LumenTab.library => LibraryView(isCompact: isCompact, bottomClearance: bottomClearance),
           };
 
+          final showBottomNav = isCompact && !s.viewerOpen && !s.isSelectionMode;
+          final navIndex = switch (s.activeTab) {
+            LumenTab.timeline => 0,
+            LumenTab.search => 2,
+            _ => 1,
+          };
+
           return Scaffold(
+            bottomNavigationBar: showBottomNav
+                ? DecoratedBox(
+                    decoration: BoxDecoration(
+                      border: Border(
+                        top: BorderSide(
+                          color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: 0.35),
+                        ),
+                      ),
+                    ),
+                    child: NavigationBar(
+                      selectedIndex: navIndex,
+                      onDestinationSelected: (idx) {
+                        switch (idx) {
+                          case 0:
+                            s.navigate(LumenTab.timeline);
+                          case 1:
+                            s.navigate(LumenTab.library);
+                          case 2:
+                            s.navigate(LumenTab.search);
+                        }
+                      },
+                      destinations: const [
+                        NavigationDestination(
+                          icon: Icon(Icons.photo_outlined),
+                          selectedIcon: Icon(Icons.photo_rounded),
+                          label: 'Photos',
+                        ),
+                        NavigationDestination(
+                          icon: Icon(Icons.grid_view_outlined),
+                          selectedIcon: Icon(Icons.grid_view_rounded),
+                          label: 'Library',
+                        ),
+                        NavigationDestination(
+                          icon: Icon(Icons.search_rounded),
+                          selectedIcon: Icon(Icons.search_rounded),
+                          label: 'Search',
+                        ),
+                      ],
+                    ),
+                  )
+                : null,
             body: Stack(
               children: [
                 ExcludeFocus(
@@ -66,6 +114,7 @@ class AdaptiveShell extends StatelessWidget {
                   child: IgnorePointer(
                     ignoring: s.viewerOpen,
                     child: SafeArea(
+                      bottom: !showBottomNav,
                       child: Row(
                         children: [
                           if (!isCompact)
@@ -74,33 +123,32 @@ class AdaptiveShell extends StatelessWidget {
                               state: s,
                             ),
                           Expanded(
-                            child: Column(
+                            child: Stack(
                               children: [
-                                if (s.errorBanner.isNotEmpty)
-                                  _ErrorBanner(message: s.errorBanner, onDismiss: s.dismissError),
-                                if (!isExpanded && s.downloadActive)
-                                  _ProgressStrip(
-                                    title: 'Downloading',
-                                    progress: s.downloadProgress,
-                                    subtitle: s.downloadLabel,
+                                Positioned.fill(child: content),
+                                if (s.errorBanner.isNotEmpty || s.toastText.isNotEmpty)
+                                  Positioned(
+                                    top: 0,
+                                    left: 0,
+                                    right: 0,
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        if (s.errorBanner.isNotEmpty)
+                                          _ErrorBanner(
+                                            message: s.errorBanner,
+                                            onDismiss: s.dismissError,
+                                          ),
+                                        if (s.toastText.isNotEmpty && s.errorBanner.isEmpty)
+                                          _ToastBanner(
+                                            message: s.toastText,
+                                            actionLabel: s.toastActionLabel,
+                                            onAction: s.onToastAction,
+                                            onDismiss: s.clearToast,
+                                          ),
+                                      ],
+                                    ),
                                   ),
-                                if (!isExpanded && s.scanActive)
-                                  _ProgressStrip(
-                                    title: s.scanPhase,
-                                    countLabel: s.scanTotal > 0 ? '${s.scanDone}/${s.scanTotal}' : '',
-                                    progress: s.scanProgress,
-                                    subtitle: s.scanCurrentFile,
-                                    stopping: s.scanStopping,
-                                    onCancel: s.cancelScan,
-                                  ),
-                                if (s.toastText.isNotEmpty && s.errorBanner.isEmpty)
-                                  _ToastBanner(
-                                    message: s.toastText,
-                                    actionLabel: s.toastActionLabel,
-                                    onAction: s.onToastAction,
-                                    onDismiss: s.clearToast,
-                                  ),
-                                Expanded(child: content),
                               ],
                             ),
                           ),
@@ -110,127 +158,12 @@ class AdaptiveShell extends StatelessWidget {
                   ),
                 ),
 
-                // Compact floating bottom pill + detached circular Search FAB
-                if (isCompact && !s.viewerOpen && !s.isSelectionMode)
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 14,
-                    child: SafeArea(
-                      top: false,
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          _FloatingNavPill(
-                            activeTab: s.activeTab,
-                            onSelect: s.navigate,
-                          ),
-                          const SizedBox(width: 12),
-                          FloatingActionButton(
-                            tooltip: 'Search',
-                            shape: const CircleBorder(),
-                            onPressed: () => s.navigate(LumenTab.search),
-                            child: const Icon(Icons.search_rounded),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-
                 // Full-screen Viewer overlay
                 if (s.viewerOpen) const Positioned.fill(child: ViewerOverlay()),
               ],
             ),
           );
         },
-      ),
-    );
-  }
-}
-
-class _FloatingNavPill extends StatelessWidget {
-  const _FloatingNavPill({required this.activeTab, required this.onSelect});
-
-  final LumenTab activeTab;
-  final ValueChanged<LumenTab> onSelect;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final inPhotos = activeTab == LumenTab.timeline;
-    final inLibrary = !inPhotos && activeTab != LumenTab.search;
-
-    return Container(
-      height: 56,
-      padding: const EdgeInsets.all(5),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerHigh.withValues(alpha: 0.96),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.45)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.22),
-            blurRadius: 16,
-            offset: const Offset(0, 6),
-          ),
-        ],
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _PillItem(
-            selected: inPhotos,
-            icon: Icons.photo_outlined,
-            tooltip: 'Photos',
-            onTap: () => onSelect(LumenTab.timeline),
-          ),
-          const SizedBox(width: 4),
-          _PillItem(
-            selected: inLibrary,
-            icon: Icons.grid_view_rounded,
-            tooltip: 'Library',
-            onTap: () => onSelect(LumenTab.library),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _PillItem extends StatelessWidget {
-  const _PillItem({
-    required this.selected,
-    required this.icon,
-    required this.tooltip,
-    required this.onTap,
-  });
-
-  final bool selected;
-  final IconData icon;
-  final String tooltip;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(999),
-        onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          width: 72,
-          height: 46,
-          decoration: BoxDecoration(
-            color: selected ? scheme.secondaryContainer : Colors.transparent,
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: Icon(
-            icon,
-            color: selected ? scheme.onSecondaryContainer : scheme.onSurfaceVariant,
-          ),
-        ),
       ),
     );
   }
@@ -459,26 +392,31 @@ class _ErrorBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Container(
-      margin: const EdgeInsets.fromLTRB(10, 8, 10, 0),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: scheme.errorContainer,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.error_outline_rounded, size: 18, color: scheme.onErrorContainer),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(message, style: TextStyle(color: scheme.onErrorContainer, fontSize: 12)),
-          ),
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            icon: Icon(Icons.close_rounded, size: 18, color: scheme.onErrorContainer),
-            onPressed: onDismiss,
-          ),
-        ],
+    return Dismissible(
+      key: ValueKey('err_$message'),
+      onDismissed: (_) => onDismiss(),
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: scheme.errorContainer,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: scheme.error.withValues(alpha: 0.35)),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.error_outline_rounded, size: 18, color: scheme.onErrorContainer),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(message, style: TextStyle(color: scheme.onErrorContainer, fontSize: 12)),
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              icon: Icon(Icons.close_rounded, size: 18, color: scheme.onErrorContainer),
+              onPressed: onDismiss,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -499,21 +437,25 @@ class _ToastBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Container(
-      margin: const EdgeInsets.fromLTRB(10, 6, 10, 0),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.6)),
-      ),
-      child: Row(
-        children: [
-          Expanded(child: Text(message, style: const TextStyle(fontSize: 12))),
-          if (actionLabel.isNotEmpty && onAction != null)
-            TextButton(onPressed: onAction, child: Text(actionLabel)),
-          TextButton(onPressed: onDismiss, child: const Text('Dismiss')),
-        ],
+    return Dismissible(
+      key: ValueKey('toast_$message'),
+      onDismissed: (_) => onDismiss(),
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.65)),
+        ),
+        child: Row(
+          children: [
+            Expanded(child: Text(message, style: const TextStyle(fontSize: 12))),
+            if (actionLabel.isNotEmpty && onAction != null)
+              TextButton(onPressed: onAction, child: Text(actionLabel)),
+            TextButton(onPressed: onDismiss, child: const Text('Dismiss')),
+          ],
+        ),
       ),
     );
   }

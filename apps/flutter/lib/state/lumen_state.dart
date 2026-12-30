@@ -110,6 +110,8 @@ class LumenState extends ChangeNotifier {
   String toastText = '';
   String toastActionLabel = '';
   VoidCallback? onToastAction;
+  Timer? _toastTimer;
+  Timer? _errorTimer;
 
   // Timeline
   int timelineFilter = 0; // 0=All, 1=Fav, 2=Photos, 3=Videos
@@ -239,7 +241,7 @@ class LumenState extends ChangeNotifier {
         await rust.startBackgroundServices(runAutoScan: !isAndroid);
       }
     } catch (e) {
-      errorBanner = 'Startup error: $e';
+      _setError('Startup error: $e');
       onboardingCompleted = true;
       initialized = true;
       notifyListeners();
@@ -301,11 +303,11 @@ class LumenState extends ChangeNotifier {
         statusText = field0;
         notifyListeners();
       case rust.FrbEvent_Toast(:final field0):
-        toastText = field0;
+        _setToast(field0);
         statusText = field0;
         notifyListeners();
       case rust.FrbEvent_Error(:final field0):
-        errorBanner = field0;
+        _setError(field0);
         statusText = field0;
         notifyListeners();
       case rust.FrbEvent_AutoPausedChanged(:final field0):
@@ -756,15 +758,15 @@ class LumenState extends ChangeNotifier {
     final granted = await platform.requestMediaPermission();
     mediaPermissionGranted = granted;
     if (granted) {
-      toastText = 'Loading your gallery...';
+      _setToast('Loading your gallery...', autoDismiss: false);
       notifyListeners();
       await _syncAndroidMediaStoreAndScan(isStartup: false);
       if (toastText == 'Loading your gallery...') {
-        toastText = '';
+        _setToast('');
       }
       notifyListeners();
     } else {
-      toastText = 'Enable Photos & Videos permission to load your gallery.';
+      _setToast('Enable Photos & Videos permission to load your gallery.');
       notifyListeners();
     }
   }
@@ -774,11 +776,11 @@ class LumenState extends ChangeNotifier {
     final granted = await platform.hasMediaPermission();
     if (granted && !mediaPermissionGranted) {
       mediaPermissionGranted = true;
-      toastText = 'Loading your gallery...';
+      _setToast('Loading your gallery...', autoDismiss: false);
       notifyListeners();
       await _syncAndroidMediaStoreAndScan(isStartup: false);
       if (toastText == 'Loading your gallery...') {
-        toastText = '';
+        _setToast('');
       }
       notifyListeners();
     } else if (granted != mediaPermissionGranted) {
@@ -820,27 +822,63 @@ class LumenState extends ChangeNotifier {
     }
   }
 
+  void _setToast(
+    String msg, {
+    String actionLabel = '',
+    VoidCallback? onAction,
+    bool autoDismiss = true,
+  }) {
+    _toastTimer?.cancel();
+    _toastTimer = null;
+    toastText = msg;
+    toastActionLabel = actionLabel;
+    onToastAction = onAction;
+    if (autoDismiss && msg.isNotEmpty) {
+      final dur = Duration(seconds: actionLabel.isNotEmpty ? 6 : 4);
+      _toastTimer = Timer(dur, () {
+        if (toastText == msg) {
+          clearToast();
+        }
+      });
+    }
+  }
+
+  void _setError(String msg, {bool autoDismiss = true}) {
+    _errorTimer?.cancel();
+    _errorTimer = null;
+    errorBanner = msg;
+    if (autoDismiss && msg.isNotEmpty) {
+      _errorTimer = Timer(const Duration(seconds: 8), () {
+        if (errorBanner == msg) {
+          dismissError();
+        }
+      });
+    }
+  }
+
   void dismissError() {
+    _errorTimer?.cancel();
+    _errorTimer = null;
     errorBanner = '';
     notifyListeners();
   }
 
   void clearToast() {
+    _toastTimer?.cancel();
+    _toastTimer = null;
     toastText = '';
     toastActionLabel = '';
     onToastAction = null;
     notifyListeners();
   }
 
-  void showToast(String msg) {
-    toastText = msg;
-    toastActionLabel = '';
-    onToastAction = null;
+  void showToast(String msg, {bool autoDismiss = true}) {
+    _setToast(msg, autoDismiss: autoDismiss);
     notifyListeners();
   }
 
-  void showError(String msg) {
-    errorBanner = msg;
+  void showError(String msg, {bool autoDismiss = true}) {
+    _setError(msg, autoDismiss: autoDismiss);
     notifyListeners();
   }
 
@@ -935,9 +973,11 @@ class LumenState extends ChangeNotifier {
       );
       clearPersonSelection(notify: false);
       final totalMerged = sources.length + 1;
-      toastText = 'Merged $totalMerged face groups';
-      toastActionLabel = 'Undo';
-      onToastAction = () => unawaited(undoLastMerge());
+      _setToast(
+        'Merged $totalMerged face groups',
+        actionLabel: 'Undo',
+        onAction: () => unawaited(undoLastMerge()),
+      );
       if (peopleMode == PeopleMode.detail && activePerson != null) {
         final refreshed = await rust.listPersonAssets(personId: dstId);
         personAssets = refreshed;
@@ -945,7 +985,7 @@ class LumenState extends ChangeNotifier {
       }
       notifyListeners();
     } catch (e) {
-      errorBanner = 'Merge failed: $e';
+      _setError('Merge failed: $e');
       notifyListeners();
     } finally {
       _mergeInFlight = false;
@@ -955,9 +995,7 @@ class LumenState extends ChangeNotifier {
   Future<void> undoLastMerge() async {
     try {
       await rust.undoLastMerge();
-      toastText = 'Undid last merge';
-      toastActionLabel = '';
-      onToastAction = null;
+      _setToast('Undid last merge');
       if (peopleMode == PeopleMode.detail && activePerson != null) {
         final refreshed = await rust.listPersonAssets(personId: activePerson!.id);
         personAssets = refreshed;
@@ -965,7 +1003,7 @@ class LumenState extends ChangeNotifier {
       }
       notifyListeners();
     } catch (e) {
-      errorBanner = 'Undo failed: $e';
+      _setError('Undo failed: $e');
       notifyListeners();
     }
   }
@@ -981,14 +1019,14 @@ class LumenState extends ChangeNotifier {
       );
       clearSelection(notify: false);
       personAssets.removeWhere((a) => ids.contains(a.id));
-      toastText = removed == 1
-          ? 'Removed 1 face from ${p.name}'
-          : 'Removed $removed faces from ${p.name}';
-      toastActionLabel = '';
-      onToastAction = null;
+      _setToast(
+        removed == 1
+            ? 'Removed 1 face from ${p.name}'
+            : 'Removed $removed faces from ${p.name}',
+      );
       notifyListeners();
     } catch (e) {
-      errorBanner = 'Could not remove from person: $e';
+      _setError('Could not remove from person: $e');
       notifyListeners();
     }
   }
@@ -999,16 +1037,16 @@ class LumenState extends ChangeNotifier {
       mergeSuggestions = await rust.listMergeSuggestions();
       notifyListeners();
     } catch (e) {
-      errorBanner = 'Could not update suggestion: $e';
+      _setError('Could not update suggestion: $e');
       notifyListeners();
     }
   }
 
   Future<void> reclusterPeople() async {
     try {
-      toastText = await rust.reclusterPeople();
+      _setToast(await rust.reclusterPeople());
     } catch (e) {
-      errorBanner = '$e';
+      _setError('$e');
     }
     notifyListeners();
   }
@@ -1020,9 +1058,9 @@ class LumenState extends ChangeNotifier {
     _rescorePending = true;
     notifyListeners();
     try {
-      toastText = await rust.rescoreCategories();
+      _setToast(await rust.rescoreCategories());
     } catch (e) {
-      errorBanner = '$e';
+      _setError('$e');
     } finally {
       _rescorePending = false;
       notifyListeners();
@@ -1046,7 +1084,7 @@ class LumenState extends ChangeNotifier {
       );
       return true;
     } catch (e) {
-      errorBanner = '$e';
+      _setError('$e');
       notifyListeners();
       return false;
     }
@@ -1235,11 +1273,11 @@ class LumenState extends ChangeNotifier {
     try {
       final msg = await platform.shareFiles(paths);
       if (msg != null && msg.isNotEmpty) {
-        toastText = msg;
+        _setToast(msg);
         notifyListeners();
       }
     } catch (e) {
-      errorBanner = 'Share failed: $e';
+      _setError('Share failed: $e');
       notifyListeners();
     }
   }
@@ -1253,7 +1291,7 @@ class LumenState extends ChangeNotifier {
     try {
       final confirmed = await platform.moveManyToTrash(paths);
       if (confirmed.isEmpty) {
-        toastText = 'Trash canceled';
+        _setToast('Trash canceled');
         notifyListeners();
         return;
       }
@@ -1262,16 +1300,19 @@ class LumenState extends ChangeNotifier {
       clearSelection(notify: false);
       if (confirmed.length < paths.length) {
         final failed = paths.length - confirmed.length;
-        toastText =
-            'Moved ${confirmed.length} of ${paths.length} items to Trash ($failed failed)';
+        _setToast(
+          'Moved ${confirmed.length} of ${paths.length} items to Trash ($failed failed)',
+        );
       } else {
-        toastText = confirmed.length == 1
-            ? 'Moved 1 item to Trash'
-            : 'Moved ${confirmed.length} items to Trash';
+        _setToast(
+          confirmed.length == 1
+              ? 'Moved 1 item to Trash'
+              : 'Moved ${confirmed.length} items to Trash',
+        );
       }
       notifyListeners();
     } catch (e) {
-      errorBanner = 'Trash error: $e';
+      _setError('Trash error: $e');
       notifyListeners();
     }
   }
@@ -1344,7 +1385,7 @@ class LumenState extends ChangeNotifier {
       }
     } catch (e) {
       if (gen != _searchGen) return;
-      errorBanner = 'Search error: $e';
+      _setError('Search error: $e');
     } finally {
       if (gen == _searchGen) {
         searchLoading = false;
@@ -1383,7 +1424,7 @@ class LumenState extends ChangeNotifier {
       }
     } catch (e) {
       if (gen != _searchGen) return;
-      errorBanner = 'Load more error: $e';
+      _setError('Load more error: $e');
     } finally {
       if (gen == _searchGen) {
         searchLoadingMore = false;
@@ -1520,7 +1561,7 @@ class LumenState extends ChangeNotifier {
       applyFavoriteUpdateForTest(assetId, next);
       notifyListeners();
     } catch (e) {
-      errorBanner = 'Favorite failed: $e';
+      _setError('Favorite failed: $e');
       notifyListeners();
     }
   }
@@ -1547,7 +1588,7 @@ class LumenState extends ChangeNotifier {
     try {
       await platform.openExternal(path);
     } catch (e) {
-      errorBanner = 'Open failed: $e';
+      _setError('Open failed: $e');
       notifyListeners();
     }
   }
@@ -1556,17 +1597,17 @@ class LumenState extends ChangeNotifier {
     try {
       final ok = await platform.moveToTrash(asset.path);
       if (!ok) {
-        toastText = 'Trash canceled';
+        _setToast('Trash canceled');
         notifyListeners();
         return;
       }
       await rust.removeAssetRecord(path: asset.path);
       removePathsFromCachedLists({asset.path});
       if (viewerOpen) closeViewer();
-      toastText = 'Moved ${asset.filename} to Trash';
+      _setToast('Moved ${asset.filename} to Trash');
       notifyListeners();
     } catch (e) {
-      errorBanner = 'Trash error: $e';
+      _setError('Trash error: $e');
       notifyListeners();
     }
   }
@@ -1618,7 +1659,7 @@ class LumenState extends ChangeNotifier {
       id: activeCollectionId,
       isAlbum: false,
     );
-    toastText = "Removed from '$activeCollectionName' (excluded)";
+    _setToast("Removed from '$activeCollectionName' (excluded)");
     notifyListeners();
   }
 
@@ -1723,11 +1764,13 @@ class LumenState extends ChangeNotifier {
         searchRemainingCount = 0;
       }
       await refreshAll();
-      toastText = allModels
-          ? 'Cleared $removed stored embedding(s) across all models'
-          : 'Cleared $removed stored embedding(s) for the current model';
+      _setToast(
+        allModels
+            ? 'Cleared $removed stored embedding(s) across all models'
+            : 'Cleared $removed stored embedding(s) for the current model',
+      );
     } catch (e) {
-      errorBanner = 'Clear embeddings failed: $e';
+      _setError('Clear embeddings failed: $e');
     }
     notifyListeners();
   }
@@ -1767,7 +1810,7 @@ class LumenState extends ChangeNotifier {
       try {
         await rust.downloadModel(groupId: id);
       } catch (e) {
-        errorBanner = 'Download failed for $id: $e';
+        _setError('Download failed for $id: $e');
         notifyListeners();
       }
     }
@@ -1779,10 +1822,10 @@ class LumenState extends ChangeNotifier {
     final dir = await platform.pickFolder();
     if (dir == null) return;
     try {
-      toastText = await rust.importModel(groupId: id, dir: dir);
+      _setToast(await rust.importModel(groupId: id, dir: dir));
       models = await rust.listModels();
     } catch (e) {
-      errorBanner = 'Import error: $e';
+      _setError('Import error: $e');
     }
     notifyListeners();
   }
@@ -1813,6 +1856,8 @@ class LumenState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _toastTimer?.cancel();
+    _errorTimer?.cancel();
     _eventSub?.cancel();
     _thumbFlushTimer?.cancel();
     _viewerFeedbackTimer?.cancel();

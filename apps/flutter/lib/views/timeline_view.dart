@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../state/lumen_state.dart';
 import '../widgets/asset_grid.dart';
+import '../widgets/inline_header_progress.dart';
 import '../widgets/selection_action_bar.dart';
 
 class TimelineView extends StatefulWidget {
@@ -142,29 +143,15 @@ class _TimelineViewState extends State<TimelineView> {
                   else
                     Row(
                       children: [
-                        if (widget.isCompact)
+                        if (widget.isCompact) ...[
                           Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  'Photos',
-                                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                ),
-                                Text(
-                                  s.statsSummary,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                        color: scheme.onSurfaceVariant,
-                                      ),
-                                ),
-                              ],
+                            child: InlineHeaderProgress(
+                              title: 'Photos',
+                              subtitle: s.statsSummary,
                             ),
-                          )
-                        else ...[
+                          ),
+                          const SizedBox(width: 8),
+                        ] else ...[
                           Text(
                             'Timeline',
                             style: Theme.of(context).textTheme.headlineSmall?.copyWith(

@@ -408,14 +408,14 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('AdaptiveShell progress banner places large Stop button on the right', (tester) async {
+  testWidgets('AdaptiveShell uses NavigationBar, InlineHeaderProgress, non-shifting overlays, and auto-dismiss', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
     final state = LumenState(platform: PlatformBridge())
-      ..activeTab = LumenTab.library
+      ..activeTab = LumenTab.timeline
       ..initialized = true
       ..onboardingCompleted = true
       ..scanActive = true
@@ -433,11 +433,42 @@ void main() {
     );
     await tester.pump();
 
+    // 3-destination NavigationBar replaces floating pill + FAB on compact.
+    final navBar = find.byType(NavigationBar);
+    expect(navBar, findsOneWidget);
+    expect(find.descendant(of: navBar, matching: find.text('Photos')), findsOneWidget);
+    expect(find.descendant(of: navBar, matching: find.text('Library')), findsOneWidget);
+    expect(find.descendant(of: navBar, matching: find.text('Search')), findsOneWidget);
+
+    // Inline progress replaces title slot; tapping opens detail sheet with large Stop button.
+    final headerPill = find.text('711/839');
+    expect(headerPill, findsOneWidget);
+    final beforeTopY = tester.getTopLeft(headerPill).dy;
+
+    // Showing a toast overlays the top without shifting content downward.
+    state.showToast('Saved changes');
+    await tester.pump();
+    expect(find.text('Saved changes'), findsOneWidget);
+    expect(tester.getTopLeft(headerPill).dy, equals(beforeTopY));
+
+    // Toast auto-dismisses after 4 seconds.
+    await tester.pump(const Duration(seconds: 4));
+    expect(find.text('Saved changes'), findsNothing);
+
+    // Error also auto-dismisses after 8 seconds without shifting content.
+    state.showError('Temporary error');
+    await tester.pump();
+    expect(find.text('Temporary error'), findsOneWidget);
+    expect(tester.getTopLeft(headerPill).dy, equals(beforeTopY));
+    await tester.pump(const Duration(seconds: 8));
+    expect(find.text('Temporary error'), findsNothing);
+
+    // Tap inline pill -> modal bottom sheet with large Stop button flipping to disabled Stopping…
+    await tester.tap(headerPill);
+    await tester.pumpAndSettle();
     final stopBtn = find.widgetWithText(FilledButton, 'Stop');
     expect(stopBtn, findsOneWidget);
-    final stopRect = tester.getRect(stopBtn);
-    expect(stopRect.height, greaterThanOrEqualTo(40));
-    expect(stopRect.right, greaterThan(340));
+    expect(tester.getRect(stopBtn).height, greaterThanOrEqualTo(44));
 
     state.scanStopping = true;
     state.notifyListeners();
@@ -445,6 +476,36 @@ void main() {
     final stoppingBtn = find.widgetWithText(FilledButton, 'Stopping…');
     expect(stoppingBtn, findsOneWidget);
     expect(tester.widget<FilledButton>(stoppingBtn).onPressed, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('AdaptiveShell expanded rail docks progress strip with Stop button', (tester) async {
+    tester.view.physicalSize = const Size(1024, 768);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final state = LumenState(platform: PlatformBridge())
+      ..activeTab = LumenTab.library
+      ..initialized = true
+      ..onboardingCompleted = true
+      ..scanActive = true
+      ..scanPhase = 'Indexing'
+      ..scanDone = 10
+      ..scanTotal = 20
+      ..scanProgress = 0.5
+      ..scanCurrentFile = 'photo.jpg';
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<LumenState>.value(
+        value: state,
+        child: const MaterialApp(home: AdaptiveShell()),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byType(NavigationBar), findsNothing);
+    expect(find.widgetWithText(FilledButton, 'Stop'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
