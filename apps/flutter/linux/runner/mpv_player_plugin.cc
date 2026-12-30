@@ -714,6 +714,7 @@ static void HandleMethodCall(FlMethodChannel* channel,
                            &pause_flag);
     const char* cmd[] = {"loadfile", path, "replace", nullptr};
     mpv_command_async(ctx->active->mpv, 0, cmd);
+    EmitEvent(ctx->active, "playing", fl_value_new_bool(play));
     fl_method_call_respond_success(call, nullptr, nullptr);
     return;
   }

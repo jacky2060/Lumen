@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-30
+
+### Changed
+- Kept the viewer's flat edge-to-edge bottom action bar identical and centered across both images and videos so action buttons never shift horizontally when stepping between media.
+- Moved the video scrubber into a slim floating rounded pill (`40px` tall, `maxWidth: 520`, `8px` gap) above the bottom action bar via a shared `VideoTransport` controller, adjusting secondary viewer overlays cleanly above it.
+
+### Fixed
+- Fixed fresh-launch Linux (`libmpv`) videos playing back while showing the **Play** icon instead of **Pause** by emitting the initial `playing` state event from `open`.
+
 ## [0.5.0] - 2026-12-30
 
 ### Added

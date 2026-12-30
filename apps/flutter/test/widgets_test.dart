@@ -801,4 +801,51 @@ void main() {
     expect(find.byIcon(Icons.gradient_rounded), findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('ViewerOverlay keeps action buttons fixed across image and video at desktop and mobile widths', (tester) async {
+    final image = _asset(76);
+    final video = rust.FrbAsset(
+      id: 77,
+      path: '/tmp/nonexistent_video_77.mp4',
+      filename: 'clip.mp4',
+      isVideo: true,
+      mimeType: 'video/mp4',
+      sizeBytes: BigInt.from(1024),
+      mtimeMs: 0,
+      dateKey: '2026-12-30',
+      sha256: '',
+      isFavorite: false,
+      isCorrupt: false,
+      thumbPath: '/tmp/nonexistent_thumb_77.jpg',
+    );
+    final state = LumenState(platform: PlatformBridge())
+      ..viewerOpen = true
+      ..viewerList = [image, video]
+      ..viewerIndex = 0;
+
+    for (final size in [const Size(1200, 800), const Size(390, 844)]) {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      state.viewerIndex = 0;
+      await tester.pumpWidget(
+        ChangeNotifierProvider<LumenState>.value(
+          value: state,
+          child: const MaterialApp(home: ViewerOverlay()),
+        ),
+      );
+      await tester.pump();
+      final imgFavDx = tester.getCenter(find.byTooltip('Favorite (F)')).dx;
+      final imgTrashDx = tester.getCenter(find.byTooltip('Move to Trash (Del)')).dx;
+
+      state.viewerIndex = 1;
+      state.notifyListeners();
+      await tester.pump();
+      expect(tester.getCenter(find.byTooltip('Favorite (F)')).dx, equals(imgFavDx));
+      expect(tester.getCenter(find.byTooltip('Move to Trash (Del)')).dx, equals(imgTrashDx));
+      expect(tester.takeException(), isNull);
+    }
+  });
 }

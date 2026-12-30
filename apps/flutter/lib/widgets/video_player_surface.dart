@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -14,8 +15,8 @@ String formatDuration(Duration d) {
   return '${two(mins)}:${two(secs)}';
 }
 
-class _PlaybackState {
-  const _PlaybackState({
+class VideoPlaybackState {
+  const VideoPlaybackState({
     this.playing = false,
     this.muted = false,
     this.position = Duration.zero,
@@ -29,20 +30,34 @@ class _PlaybackState {
   final Duration duration;
   final double aspectRatio;
 
-  _PlaybackState copyWith({
+  VideoPlaybackState copyWith({
     bool? playing,
     bool? muted,
     Duration? position,
     Duration? duration,
     double? aspectRatio,
   }) =>
-      _PlaybackState(
+      VideoPlaybackState(
         playing: playing ?? this.playing,
         muted: muted ?? this.muted,
         position: position ?? this.position,
         duration: duration ?? this.duration,
         aspectRatio: aspectRatio ?? this.aspectRatio,
       );
+}
+
+class VideoTransport {
+  const VideoTransport({
+    required this.state,
+    required this.togglePlay,
+    required this.toggleMute,
+    required this.seekTo,
+  });
+
+  final ValueListenable<VideoPlaybackState> state;
+  final VoidCallback togglePlay;
+  final VoidCallback toggleMute;
+  final ValueChanged<Duration> seekTo;
 }
 
 /// Unified native video surface backed by direct libmpv (Linux FlTextureGL)
@@ -59,6 +74,9 @@ class VideoPlayerSurface extends StatefulWidget {
     this.controlsFadeDuration = const Duration(milliseconds: 180),
     this.onTapVideo,
     this.onControlsReady,
+    this.showBuiltinControls = true,
+    this.onTransportReady,
+    this.onTransportDisposed,
   });
 
   final String path;
@@ -70,6 +88,9 @@ class VideoPlayerSurface extends StatefulWidget {
   final Duration controlsFadeDuration;
   final VoidCallback? onTapVideo;
   final void Function(VoidCallback togglePlay, VoidCallback toggleMute)? onControlsReady;
+  final bool showBuiltinControls;
+  final ValueChanged<VideoTransport>? onTransportReady;
+  final VoidCallback? onTransportDisposed;
 
   @override
   State<VideoPlayerSurface> createState() => _VideoPlayerSurfaceState();
@@ -99,7 +120,7 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
   bool _hasFirstFrame = false;
   Timer? _activateTimer;
   StreamSubscription? _eventSub;
-  late final ValueNotifier<_PlaybackState> _state;
+  late final ValueNotifier<VideoPlaybackState> _state;
   String? _error;
 
   double get _initialAspect =>
@@ -110,7 +131,7 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
   @override
   void initState() {
     super.initState();
-    _state = ValueNotifier(_PlaybackState(aspectRatio: _initialAspect));
+    _state = ValueNotifier(VideoPlaybackState(aspectRatio: _initialAspect));
     if (widget.isActive) {
       _scheduleInit();
     }
@@ -149,7 +170,7 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
     } else {
       _error = null;
     }
-    _state.value = _PlaybackState(aspectRatio: _initialAspect);
+    _state.value = VideoPlaybackState(aspectRatio: _initialAspect);
     _eventSub = _events.receiveBroadcastStream().listen((raw) {
       if (_myGen == gen && _globalGen == gen) _onEvent(raw);
     }, onError: (Object err) {
@@ -174,6 +195,14 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
       }
       setState(() => _textureId = texId);
       widget.onControlsReady?.call(togglePlay, toggleMute);
+      widget.onTransportReady?.call(
+        VideoTransport(
+          state: _state,
+          togglePlay: togglePlay,
+          toggleMute: toggleMute,
+          seekTo: seekTo,
+        ),
+      );
     } catch (e) {
       if (mounted && _myGen == gen && _globalGen == gen) {
         setState(() => _error = e.toString());
@@ -237,7 +266,8 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
         }),
       );
     }
-    _state.value = _PlaybackState(aspectRatio: _initialAspect);
+    _state.value = VideoPlaybackState(aspectRatio: _initialAspect);
+    widget.onTransportDisposed?.call();
   }
 
   void togglePlay() {
@@ -250,6 +280,14 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
     if (_textureId != null) {
       final nextVol = _state.value.muted ? 100.0 : 0.0;
       unawaited(_method.invokeMethod('setVolume', {'volume': nextVol}).catchError((_) {}));
+    }
+  }
+
+  void seekTo(Duration position) {
+    if (_textureId != null) {
+      unawaited(
+        _method.invokeMethod('seek', {'ms': position.inMilliseconds}).catchError((_) {}),
+      );
     }
   }
 
@@ -330,7 +368,7 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
               behavior: HitTestBehavior.opaque,
               onTap: widget.onTapVideo ?? togglePlay,
               child: Center(
-                child: ValueListenableBuilder<_PlaybackState>(
+                child: ValueListenableBuilder<VideoPlaybackState>(
                   valueListenable: _state,
                   builder: (context, st, _) => AspectRatio(
                     aspectRatio: st.aspectRatio,
@@ -364,7 +402,7 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
               ),
             ),
           ),
-        if (showVideo)
+        if (showVideo && widget.showBuiltinControls)
           Positioned(
             left: 0,
             right: 0,
@@ -374,7 +412,7 @@ class _VideoPlayerSurfaceState extends State<VideoPlayerSurface> {
               opacity: widget.controlsVisible ? 1.0 : 0.0,
               child: IgnorePointer(
                 ignoring: !widget.controlsVisible,
-                child: ValueListenableBuilder<_PlaybackState>(
+                child: ValueListenableBuilder<VideoPlaybackState>(
                   valueListenable: _state,
                   builder: (context, st, _) {
                     final maxMs = st.duration.inMilliseconds.toDouble();

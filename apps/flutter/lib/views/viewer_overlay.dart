@@ -64,6 +64,7 @@ class _ViewerOverlayState extends State<ViewerOverlay>
   double _snapTargetRad = 0.0;
 
   final Map<int, (VoidCallback play, VoidCallback mute)> _videoControls = {};
+  final Map<int, VideoTransport> _videoTransports = {};
   DateTime? _lastKeyStepAt;
 
   double get _currentAngleRad =>
@@ -312,10 +313,12 @@ class _ViewerOverlayState extends State<ViewerOverlay>
     final s = context.watch<LumenState>();
     if (!s.viewerOpen || s.viewerList.isEmpty) {
       _videoControls.clear();
+      _videoTransports.clear();
       return const SizedBox.shrink();
     }
     final activeIds = s.viewerList.map((a) => a.id).toSet();
     _videoControls.removeWhere((id, _) => !activeIds.contains(id));
+    _videoTransports.removeWhere((id, _) => !activeIds.contains(id));
 
     final asset = s.viewerList[s.viewerIndex.clamp(0, s.viewerList.length - 1)];
     final detail = s.viewerDetail;
@@ -474,10 +477,23 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                                 isActive: isCurrent,
                                 controlsVisible: chromeOpacity > 0.1,
                                 controlsFadeDuration: chromeFadeDuration,
+                                showBuiltinControls: false,
                                 onTapVideo: _toggleChrome,
                                 onOpenExternal: () => s.openExternal(item.path),
                                 onControlsReady: (play, mute) {
                                   _videoControls[item.id] = (play, mute);
+                                },
+                                onTransportReady: (transport) {
+                                  if (!mounted) return;
+                                  setState(() => _videoTransports[item.id] = transport);
+                                },
+                                onTransportDisposed: () {
+                                  if (!mounted) return;
+                                  if (_videoTransports.remove(item.id) != null) {
+                                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                                      if (mounted) setState(() {});
+                                    });
+                                  }
                                 },
                               );
                             }
@@ -877,7 +893,7 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                 Positioned(
                   left: 12,
                   right: 12,
-                  bottom: MediaQuery.paddingOf(context).bottom + (asset.isVideo ? 112 : 66),
+                  bottom: MediaQuery.paddingOf(context).bottom + (asset.isVideo ? 114 : 66),
                   child: AnimatedOpacity(
                     duration: chromeFadeDuration,
                     opacity: chromeOpacity,
@@ -1005,7 +1021,116 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                   ),
                 ),
 
-                // Bottom flat edge-to-edge action bar
+                // Slim floating rounded video scrubber pill (8px above the fixed 56px action bar)
+                if (asset.isVideo && _videoTransports[asset.id] != null)
+                  Positioned(
+                    left: 12,
+                    right: 12,
+                    bottom: MediaQuery.paddingOf(context).bottom + 64,
+                    child: AnimatedOpacity(
+                      duration: chromeFadeDuration,
+                      opacity: chromeOpacity,
+                      child: IgnorePointer(
+                        ignoring: chromeOpacity < 0.1,
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 520),
+                            child: ValueListenableBuilder<VideoPlaybackState>(
+                              valueListenable: _videoTransports[asset.id]!.state,
+                              builder: (context, st, _) {
+                                final transport = _videoTransports[asset.id]!;
+                                final maxMs = st.duration.inMilliseconds.toDouble();
+                                final curMs = st.position.inMilliseconds
+                                    .toDouble()
+                                    .clamp(0.0, maxMs > 0 ? maxMs : 1.0);
+                                return Container(
+                                  height: 40,
+                                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xD9101116),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(color: Colors.white12),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      IconButton(
+                                        visualDensity: VisualDensity.compact,
+                                        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                                        padding: EdgeInsets.zero,
+                                        iconSize: 20,
+                                        tooltip: st.playing ? 'Pause (Space)' : 'Play (Space)',
+                                        icon: Icon(
+                                          st.playing
+                                              ? Icons.pause_rounded
+                                              : Icons.play_arrow_rounded,
+                                          color: const Color(0xFFF0F1F6),
+                                        ),
+                                        onPressed: transport.togglePlay,
+                                      ),
+                                      Text(
+                                        formatDuration(st.position),
+                                        style: const TextStyle(
+                                          color: Colors.white70,
+                                          fontSize: 11,
+                                          fontFeatures: [FontFeature.tabularFigures()],
+                                        ),
+                                      ),
+                                      Expanded(
+                                        child: SliderTheme(
+                                          data: SliderTheme.of(context).copyWith(
+                                            trackHeight: 2.5,
+                                            thumbShape: const RoundSliderThumbShape(
+                                              enabledThumbRadius: 5.5,
+                                            ),
+                                            overlayShape: const RoundSliderOverlayShape(
+                                              overlayRadius: 12,
+                                            ),
+                                          ),
+                                          child: Slider(
+                                            value: maxMs > 0 ? curMs : 0.0,
+                                            max: maxMs > 0 ? maxMs : 1.0,
+                                            onChanged: maxMs > 0
+                                                ? (v) => transport.seekTo(
+                                                      Duration(milliseconds: v.round()),
+                                                    )
+                                                : null,
+                                          ),
+                                        ),
+                                      ),
+                                      Text(
+                                        formatDuration(st.duration),
+                                        style: const TextStyle(
+                                          color: Colors.white70,
+                                          fontSize: 11,
+                                          fontFeatures: [FontFeature.tabularFigures()],
+                                        ),
+                                      ),
+                                      IconButton(
+                                        visualDensity: VisualDensity.compact,
+                                        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                                        padding: EdgeInsets.zero,
+                                        iconSize: 18,
+                                        tooltip: st.muted ? 'Unmute (M)' : 'Mute (M)',
+                                        icon: Icon(
+                                          st.muted
+                                              ? Icons.volume_off_rounded
+                                              : Icons.volume_up_rounded,
+                                          color: const Color(0xFFF0F1F6),
+                                        ),
+                                        onPressed: transport.toggleMute,
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+
+                // Bottom flat edge-to-edge action bar (fixed position across images and videos)
                 Positioned(
                   left: 0,
                   right: 0,
@@ -1043,8 +1168,12 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                                     IconButton(
                                       tooltip: asset.isFavorite ? 'Unfavorite (F)' : 'Favorite (F)',
                                       icon: Icon(
-                                        asset.isFavorite ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                                        color: asset.isFavorite ? const Color(0xFFFF8A9A) : const Color(0xFFF0F1F6),
+                                        asset.isFavorite
+                                            ? Icons.favorite_rounded
+                                            : Icons.favorite_border_rounded,
+                                        color: asset.isFavorite
+                                            ? const Color(0xFFFF8A9A)
+                                            : const Color(0xFFF0F1F6),
                                       ),
                                       onPressed: () => s.toggleFavorite(asset.id),
                                     ),
@@ -1072,7 +1201,10 @@ class _ViewerOverlayState extends State<ViewerOverlay>
                                     ),
                                     IconButton(
                                       tooltip: 'Move to Trash (Del)',
-                                      icon: Icon(Icons.delete_outline_rounded, color: Theme.of(context).colorScheme.error),
+                                      icon: Icon(
+                                        Icons.delete_outline_rounded,
+                                        color: Theme.of(context).colorScheme.error,
+                                      ),
                                       onPressed: () => _confirmTrash(context, s, asset),
                                     ),
                                   ],
